@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SavageEditor</title>
+  <style>
+    :root { color-scheme: dark; font-family: Inter, ui-sans-serif, system-ui, sans-serif; background:#0c111b; color:#e8edf5; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:radial-gradient(ellipse at top left,#17233a 0,#0c111b 48%); min-height:100vh; }
+    main { max-width:1180px; margin:auto; padding:32px 22px 56px; }
+    header { display:flex; justify-content:space-between; align-items:center; gap:18px; margin-bottom:28px; }
+    h1 { margin:0; font-size:28px; letter-spacing:.02em; } h2 { margin:0 0 16px; font-size:17px; }
+    p { color:#9aa8ba; } .muted { color:#91a0b5; font-size:13px; }
+    .pill { border:1px solid #285c49; color:#7be0b3; background:#10271f; border-radius:999px; padding:6px 11px; font-size:12px; }
+    .grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; }
+    .card { background:#131c2a; border:1px solid #243248; border-radius:14px; padding:18px; box-shadow:0 8px 24px #0002; }
+    .metric { font-size:30px; font-weight:700; margin-top:7px; }
+    .section { margin-top:24px; }
+    .worker { display:flex; justify-content:space-between; align-items:center; gap:20px; }
+    .worker-name { font-weight:650; } .status { color:#7be0b3; font-size:12px; }
+    .empty { color:#91a0b5; padding:14px 0; }
+    table { width:100%; border-collapse:collapse; font-size:13px; }
+    th,td { text-align:left; padding:12px 9px; border-bottom:1px solid #263346; }
+    th { color:#91a0b5; font-weight:500; }
+    code { color:#b3c9ef; overflow-wrap:anywhere; }
+    label { display:block; color:#9aa8ba; font-size:12px; margin-bottom:6px; }
+    input,select { width:100%; background:#0d1521; color:#e8edf5; border:1px solid #33445e; border-radius:8px; padding:10px; }
+    button { background:#a7c7ff; color:#101a2a; border:0; border-radius:8px; padding:10px 14px; font-weight:700; cursor:pointer; }
+    .settings { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
+    .wide { grid-column:1/-1; } .actions { display:flex; align-items:center; gap:12px; }
+    @media(max-width:760px) { .grid { grid-template-columns:repeat(2,minmax(0,1fr)); } .settings { grid-template-columns:1fr; } header { align-items:flex-start; flex-direction:column; } }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <div><h1>SavageEditor</h1><div class="muted">Automated gameplay production control plane</div></div>
+    <span class="pill" id="service-status">Connecting…</span>
+  </header>
+
+  <section class="grid">
+    <div class="card"><div class="muted">Queued</div><div class="metric" id="queued">—</div></div>
+    <div class="card"><div class="muted">Processing</div><div class="metric" id="processing">—</div></div>
+    <div class="card"><div class="muted">Completed</div><div class="metric" id="completed">—</div></div>
+    <div class="card"><div class="muted">Failed</div><div class="metric" id="failed">—</div></div>
+  </section>
+
+  <section class="section card">
+    <h2>Rendering workers</h2>
+    <div id="workers" class="empty">No worker has checked in yet.</div>
+  </section>
+
+  <section class="section card">
+    <h2>Recent recordings</h2>
+    <div style="overflow-x:auto">
+      <table><thead><tr><th>Source</th><th>Game profile</th><th>Status</th><th>Discovered</th></tr></thead>
+      <tbody id="jobs"><tr><td colspan="4" class="empty">No recordings discovered yet.</td></tr></tbody></table>
+    </div>
+  </section>
+
+  <section class="section card">
+    <h2>Production settings</h2>
+    <p class="muted">The raw/output paths describe the shared-pve media repository. The laptop worker mounts those SMB folders and uses its own SSD for scratch.</p>
+    <form id="settings-form" class="settings">
+      <div class="wide"><label for="raw-folder">Raw footage folder</label><input id="raw-folder" autocomplete="off"></div>
+      <div class="wide"><label for="output-folder">Finished video folder</label><input id="output-folder" autocomplete="off"></div>
+      <div><label for="quality">Render quality</label><select id="quality"><option value="1080x1920">1080 × 1920</option><option value="720x1280">720 × 1280</option></select></div>
+      <div><label for="duration">Clip duration</label><input id="duration" value="AI chooses optimal duration" disabled></div>
+      <div class="wide actions"><button type="submit">Save settings</button><span class="muted" id="save-status"></span></div>
+    </form>
+    <div class="muted" id="integrations" style="margin-top:18px"></div>
+  </section>
+  <p class="muted" style="margin-top:24px">Foundation build: stable-file discovery and queue registration are enabled. Rendering and AI editing are roadmap milestones; queued jobs are not yet final videos.</p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const esc = value => String(value ?? "").replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+async function refresh() {
+  try {
+    const response = await fetch('/api/dashboard');
+    if (!response.ok) throw new Error('API unavailable');
+    const data = await response.json();
+    $('service-status').textContent = 'Control plane online';
+    $('service-status').style.borderColor = '#285c49';
+    for (const key of ['queued','processing','completed','failed']) $(key).textContent = data.counts[key] || 0;
+    $('workers').innerHTML = data.workers.length ? data.workers.map(worker =>
+      '<div class="worker"><div><div class="worker-name">' + esc(worker.name) + '</div><div class="muted">' + esc(worker.hostname) + ' · ' + (worker.scan_count || 0) + ' files scanned</div></div><span class="status">● ' + esc(worker.status) + '</span></div>'
+    ).join('<hr style="border:0;border-top:1px solid #263346;margin:14px 0">') : '<div class="empty">No worker has checked in yet.</div>';
+    $('jobs').innerHTML = data.recent_jobs.length ? data.recent_jobs.map(job =>
+      '<tr><td><code>' + esc(job.source_path) + '</code></td><td>' + esc(job.game_profile) + '</td><td>' + esc(job.status) + '</td><td>' + esc(new Date(job.created_at).toLocaleString()) + '</td></tr>'
+    ).join('') : '<tr><td colspan="4" class="empty">No recordings discovered yet.</td></tr>';
+    const s = data.settings;
+    $('raw-folder').value = s.raw_folder || '';
+    $('output-folder').value = s.output_folder || '';
+    $('quality').value = s.render_quality || '1080x1920';
+    $('integrations').textContent = 'OpenRouter: ' + (s.openrouter_configured ? 'configured' : 'not configured') + ' · Model: ' + s.openrouter_model + ' · Jarvis webhook: ' + (s.jarvis_webhook_configured ? 'configured' : 'not configured');
+  } catch (error) {
+    $('service-status').textContent = 'API unavailable';
+    $('service-status').style.borderColor = '#8a4545';
+  }
+}
+$('settings-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  $('save-status').textContent = 'Saving…';
+  try {
+    const response = await fetch('/api/settings', {
+      method:'PUT', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({raw_folder:$('raw-folder').value, output_folder:$('output-folder').value, render_quality:$('quality').value})
+    });
+    if (!response.ok) throw new Error((await response.json()).detail || 'Unable to save');
+    $('save-status').textContent = 'Settings saved';
+    refresh();
+  } catch (error) { $('save-status').textContent = error.message; }
+});
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>
