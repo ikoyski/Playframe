@@ -68,6 +68,11 @@ class AppAuthGate:
     def create_session(self, now: float | None = None) -> str:
         issued_at = int(time.time() if now is None else now)
         expires_at = issued_at + SESSION_TTL_SECONDS
+        self.sessions = {
+            active_id: active_expiry
+            for active_id, active_expiry in self.sessions.items()
+            if active_expiry > issued_at
+        }
         session_id = secrets.token_urlsafe(32)
         signed_value = f"{session_id}.{expires_at}"
         signature = hmac.new(
