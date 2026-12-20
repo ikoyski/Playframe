@@ -310,6 +310,8 @@ def update_job_progress(job_id: str, payload: JobProgressUpdate) -> dict[str, An
                 detail="Staged jobs require 100% progress, a relative staged path, and a SHA-256 checksum",
             )
         staged_path = safe_relative_path(payload.staged_path)
+        if not staged_path.startswith(f"jobs/{job_id}/"):
+            raise HTTPException(status_code=422, detail="staged_path must be inside this job's scratch directory")
         if not all(ch in "0123456789abcdef" for ch in payload.source_sha256.lower()):
             raise HTTPException(status_code=422, detail="source_sha256 must be a 64-character hexadecimal digest")
         source_sha256 = payload.source_sha256.lower()
