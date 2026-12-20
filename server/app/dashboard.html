@@ -54,7 +54,7 @@
     .stage.is-connected{box-shadow:inset 0 2px 0 var(--green)}
     .stage.is-connected .stage-index{color:var(--green)}
     .stage.is-waiting{box-shadow:inset 0 2px 0 var(--line)}
-    .metrics{display:grid;grid-template-columns:repeat(4,1fr);margin:27px 0 34px;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+    .metrics{display:grid;grid-template-columns:repeat(5,1fr);margin:27px 0 34px;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
     .metric{position:relative;padding:19px 22px 17px 0;border-right:1px solid var(--line-soft)}
     .metric:not(:first-child){padding-left:22px}
     .metric:last-child{border-right:0}
@@ -86,6 +86,8 @@
     .status-tag.queued{border-color:#655438;color:#e9c38c}.status-tag.queued:before{background:var(--orange)}
     .status-tag.processing{border-color:#526a32;color:var(--acid)}.status-tag.processing:before{background:var(--acid)}
     .status-tag.completed{border-color:#466145;color:var(--green)}.status-tag.completed:before{background:var(--green)}
+    .status-tag.staging{border-color:#526a32;color:var(--acid)}.status-tag.staging:before{background:var(--acid)}
+    .status-tag.staged{border-color:#466145;color:var(--green)}.status-tag.staged:before{background:var(--green)}
     .status-tag.failed{border-color:#71433f;color:#ff9a92}.status-tag.failed:before{background:var(--red)}
     .empty-state{padding:34px 22px;text-align:center}
     .empty-icon{width:42px;height:42px;margin:0 auto 13px;display:grid;place-items:center;border:1px solid var(--line);color:var(--acid);font:20px var(--mono)}
@@ -130,7 +132,7 @@
     .footnote{display:flex;justify-content:space-between;gap:20px;margin-top:22px;padding-top:15px;border-top:1px solid var(--line);color:var(--dim);font:9px var(--mono);letter-spacing:.06em}
     .footnote strong{color:var(--muted);font-weight:500}
     @media(max-width:900px){.shell{padding:0 22px 32px}.content-grid{grid-template-columns:1fr}.intro{align-items:flex-start;flex-direction:column}.phase-box{width:100%}}
-    @media(max-width:620px){.shell{padding:0 15px 26px}.topbar{height:66px}.system-indicator{font-size:8px;padding:7px}.top-actions{gap:6px}.quiet-button{padding:8px;font-size:9px}.intro{padding:34px 0 23px}h1{font-size:40px}.pipeline{grid-template-columns:1fr 1fr}.stage:nth-child(2){border-right:0}.stage:nth-child(-n+2){border-bottom:1px solid var(--line)}.metrics{grid-template-columns:1fr 1fr}.metric{padding:15px 12px 14px 0}.metric:not(:first-child){padding-left:12px}.metric:nth-child(2){border-right:0}.metric:nth-child(3),.metric:nth-child(4){border-top:1px solid var(--line-soft)}.metric-value{font-size:29px}.settings-body{grid-template-columns:1fr}.settings-column{border-right:0;border-bottom:1px solid var(--line)}.settings-column:last-child{border-bottom:0}.footnote{flex-direction:column;gap:7px}}
+    @media(max-width:620px){.shell{padding:0 15px 26px}.topbar{height:66px}.system-indicator{font-size:8px;padding:7px}.top-actions{gap:6px}.quiet-button{padding:8px;font-size:9px}.intro{padding:34px 0 23px}h1{font-size:40px}.pipeline{grid-template-columns:1fr 1fr}.stage:nth-child(2){border-right:0}.stage:nth-child(-n+2){border-bottom:1px solid var(--line)}.metrics{grid-template-columns:1fr 1fr}.metric{padding:15px 12px 14px 0}.metric:not(:first-child){padding-left:12px}.metric:nth-child(2n){border-right:0}.metric:nth-child(n+3){border-top:1px solid var(--line-soft)}.metric-value{font-size:29px}.settings-body{grid-template-columns:1fr}.settings-column{border-right:0;border-bottom:1px solid var(--line)}.settings-column:last-child{border-bottom:0}.footnote{flex-direction:column;gap:7px}}
     @media(prefers-reduced-motion:reduce){*,*:before,*:after{transition:none!important;scroll-behavior:auto!important}}
   </style>
 </head>
@@ -157,8 +159,8 @@
         </div>
         <div class="phase-box">
           <span class="phase-label">Current build phase</span>
-          <strong>01 / INGESTION</strong>
-          <p>Stable-file detection and queue registration are online. Automated editing and rendering are the next milestone.</p>
+          <strong>02 / STAGING</strong>
+          <p>Leased job claims, local SSD staging, and checksum verification are online. Highlight analysis and rendering are next.</p>
         </div>
       </section>
 
@@ -171,7 +173,8 @@
 
       <section class="metrics" aria-label="Job summary">
         <div class="metric" data-tone="acid"><span class="metric-label">Queued</span><strong class="metric-value" id="queued">—</strong><span class="metric-note">Waiting for worker execution</span></div>
-        <div class="metric" data-tone="orange"><span class="metric-label">Processing</span><strong class="metric-value" id="processing">—</strong><span class="metric-note">Active render jobs</span></div>
+        <div class="metric" data-tone="orange"><span class="metric-label">Staging</span><strong class="metric-value" id="staging">—</strong><span class="metric-note">Copying footage to local SSD</span></div>
+        <div class="metric"><span class="metric-label">Staged</span><strong class="metric-value" id="staged">—</strong><span class="metric-note">Source checksum verified</span></div>
         <div class="metric"><span class="metric-label">Completed</span><strong class="metric-value" id="completed">—</strong><span class="metric-note">Verified final outputs</span></div>
         <div class="metric" data-tone="red"><span class="metric-label">Failed</span><strong class="metric-value" id="failed">—</strong><span class="metric-note">Jobs needing attention</span></div>
       </section>
@@ -284,7 +287,7 @@
       }
       $("workers").innerHTML = '<div class="worker-list">' + workers.map(worker => {
         const status = String(worker.status || "unknown").toLowerCase();
-        return '<div class="worker-row"><div><div class="worker-title">' + esc(worker.name) + '</div><div class="worker-meta">' + esc(worker.hostname) + ' · ' + Number(worker.scan_count || 0) + ' files scanned</div><div class="worker-meta">Last seen ' + esc(formatDate(worker.last_seen)) + '</div></div><span class="worker-status ' + (status === "online" ? "" : "offline") + '">' + esc(status) + '</span></div>';
+        return '<div class="worker-row"><div><div class="worker-title">' + esc(worker.name) + '</div><div class="worker-meta">' + esc(worker.hostname) + ' · ' + Number(worker.scan_count || 0) + ' video files found</div><div class="worker-meta">Last seen ' + esc(formatDate(worker.last_seen)) + '</div></div><span class="worker-status ' + (status === "online" ? "" : "offline") + '">' + esc(status) + '</span></div>';
       }).join("") + '</div>';
     }
 
@@ -296,10 +299,13 @@
       }
       $("jobs").innerHTML = jobs.map(job => {
         const status = String(job.status || "queued").toLowerCase();
+        const statusLabel = status === "staging"
+          ? "staging " + Math.round(Number(job.progress) || 0) + "%"
+          : status === "staged" ? "staged · verified" : status;
         const source = String(job.source_path || "");
         const parts = source.split(/[\\/]/);
         const fileName = parts.pop() || source;
-        return '<tr><td><span class="source-name" title="' + esc(source) + '">' + esc(fileName) + '</span><span class="source-sub">' + esc(source) + '</span></td><td><span class="game-tag">' + esc(prettyGame(job.game_profile)) + '</span></td><td><span class="status-tag ' + esc(status) + '">' + esc(status) + '</span></td><td>' + esc(formatDate(job.created_at)) + '</td></tr>';
+        return '<tr><td><span class="source-name" title="' + esc(source) + '">' + esc(fileName) + '</span><span class="source-sub">' + esc(source) + '</span></td><td><span class="game-tag">' + esc(prettyGame(job.game_profile)) + '</span></td><td><span class="status-tag ' + esc(status) + '">' + esc(statusLabel) + '</span></td><td>' + esc(formatDate(job.created_at)) + '</td></tr>';
       }).join("");
     }
 
@@ -319,7 +325,7 @@
         if (!response.ok) throw new Error("Dashboard data unavailable");
         const data = await response.json();
         setServiceStatus(true, "Control plane online");
-        for (const key of ["queued","processing","completed","failed"]) {
+        for (const key of ["queued","staging","staged","completed","failed"]) {
           $(key).textContent = data.counts[key] || 0;
         }
         renderWorkers(data.workers || []);

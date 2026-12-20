@@ -7,7 +7,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
@@ -26,6 +26,7 @@ OUTPUT_FOLDER = os.getenv(
     r"\\shared-pve.local\shared\gameplay-channel\output",
 )
 OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "openrouter/auto")
+JOB_LEASE_SECONDS = max(60, min(int(os.getenv("SAVAGE_JOB_LEASE_SECONDS", "900")), 3600))
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "raw_folder": RAW_FOLDER,
@@ -47,6 +48,7 @@ auth_gate = AppAuthGate()
 WORKER_ONLY_ENDPOINTS = {
     ("POST", "/api/workers/heartbeat"),
     ("POST", "/api/jobs"),
+    ("POST", "/api/jobs/claim"),
 }
 
 
@@ -56,7 +58,16 @@ async def application_auth_middleware(request: Request, call_next):
     path = request.url.path
 
     # Machine endpoints keep their independent Bearer-token authentication.
-    if (method, path) in WORKER_ONLY_ENDPOINTS:
+    path_parts = path.strip("/").split("/")
+    is_worker_progress = (
+        method == "POST"
+        and len(path_parts) == 4
+        and path_parts[0] == "api"
+        and path_parts[1] == "jobs"
+        and path_parts[2]
+        and path_parts[3] == "progress"
+    )
+    if (method, path) in WORKER_ONLY_ENDPOINTS or is_worker_progress:
         return await call_next(request)
     if (method, path) == ("GET", "/api/health"):
         return await call_next(request)
@@ -114,7 +125,12 @@ def initialize_database() -> None:
                 progress REAL NOT NULL DEFAULT 0,
                 message TEXT NOT NULL DEFAULT 'Discovered; waiting for worker execution milestone',
                 created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
+                updated_at TEXT NOT NULL,
+                claimed_by TEXT,
+                lease_expires_at TEXT,
+                attempt_count INTEGER NOT NULL DEFAULT 0,
+                staged_path TEXT,
+                source_sha256 TEXT
             );
 
             CREATE TABLE IF NOT EXISTS workers (
@@ -135,6 +151,22 @@ def initialize_database() -> None:
             CREATE INDEX IF NOT EXISTS idx_jobs_status_created
                 ON jobs(status, created_at DESC);
             """
+        )
+        # Migrate databases created before the execution/staging milestone.
+        job_columns = {row["name"] for row in db.execute("PRAGMA table_info(jobs)")}
+        migrations = {
+            "claimed_by": "TEXT",
+            "lease_expires_at": "TEXT",
+            "attempt_count": "INTEGER NOT NULL DEFAULT 0",
+            "staged_path": "TEXT",
+            "source_sha256": "TEXT",
+        }
+        for column, definition in migrations.items():
+            if column not in job_columns:
+                db.execute(f"ALTER TABLE jobs ADD COLUMN {column} {definition}")
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_jobs_lease "
+            "ON jobs(status, lease_expires_at, created_at)"
         )
         for key, value in DEFAULT_SETTINGS.items():
             db.execute(
@@ -170,6 +202,19 @@ class JobRegistration(BaseModel):
     game_profile: str = Field(default="auto", max_length=64)
 
 
+class JobClaimRequest(BaseModel):
+    worker_id: str = Field(min_length=1, max_length=128)
+
+
+class JobProgressUpdate(BaseModel):
+    worker_id: str = Field(min_length=1, max_length=128)
+    status: Literal["staging", "staged", "failed"]
+    progress: float = Field(ge=0, le=100)
+    message: str = Field(min_length=1, max_length=500)
+    staged_path: str | None = Field(default=None, max_length=1024)
+    source_sha256: str | None = Field(default=None, min_length=64, max_length=64)
+
+
 class SettingsUpdate(BaseModel):
     raw_folder: str | None = None
     output_folder: str | None = None
@@ -198,6 +243,131 @@ def safe_relative_path(raw_path: str) -> str:
 
 def serialize_job(row: sqlite3.Row) -> dict[str, Any]:
     return dict(row)
+
+
+def claim_next_job(worker_id: str) -> dict[str, Any] | None:
+    now_dt = datetime.now(timezone.utc)
+    now = now_dt.isoformat()
+    stale_before = (now_dt - timedelta(seconds=90)).isoformat()
+    lease_expires = (now_dt + timedelta(seconds=JOB_LEASE_SECONDS)).isoformat()
+
+    with connect_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        worker = db.execute(
+            "SELECT status, last_seen FROM workers WHERE id = ?", (worker_id,)
+        ).fetchone()
+        if not worker or worker["status"] != "online" or worker["last_seen"] < stale_before:
+            raise HTTPException(status_code=409, detail="Worker must send a recent heartbeat before claiming jobs")
+
+        # An interrupted worker cannot hold a job forever. The next claim attempt
+        # returns expired staging leases to the queue for another attempt.
+        db.execute(
+            """
+            UPDATE jobs
+               SET status='queued', progress=0,
+                   message='Worker lease expired; returned to intake queue',
+                   claimed_by=NULL, lease_expires_at=NULL,
+                   staged_path=NULL, source_sha256=NULL, updated_at=?
+             WHERE status='staging'
+               AND lease_expires_at IS NOT NULL
+               AND lease_expires_at <= ?
+            """,
+            (now, now),
+        )
+        row = db.execute(
+            "SELECT id FROM jobs WHERE status='queued' ORDER BY created_at ASC, id ASC LIMIT 1"
+        ).fetchone()
+        if row is None:
+            return None
+
+        db.execute(
+            """
+            UPDATE jobs
+               SET status='staging', progress=0,
+                   message='Claimed; preparing local SSD staging',
+                   claimed_by=?, lease_expires_at=?,
+                   attempt_count=attempt_count+1, staged_path=NULL,
+                   source_sha256=NULL, updated_at=?
+             WHERE id=? AND status='queued'
+            """,
+            (worker_id, lease_expires, now, row["id"]),
+        )
+        claimed = db.execute("SELECT * FROM jobs WHERE id = ?", (row["id"],)).fetchone()
+        return serialize_job(claimed)
+
+
+def update_job_progress(job_id: str, payload: JobProgressUpdate) -> dict[str, Any]:
+    now_dt = datetime.now(timezone.utc)
+    now = now_dt.isoformat()
+    lease_expires = (now_dt + timedelta(seconds=JOB_LEASE_SECONDS)).isoformat()
+
+    staged_path: str | None = None
+    source_sha256: str | None = None
+    if payload.status == "staged":
+        if payload.progress != 100 or not payload.staged_path or not payload.source_sha256:
+            raise HTTPException(
+                status_code=422,
+                detail="Staged jobs require 100% progress, a relative staged path, and a SHA-256 checksum",
+            )
+        staged_path = safe_relative_path(payload.staged_path)
+        if not staged_path.startswith(f"jobs/{job_id}/"):
+            raise HTTPException(status_code=422, detail="staged_path must be inside this job's scratch directory")
+        if not all(ch in "0123456789abcdef" for ch in payload.source_sha256.lower()):
+            raise HTTPException(status_code=422, detail="source_sha256 must be a 64-character hexadecimal digest")
+        source_sha256 = payload.source_sha256.lower()
+    elif payload.progress >= 100:
+        raise HTTPException(status_code=422, detail="Only staged jobs may report 100% progress")
+
+    with connect_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        job = db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        if (
+            not job
+            or job["status"] != "staging"
+            or job["claimed_by"] != payload.worker_id
+            or not job["lease_expires_at"]
+            or job["lease_expires_at"] <= now
+        ):
+            raise HTTPException(status_code=409, detail="Job is not actively leased to this worker")
+
+        worker_update = db.execute(
+            "UPDATE workers SET status='online', last_seen=? WHERE id=?",
+            (now, payload.worker_id),
+        )
+        if worker_update.rowcount != 1:
+            raise HTTPException(status_code=409, detail="Worker registration was not found")
+
+        if payload.status == "staging":
+            db.execute(
+                """
+                UPDATE jobs SET progress=?, message=?, lease_expires_at=?, updated_at=?
+                 WHERE id=? AND claimed_by=? AND status='staging'
+                """,
+                (payload.progress, payload.message, lease_expires, now, job_id, payload.worker_id),
+            )
+        elif payload.status == "staged":
+            db.execute(
+                """
+                UPDATE jobs
+                   SET status='staged', progress=100, message=?,
+                       staged_path=?, source_sha256=?, lease_expires_at=NULL, updated_at=?
+                 WHERE id=? AND claimed_by=? AND status='staging'
+                """,
+                (payload.message, staged_path, source_sha256, now, job_id, payload.worker_id),
+            )
+        else:
+            db.execute(
+                """
+                UPDATE jobs
+                   SET status='failed', progress=?, message=?,
+                       lease_expires_at=NULL, updated_at=?
+                 WHERE id=? AND claimed_by=? AND status='staging'
+                """,
+                (payload.progress, payload.message, now, job_id, payload.worker_id),
+            )
+
+        updated = db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        return serialize_job(updated)
 
 
 def read_settings(db: sqlite3.Connection) -> dict[str, Any]:
@@ -374,6 +544,16 @@ def worker_heartbeat(payload: WorkerHeartbeat) -> dict[str, str]:
             ),
         )
     return {"status": "accepted", "worker_id": payload.worker_id}
+
+
+@app.post("/api/jobs/claim", dependencies=[Depends(require_worker)])
+def claim_job(payload: JobClaimRequest) -> dict[str, Any]:
+    return {"job": claim_next_job(payload.worker_id)}
+
+
+@app.post("/api/jobs/{job_id}/progress", dependencies=[Depends(require_worker)])
+def report_job_progress(job_id: str, payload: JobProgressUpdate) -> dict[str, Any]:
+    return {"job": update_job_progress(job_id, payload)}
 
 
 @app.post("/api/jobs", dependencies=[Depends(require_worker)])
