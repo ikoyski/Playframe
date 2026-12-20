@@ -4,7 +4,7 @@ import hashlib
 import json
 import os
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
 from pathlib import Path
 from typing import Any
@@ -170,6 +170,8 @@ def health() -> dict[str, str]:
 @app.get("/api/dashboard")
 def dashboard_data() -> dict[str, Any]:
     with connect_db() as db:
+        stale_before = (datetime.now(timezone.utc) - timedelta(seconds=90)).isoformat()
+        db.execute("UPDATE workers SET status = 'offline' WHERE last_seen < ?", (stale_before,))
         counts = {
             row["status"]: row["count"]
             for row in db.execute("SELECT status, COUNT(*) AS count FROM jobs GROUP BY status")
