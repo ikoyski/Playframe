@@ -1,3 +1,4 @@
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -41,6 +42,28 @@ class JobExecutionTests(unittest.TestCase):
     def tearDown(self):
         main.DB_PATH = self.original_db_path
         self.temp_dir.cleanup()
+
+    def test_initialize_database_migrates_existing_jobs_table(self):
+        legacy_path = Path(self.temp_dir.name) / "legacy.db"
+        columns = (
+            "id TEXT PRIMARY KEY, source_path TEXT NOT NULL, source_size INTEGER NOT NULL, "
+            "source_mtime_ns INTEGER NOT NULL, source_fingerprint TEXT NOT NULL UNIQUE, "
+            "game_profile TEXT NOT NULL DEFAULT 'auto', status TEXT NOT NULL DEFAULT 'queued', "
+            "progress REAL NOT NULL DEFAULT 0, message TEXT NOT NULL, "
+            "created_at TEXT NOT NULL, updated_at TEXT NOT NULL"
+        )
+        with sqlite3.connect(legacy_path) as db:
+            db.execute(f"CREATE TABLE jobs ({columns})")
+
+        main.DB_PATH = legacy_path
+        main.initialize_database()
+        with main.connect_db() as db:
+            migrated_columns = {row["name"] for row in db.execute("PRAGMA table_info(jobs)")}
+
+        self.assertTrue(
+            {"claimed_by", "lease_expires_at", "attempt_count", "staged_path", "source_sha256"}
+            .issubset(migrated_columns)
+        )
 
     def test_worker_claims_queued_job_and_gets_lease(self):
         job = main.claim_next_job(self.worker_id)
