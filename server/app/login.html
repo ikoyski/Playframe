@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#11130f">
+  <title>SavageEditor / Sign in</title>
+  <style>
+    :root{color-scheme:dark;--bg:#11130f;--panel:#191c17;--line:#394033;--text:#f0f1e9;--muted:#a0a596;--dim:#747b6d;--acid:#d9ff60;font-family:Inter,"Segoe UI",Arial,sans-serif}
+    *{box-sizing:border-box}
+    body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:radial-gradient(ellipse at 50% 0%,rgba(151,184,75,.12),transparent 42%),var(--bg);color:var(--text)}
+    main{width:min(100%,430px);padding:34px;border:1px solid var(--line);border-top:2px solid var(--acid);background:linear-gradient(160deg,#1d211a,#151812);box-shadow:0 30px 100px #0008}
+    .brand{display:flex;align-items:center;gap:12px;margin-bottom:43px}
+    .mark{width:37px;height:37px;display:grid;place-items:center;background:var(--acid);color:#1a2110;clip-path:polygon(0 0,100% 0,100% 72%,72% 100%,0 100%);font-weight:950;font-size:19px}
+    .brand-name{font-size:13px;font-weight:900;letter-spacing:.15em}.brand-name span{color:var(--acid);font-weight:650}
+    .eyebrow{margin:0 0 11px;color:var(--acid);font:9px "SFMono-Regular",Consolas,monospace;letter-spacing:.18em}
+    h1{margin:0;font-size:34px;line-height:1;letter-spacing:-.06em}
+    .intro{margin:13px 0 29px;color:var(--muted);font-size:12px;line-height:1.65}
+    label{display:block;margin:0 0 8px;color:#c5cbbb;font:9px "SFMono-Regular",Consolas,monospace;letter-spacing:.12em;text-transform:uppercase}
+    input{width:100%;height:48px;padding:0 13px;border:1px solid #48503f;border-radius:0;outline:0;background:#10130e;color:var(--text);font:13px inherit}
+    input:focus{border-color:var(--acid);box-shadow:0 0 0 2px #d9ff601c}
+    button{width:100%;height:47px;margin-top:13px;border:1px solid var(--acid);background:var(--acid);color:#1a2110;font-size:10px;font-weight:900;letter-spacing:.12em;text-transform:uppercase;cursor:pointer}
+    button:hover{background:#eaff9b}button:disabled{opacity:.65;cursor:wait}
+    #error{min-height:20px;margin:12px 0 0;color:#ff8e86;font-size:11px}
+    .foot{margin-top:25px;padding-top:15px;border-top:1px solid var(--line);color:var(--dim);font:9px "SFMono-Regular",Consolas,monospace;letter-spacing:.08em}
+    @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important}}
+  </style>
+</head>
+<body>
+  <main>
+    <div class="brand"><div class="mark">S</div><div class="brand-name">SAVAGE<span>EDITOR</span></div></div>
+    <p class="eyebrow">PRIVATE PRODUCTION SYSTEM / AUTHORIZED ACCESS</p>
+    <h1>Sign in.</h1>
+    <p class="intro">Enter the SavageEditor dashboard password to access the production floor and system configuration.</p>
+    <form id="login-form">
+      <label for="password">Dashboard password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" placeholder="Enter password" required autofocus>
+      <button type="submit">Unlock dashboard ↗</button>
+      <p id="error" role="alert" aria-live="polite"></p>
+    </form>
+    <div class="foot">SESSION ENCRYPTED · SIGN-IN EXPIRES AFTER 12 HOURS</div>
+  </main>
+  <script>
+    const form = document.getElementById("login-form");
+    const button = form.querySelector("button");
+    const password = document.getElementById("password");
+    const error = document.getElementById("error");
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      button.disabled = true;
+      error.textContent = "";
+      try {
+        const response = await fetch("/api/auth/login", {
+          method:"POST",
+          headers:{"Content-Type":"application/json"},
+          body:JSON.stringify({password:password.value})
+        });
+        const data = await response.json();
+        if (!response.ok) {
+          if (response.status === 429) throw new Error(data.detail || "Too many attempts. Try again later.");
+          throw new Error(data.detail || "Sign-in failed.");
+        }
+        window.location.replace("/");
+      } catch (err) {
+        error.textContent = err.message || "Unable to sign in.";
+        button.disabled = false;
+        password.select();
+      }
+    });
+  </script>
+</body>
+</html>
