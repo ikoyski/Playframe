@@ -37,14 +37,16 @@ The laptop mounts the share and exposes the raw and output locations to its work
 3. Worker verifies media readability using FFprobe.
 4. Worker registers a job with the control plane. Source path is relative to the configured raw root; no arbitrary host path is accepted by the API.
 5. The control plane deduplicates by source path, size and modification timestamp.
-6. A worker claims a queued job (rendering milestone); the job is copied into local scratch.
-7. Analysis extracts sparse frames, scene/audio signals and game-specific UI evidence.
-8. AI Creative Director returns a validated editing plan (clips, pacing, crop strategy, captions, effects, music cues and title metadata).
-9. Deterministic FFmpeg pipeline executes the plan and creates platform-specific exports.
-10. Worker uploads exports to output, verifies size/checksum, then reports completion.
-11. Control plane emits a durable notification event; Jarvis delivery is optional and retryable.
+6. A recently heartbeating worker claims the oldest queued job. The control plane assigns an expiring lease and increments the attempt count.
+7. Worker checks local scratch capacity, verifies the raw source still matches the registered size and modification timestamp, then copies it to a job-specific scratch directory.
+8. Worker hashes the source stream and independently hashes the staged copy. It reports `staged` only after byte count and SHA-256 match. Progress updates renew the lease; expired leases return abandoned staging jobs to the queue.
+9. Analysis extracts sparse frames, scene/audio signals and game-specific UI evidence.
+10. AI Creative Director returns a validated editing plan (clips, pacing, crop strategy, captions, effects, music cues and title metadata).
+11. Deterministic FFmpeg pipeline executes the plan and creates platform-specific exports.
+12. Worker uploads exports to output, verifies size/checksum, then reports completion.
+13. Control plane emits a durable notification event; Jarvis delivery is optional and retryable.
 
-The initial foundation implements the control plane, dashboard, stable-file discovery and queue registration. Claiming, analysis, editing, rendering, upload verification and notification delivery are subsequent milestones; the UI must not present a queued job as a completed video.
+The current implementation covers steps 1–8. A `staged` job means only that a verified source copy exists on local scratch; it is not rendered or completed. Analysis, editing, rendering, output upload, and notification delivery remain future milestones. The UI must not present a staged job as a completed video.
 
 ## Game profiles
 
@@ -75,5 +77,7 @@ Detectors produce timestamped evidence and confidence. The AI chooses moments; p
 - Bind the control-plane container to loopback on util-pve and publish it through the existing HTTPS reverse proxy. The browser dashboard uses a shared-password session gate; see [Dashboard security](security.md).
 - Keep OpenRouter and Jarvis secrets in environment variables or a secret manager, never in SQLite or browser-visible settings.
 - Worker registration and job submission are idempotent.
-- Use leases and heartbeats when job claiming is implemented so interrupted laptop jobs can be recovered.
+- Job claims are serialized in SQLite; each active staging job is owned by one worker and protected by an expiring lease.
+- Progress updates renew leases and refresh worker presence. The next claim attempt requeues expired staging jobs.
+- Worker source paths are resolved beneath the configured raw root; symlinks escaping that root are rejected.
 - Never delete source recordings automatically.
