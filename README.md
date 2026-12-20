@@ -28,7 +28,7 @@ The browser dashboard uses a shared-password login, matching the application aut
 
 ## Repository status
 
-Initial architecture and application foundation are being developed. The first milestone focuses on safe media ingestion, worker registration/heartbeats, job claiming, scratch-space management, and an operational dashboard. AI highlight detection and creative rendering will be added incrementally after the worker pipeline is validated with real footage.
+The control plane, ingestion, leased job claiming, and verified local source staging are implemented. The current worker milestone stops at `staged`: highlight analysis, AI editing decisions, rendering, verified output upload, and completion notifications remain future milestones.
 
 See [docs/architecture.md](docs/architecture.md) and [docs/roadmap.md](docs/roadmap.md).
 
