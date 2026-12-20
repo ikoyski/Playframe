@@ -1,0 +1,1 @@
+"""SavageEditor test suite."""
