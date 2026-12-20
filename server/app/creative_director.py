@@ -28,8 +28,6 @@ PLAN_JSON_SCHEMA: dict[str, Any] = {
         "creative_direction": {"type": "string"},
         "clips": {
             "type": "array",
-            "minItems": 1,
-            "maxItems": MAX_PLAN_CLIPS,
             "items": {
                 "type": "object",
                 "additionalProperties": False,
@@ -238,7 +236,7 @@ def validate_edit_plan(
             "sound_design": _bounded_text(clip.get("sound_design"), "sound_design", 300),
             "transition": _bounded_text(clip.get("transition"), "transition", 180),
             "candidate_confidence": round(
-                max(0.0, min(1.0, float(candidate.get("confidence", 0.0)))), 3
+                max(0.0, min(1.0, _finite_number(candidate.get("confidence", 0.0), "candidate.confidence"))), 3
             ),
             "evidence_types": list(candidate.get("evidence_types", []))[:5],
         })
@@ -288,6 +286,8 @@ def validate_edit_plan(
 
 
 def _extract_message_content(response_payload: dict[str, Any]) -> str:
+    if not isinstance(response_payload, dict):
+        raise CreativeDirectorError("OpenRouter returned an unexpected response object")
     choices = response_payload.get("choices")
     if not isinstance(choices, list) or not choices:
         raise CreativeDirectorError("OpenRouter returned no completion choices")
