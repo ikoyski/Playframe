@@ -80,7 +80,10 @@ async def application_auth_middleware(request: Request, call_next):
     ):
         return JSONResponse({"detail": "Cross-origin request is not allowed."}, status_code=403)
 
-    return await call_next(request)
+    response = await call_next(request)
+    if path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 def utc_now() -> str:
@@ -269,6 +272,7 @@ def logout(request: Request):
         httponly=True,
         samesite="lax",
     )
+    response.headers["Cache-Control"] = "no-store"
     return response
 
 
