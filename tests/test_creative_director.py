@@ -1,0 +1,313 @@
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "server"))
+
+from fastapi import HTTPException
+from app import main
+from app.creative_director import (
+    CreativeDirectorError,
+    build_evidence_payload,
+    generate_edit_plan,
+    validate_edit_plan,
+)
+
+
+def sample_report():
+    return {
+        "schema_version": 1,
+        "game_profile_resolved": "mlbb",
+        "media": {
+            "duration_seconds": 600,
+            "video": {"width": 1920, "height": 1080},
+        },
+        "candidates": [
+            {
+                "candidate_id": "H001",
+                "title": "MLBB Savage moment",
+                "start_seconds": 100.0,
+                "end_seconds": 130.0,
+                "peak_seconds": 112.0,
+                "confidence": 0.99,
+                "evidence_types": ["mlbb_ocr", "audio_peak"],
+                "ocr_events": [
+                    {
+                        "label": "SAVAGE",
+                        "timestamp_seconds": 112.0,
+                        "weight": 0.99,
+                        "text": "PRIVATE RAW OCR STRING",
+                    }
+                ],
+                "audio_peaks": [{"timestamp_seconds": 113.0, "confidence": 0.62}],
+                "scene_changes": [110.5],
+            },
+            {
+                "candidate_id": "H002",
+                "title": "High-activity gameplay moment",
+                "start_seconds": 250.0,
+                "end_seconds": 280.0,
+                "peak_seconds": 264.0,
+                "confidence": 0.68,
+                "evidence_types": ["audio_peak"],
+                "ocr_events": [],
+                "audio_peaks": [{"timestamp_seconds": 264.0, "confidence": 0.68}],
+                "scene_changes": [],
+            },
+        ],
+    }
+
+
+def sample_raw_plan():
+    return {
+        "plan_title": "Savage to the Finish",
+        "creative_direction": "Open on the strongest confirmed OCR signal, then build to a second high-energy beat.",
+        "clips": [
+            {
+                "candidate_id": "H001",
+                "order": 1,
+                "clip_title": "The Savage Moment",
+                "hook": "One fight. Everything changes.",
+                "source_start_seconds": 104.0,
+                "source_end_seconds": 127.0,
+                "rationale": "The candidate has the strongest OCR and corroborating audio evidence.",
+                "pacing": "Start immediately before the peak and keep the payoff readable.",
+                "caption_overlay": "SAVAGE?",
+                "sound_design": "Retain game audio; use a subtle impact accent at the peak.",
+                "transition": "Hard cut into the next beat.",
+            },
+            {
+                "candidate_id": "H002",
+                "order": 2,
+                "clip_title": "Keep the Pressure",
+                "hook": "The fight is not over.",
+                "source_start_seconds": 256.0,
+                "source_end_seconds": 276.0,
+                "rationale": "A separate audio-activity moment provides a follow-up beat.",
+                "pacing": "Use a tight build and avoid over-editing uncertain action.",
+                "caption_overlay": "STAY IN THE FIGHT",
+                "sound_design": "Keep original gameplay audio prominent.",
+                "transition": "Short dip to the closing card.",
+            },
+        ],
+        "closing_card": "More moments from the match.",
+        "post_caption": "A match full of close calls and big moments.",
+        "hashtags": ["MobileLegends", "MLBB"],
+        "review_notes": ["Confirm OCR timing against the source before rendering."],
+    }
+
+
+class FakeResponse:
+    def __init__(self, payload):
+        self.payload = json.dumps(payload).encode("utf-8")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+    def read(self):
+        return self.payload
+
+
+class CreativeDirectorValidationTests(unittest.TestCase):
+    def test_provider_evidence_excludes_raw_ocr_text_and_media(self):
+        evidence = build_evidence_payload(sample_report())
+        encoded = json.dumps(evidence)
+
+        self.assertIn("H001", encoded)
+        self.assertIn("SAVAGE", encoded)
+        self.assertNotIn("PRIVATE RAW OCR STRING", encoded)
+        self.assertNotIn("video_bytes", encoded)
+        self.assertEqual(evidence["candidate_count"], 2)
+
+    def test_plan_is_grounded_and_uses_persisted_delivery_settings(self):
+        plan = validate_edit_plan(
+            sample_raw_plan(),
+            sample_report(),
+            ["tiktok", "youtube_shorts"],
+            "1080x1920",
+        )
+
+        self.assertEqual(plan["target_platforms"], ["tiktok", "youtube_shorts"])
+        self.assertEqual(plan["output_resolution"], "1080x1920")
+        self.assertEqual([clip["candidate_id"] for clip in plan["clips"]], ["H001", "H002"])
+        self.assertEqual(plan["total_source_duration_seconds"], 43.0)
+        self.assertTrue(plan["approval_required"])
+        self.assertFalse(plan["rendering_enabled"])
+        self.assertEqual(plan["hashtags"], ["#MobileLegends", "#MLBB"])
+
+    def test_plan_rejects_unknown_candidate(self):
+        raw = sample_raw_plan()
+        raw["clips"][0]["candidate_id"] = "H999"
+
+        with self.assertRaisesRegex(CreativeDirectorError, "unknown candidate"):
+            validate_edit_plan(raw, sample_report(), ["tiktok"], "1080x1920")
+
+    def test_plan_rejects_clip_outside_candidate_window(self):
+        raw = sample_raw_plan()
+        raw["clips"][0]["source_start_seconds"] = 99.0
+
+        with self.assertRaisesRegex(CreativeDirectorError, "outside its detected candidate window"):
+            validate_edit_plan(raw, sample_report(), ["tiktok"], "1080x1920")
+
+    def test_plan_rejects_repeated_candidate(self):
+        raw = sample_raw_plan()
+        raw["clips"][1]["candidate_id"] = "H001"
+
+        with self.assertRaisesRegex(CreativeDirectorError, "repeats candidate"):
+            validate_edit_plan(raw, sample_report(), ["tiktok"], "1080x1920")
+
+    def test_plan_requires_at_least_one_publish_target(self):
+        with self.assertRaisesRegex(CreativeDirectorError, "Select at least one publishing target"):
+            validate_edit_plan(sample_raw_plan(), sample_report(), [], "1080x1920")
+
+    def test_openrouter_request_uses_schema_and_returns_usage_metadata(self):
+        response_payload = {
+            "model": "openai/example-model",
+            "choices": [{"message": {"content": json.dumps(sample_raw_plan())}}],
+            "usage": {
+                "prompt_tokens": 900,
+                "completion_tokens": 500,
+                "total_tokens": 1400,
+                "cost": 0.002,
+            },
+        }
+        captured = {}
+
+        def fake_opener(request, timeout):
+            captured["url"] = request.full_url
+            captured["headers"] = dict(request.header_items())
+            captured["body"] = json.loads(request.data.decode("utf-8"))
+            captured["timeout"] = timeout
+            return FakeResponse(response_payload)
+
+        result = generate_edit_plan(
+            api_key="test-secret",
+            model="openrouter/auto",
+            analysis_report=sample_report(),
+            settings={
+                "output_profiles": ["tiktok"],
+                "render_quality": "720x1280",
+            },
+            opener=fake_opener,
+        )
+
+        self.assertEqual(captured["url"], "https://openrouter.ai/api/v1/chat/completions")
+        self.assertEqual(captured["timeout"], 90)
+        self.assertEqual(captured["body"]["response_format"]["type"], "json_schema")
+        self.assertTrue(captured["body"]["response_format"]["json_schema"]["strict"])
+        self.assertEqual(captured["body"]["provider"]["require_parameters"], True)
+        prompt = captured["body"]["messages"][1]["content"]
+        self.assertNotIn("PRIVATE RAW OCR STRING", prompt)
+        self.assertEqual(result["model"], "openai/example-model")
+        self.assertEqual(result["usage"]["total_tokens"], 1400)
+        self.assertEqual(result["usage"]["cost_usd"], 0.002)
+        self.assertEqual(result["plan"]["target_platforms"], ["tiktok"])
+        self.assertEqual(result["plan"]["output_resolution"], "720x1280")
+
+
+class CreativeDirectorEndpointTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.original_db_path = main.DB_PATH
+        main.DB_PATH = Path(self.temp_dir.name) / "savageeditor.db"
+        main.initialize_database()
+        self.worker_id = "creative-worker"
+        main.worker_heartbeat(
+            main.WorkerHeartbeat(
+                worker_id=self.worker_id,
+                name="Creative Worker",
+                hostname="creative-host",
+                capabilities={},
+                scan_count=1,
+            )
+        )
+        registered = main.register_job(
+            main.JobRegistration(
+                source_path="mlbb/gameplay.mp4",
+                size_bytes=2048,
+                modified_ns=123456789,
+                game_profile="auto",
+            )
+        )
+        self.job_id = registered["job"]["id"]
+
+    def tearDown(self):
+        main.DB_PATH = self.original_db_path
+        self.temp_dir.cleanup()
+
+    def mark_job_analyzed(self):
+        main.claim_next_job(self.worker_id)
+        main.update_job_progress(
+            self.job_id,
+            main.JobProgressUpdate(
+                worker_id=self.worker_id,
+                status="staged",
+                progress=100,
+                message="Local source verified",
+                staged_path=f"jobs/{self.job_id}/gameplay.mp4",
+                source_sha256="a" * 64,
+            ),
+        )
+        main.claim_next_job(self.worker_id)
+        main.update_job_progress(
+            self.job_id,
+            main.JobProgressUpdate(
+                worker_id=self.worker_id,
+                status="analyzed",
+                progress=100,
+                message="Analysis complete",
+                analysis_report=sample_report(),
+            ),
+        )
+
+    def test_endpoint_persists_plan_on_analyzed_job(self):
+        self.mark_job_analyzed()
+        saved_plan = {
+            "schema_version": 1,
+            "generated_at": "2026-12-21T00:00:00+00:00",
+            "model": "openai/example-model",
+            "usage": {"total_tokens": 100},
+            "plan": {
+                "schema_version": 1,
+                "plan_title": "Approved for review",
+                "clips": [{"candidate_id": "H001"}],
+                "approval_required": True,
+                "rendering_enabled": False,
+            },
+        }
+
+        with patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}):
+            with patch("app.main.generate_edit_plan", return_value=saved_plan) as generate:
+                result = main.create_job_creative_plan(self.job_id)
+
+        generate.assert_called_once()
+        self.assertEqual(result["job"]["creative_plan"], saved_plan)
+        self.assertEqual(result["job"]["status"], "analyzed")
+        self.assertIsNotNone(result["job"]["creative_plan_updated_at"])
+
+    def test_endpoint_requires_analyzed_job(self):
+        with patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}):
+            with self.assertRaises(HTTPException) as raised:
+                main.create_job_creative_plan(self.job_id)
+
+        self.assertEqual(raised.exception.status_code, 409)
+
+    def test_endpoint_requires_openrouter_key(self):
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaises(HTTPException) as raised:
+                main.create_job_creative_plan(self.job_id)
+
+        self.assertEqual(raised.exception.status_code, 503)
+
+
+if __name__ == "__main__":
+    unittest.main()
