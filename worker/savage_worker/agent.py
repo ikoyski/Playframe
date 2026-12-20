@@ -5,12 +5,13 @@ import json
 import logging
 import os
 import platform
+import re
 import shutil
 import socket
 import subprocess
 import time
 import uuid
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import requests
@@ -29,8 +30,12 @@ class Worker:
         self.scan_interval = max(10, int(os.getenv("SAVAGE_SCAN_INTERVAL", "30")))
         self.stability_seconds = max(10, int(os.getenv("SAVAGE_STABILITY_SECONDS", "45")))
         self.worker_name = os.getenv("SAVAGE_WORKER_NAME", socket.gethostname() + "-renderer")
-        identity = f"{self.worker_name}:{socket.gethostname()}"
-        self.worker_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, identity))
+        # Container hostnames change when Docker recreates a container. The
+        # configured worker name is the stable identity across restarts.
+        self.worker_id = os.getenv("SAVAGE_WORKER_ID") or str(
+            uuid.uuid5(uuid.NAMESPACE_DNS, f"savage-editor:{self.worker_name}")
+        )
+        self.min_free_bytes = max(0, int(os.getenv("SAVAGE_MIN_FREE_BYTES", str(512 * 1024 * 1024))))
         self.session = requests.Session()
         if self.token:
             self.session.headers.update({"Authorization": f"Bearer {self.token}"})
@@ -112,8 +117,10 @@ class Worker:
     def scan(self) -> None:
         if not self.raw_dir.is_dir():
             LOG.warning("Raw folder is not available: %s", self.raw_dir)
+            self.scan_count = 0
             return
         now = time.monotonic()
+        candidate_count = 0
         for path in self.raw_dir.rglob("*"):
             if not path.is_file() or path.suffix.lower() not in VIDEO_EXTENSIONS:
                 continue
@@ -122,7 +129,7 @@ class Worker:
                 relative = path.relative_to(self.raw_dir).as_posix()
             except (OSError, ValueError):
                 continue
-            self.scan_count += 1
+            candidate_count += 1
             observation = self.observed.get(relative)
             current = (stat.st_size, stat.st_mtime_ns)
             if observation is None or observation[:2] != current:
@@ -153,6 +160,168 @@ class Worker:
                 )
             except (OSError, ValueError, requests.RequestException, subprocess.SubprocessError) as exc:
                 LOG.warning("Could not register %s: %s", relative, exc)
+        # This is the current number of unique candidate files, not a
+        # cumulative count of every file observation across scan cycles.
+        self.scan_count = candidate_count
+
+    def report_job_progress(
+        self,
+        job_id: str,
+        progress: float,
+        message: str,
+        *,
+        status: str = "staging",
+        staged_path: str | None = None,
+        source_sha256: str | None = None,
+    ) -> None:
+        payload: dict[str, Any] = {
+            "worker_id": self.worker_id,
+            "status": status,
+            "progress": progress,
+            "message": message[:500],
+        }
+        if staged_path is not None:
+            payload["staged_path"] = staged_path
+        if source_sha256 is not None:
+            payload["source_sha256"] = source_sha256
+        self.request("POST", f"/api/jobs/{job_id}/progress", json=payload)
+
+    @staticmethod
+    def sha256_file(path: Path) -> str:
+        digest = hashlib.sha256()
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(8 * 1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+
+    def stage_job(self, job: dict[str, Any]) -> dict[str, Any]:
+        job_id = str(job.get("id", ""))
+        if not re.fullmatch(r"[0-9a-f]{24}", job_id):
+            raise ValueError("Server returned an invalid job identifier")
+
+        raw_root = self.raw_dir.resolve()
+        relative_text = str(job.get("source_path", "")).replace("\\", "/")
+        relative = PurePosixPath(relative_text)
+        if not relative.parts or relative.is_absolute() or any(
+            part in ("", ".", "..") for part in relative.parts
+        ) or relative.parts[0].endswith(":"):
+            raise ValueError("Job source path is not a safe relative path")
+
+        source = raw_root.joinpath(*relative.parts).resolve(strict=True)
+        try:
+            source.relative_to(raw_root)
+        except ValueError as exc:
+            raise ValueError("Job source resolves outside the configured raw folder") from exc
+        if not source.is_file():
+            raise ValueError("Job source is not a regular file")
+
+        expected_size = int(job["source_size"])
+        expected_mtime_ns = int(job["source_mtime_ns"])
+        source_before = source.stat()
+        if source_before.st_size != expected_size or source_before.st_mtime_ns != expected_mtime_ns:
+            raise ValueError("Raw source changed after it was registered; refusing to stage it")
+        if expected_size <= 0:
+            raise ValueError("Raw source is empty")
+
+        self.scratch_dir.mkdir(parents=True, exist_ok=True)
+        free_bytes = shutil.disk_usage(self.scratch_dir).free
+        if free_bytes < expected_size + self.min_free_bytes:
+            raise OSError(
+                f"Insufficient scratch space: need {expected_size + self.min_free_bytes:,} bytes, "
+                f"have {free_bytes:,} bytes"
+            )
+
+        job_dir = self.scratch_dir / "jobs" / job_id
+        job_dir.mkdir(parents=True, exist_ok=True)
+        destination = job_dir / source.name
+        temporary = job_dir / (source.name + ".part")
+        for stale in (temporary, destination):
+            if stale.exists():
+                stale.unlink()
+
+        source_digest = hashlib.sha256()
+        copied = 0
+        last_report_at = time.monotonic()
+        try:
+            with source.open("rb") as input_file, temporary.open("wb") as output_file:
+                while True:
+                    chunk = input_file.read(8 * 1024 * 1024)
+                    if not chunk:
+                        break
+                    output_file.write(chunk)
+                    source_digest.update(chunk)
+                    copied += len(chunk)
+
+                    if time.monotonic() - last_report_at >= 15:
+                        progress = min(95, int((copied / expected_size) * 95))
+                        self.report_job_progress(
+                            job_id,
+                            progress,
+                            f"Copying source to local SSD ({copied:,} of {expected_size:,} bytes)",
+                        )
+                        last_report_at = time.monotonic()
+                output_file.flush()
+                os.fsync(output_file.fileno())
+
+            source_after = source.stat()
+            if (
+                copied != expected_size
+                or source_after.st_size != source_before.st_size
+                or source_after.st_mtime_ns != source_before.st_mtime_ns
+            ):
+                raise ValueError("Raw source changed or copy size did not match the registered recording")
+
+            source_sha256 = source_digest.hexdigest()
+            self.report_job_progress(job_id, 97, "Copy complete; verifying local SHA-256 checksum")
+            staged_sha256 = self.sha256_file(temporary)
+            if staged_sha256 != source_sha256 or temporary.stat().st_size != expected_size:
+                raise ValueError("Local staging checksum verification failed")
+
+            os.replace(temporary, destination)
+            return {
+                "path": destination.relative_to(self.scratch_dir).as_posix(),
+                "sha256": source_sha256,
+                "size_bytes": expected_size,
+            }
+        except Exception:
+            temporary.unlink(missing_ok=True)
+            raise
+
+    def process_one_job(self) -> None:
+        response = self.request(
+            "POST",
+            "/api/jobs/claim",
+            json={"worker_id": self.worker_id},
+        ).json()
+        job = response.get("job")
+        if not job:
+            return
+
+        job_id = str(job["id"])
+        LOG.info("Claimed job %s: %s", job_id, job.get("source_path"))
+        try:
+            staged = self.stage_job(job)
+            self.report_job_progress(
+                job_id,
+                100,
+                "Source copied to local SSD and SHA-256 verified; awaiting analysis/rendering milestone",
+                status="staged",
+                staged_path=staged["path"],
+                source_sha256=staged["sha256"],
+            )
+            LOG.info(
+                "Staged job %s (%s bytes, sha256=%s)",
+                job_id,
+                staged["size_bytes"],
+                staged["sha256"],
+            )
+        except Exception as exc:
+            message = f"Local staging failed: {type(exc).__name__}: {exc}"[:500]
+            LOG.exception("Local staging failed for job %s", job_id)
+            try:
+                self.report_job_progress(job_id, 0, message, status="failed")
+            except requests.RequestException:
+                LOG.exception("Could not report staging failure for job %s", job_id)
 
     def run(self) -> None:
         if not self.token:
@@ -164,6 +333,7 @@ class Worker:
             try:
                 self.scan()
                 self.heartbeat()
+                self.process_one_job()
             except requests.RequestException as exc:
                 LOG.warning("Control plane unavailable: %s", exc)
             time.sleep(self.scan_interval)
