@@ -27,3 +27,25 @@ Game-specific profiles are extensions to a game-agnostic analysis pipeline.
 Initial architecture and application foundation are being developed. The first milestone focuses on safe media ingestion, worker registration/heartbeats, job claiming, scratch-space management, and an operational dashboard. AI highlight detection and creative rendering will be added incrementally after the worker pipeline is validated with real footage.
 
 See [docs/architecture.md](docs/architecture.md) and [docs/roadmap.md](docs/roadmap.md).
+
+## Docker images
+
+GitHub Actions builds and publishes two images to Docker Hub:
+
+- `ikoyski/savage-editor-server` — util-pve control plane and dashboard.
+- `ikoyski/savage-editor-worker` — laptop-side scanner and future rendering worker.
+
+Each successful push to `main` publishes `latest`, `main`, and `sha-<short-commit>` tags. Pull requests build both images for validation without publishing them.
+
+Repository secrets required by the publishing workflow:
+- `DOCKER_USERNAME`
+- `DOCKER_PASSWORD` (Docker Hub access token)
+
+The server Compose deployment pulls the published image. Deploy updates with:
+
+```bash
+docker compose pull
+docker compose up -d
+```
+
+The worker image is published independently and will be deployed to the Ryzen laptop after its operating system, SMB mount and GPU access method are confirmed.
