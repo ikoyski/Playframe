@@ -58,7 +58,16 @@ async def application_auth_middleware(request: Request, call_next):
     path = request.url.path
 
     # Machine endpoints keep their independent Bearer-token authentication.
-    if (method, path) in WORKER_ONLY_ENDPOINTS:
+    path_parts = path.strip("/").split("/")
+    is_worker_progress = (
+        method == "POST"
+        and len(path_parts) == 4
+        and path_parts[0] == "api"
+        and path_parts[1] == "jobs"
+        and path_parts[2]
+        and path_parts[3] == "progress"
+    )
+    if (method, path) in WORKER_ONLY_ENDPOINTS or is_worker_progress:
         return await call_next(request)
     if (method, path) == ("GET", "/api/health"):
         return await call_next(request)
