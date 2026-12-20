@@ -1,0 +1,430 @@
+from __future__ import annotations
+
+import json
+import math
+import os
+from datetime import datetime, timezone
+from typing import Any, Callable
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+
+OPENROUTER_CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
+PLAN_SCHEMA_VERSION = 1
+MAX_PLAN_CLIPS = 6
+MIN_CLIP_SECONDS = 6.0
+MAX_CLIP_SECONDS = 45.0
+
+
+class CreativeDirectorError(RuntimeError):
+    """A provider response could not be turned into a safe, grounded edit plan."""
+
+
+PLAN_JSON_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "plan_title": {"type": "string"},
+        "creative_direction": {"type": "string"},
+        "clips": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": MAX_PLAN_CLIPS,
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "candidate_id": {"type": "string"},
+                    "order": {"type": "integer"},
+                    "clip_title": {"type": "string"},
+                    "hook": {"type": "string"},
+                    "source_start_seconds": {"type": "number"},
+                    "source_end_seconds": {"type": "number"},
+                    "rationale": {"type": "string"},
+                    "pacing": {"type": "string"},
+                    "caption_overlay": {"type": "string"},
+                    "sound_design": {"type": "string"},
+                    "transition": {"type": "string"},
+                },
+                "required": [
+                    "candidate_id",
+                    "order",
+                    "clip_title",
+                    "hook",
+                    "source_start_seconds",
+                    "source_end_seconds",
+                    "rationale",
+                    "pacing",
+                    "caption_overlay",
+                    "sound_design",
+                    "transition",
+                ],
+            },
+        },
+        "closing_card": {"type": "string"},
+        "post_caption": {"type": "string"},
+        "hashtags": {
+            "type": "array",
+            "items": {"type": "string"},
+        },
+        "review_notes": {
+            "type": "array",
+            "items": {"type": "string"},
+        },
+    },
+    "required": [
+        "plan_title",
+        "creative_direction",
+        "clips",
+        "closing_card",
+        "post_caption",
+        "hashtags",
+        "review_notes",
+    ],
+}
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _bounded_text(value: Any, field: str, maximum: int, *, allow_empty: bool = False) -> str:
+    if not isinstance(value, str):
+        raise CreativeDirectorError(f"Creative plan field '{field}' must be text")
+    text = value.strip()
+    if (not text and not allow_empty) or len(text) > maximum:
+        raise CreativeDirectorError(f"Creative plan field '{field}' is empty or too long")
+    return text
+
+
+def _finite_number(value: Any, field: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise CreativeDirectorError(f"Creative plan field '{field}' must be numeric")
+    number = float(value)
+    if not math.isfinite(number):
+        raise CreativeDirectorError(f"Creative plan field '{field}' must be finite")
+    return number
+
+
+def build_evidence_payload(analysis_report: dict[str, Any]) -> dict[str, Any]:
+    """Minimize provider input: send candidate evidence, never media or raw OCR text."""
+    candidates = analysis_report.get("candidates")
+    if not isinstance(candidates, list) or not candidates:
+        raise CreativeDirectorError("The analysis report contains no highlight candidates")
+
+    compact_candidates: list[dict[str, Any]] = []
+    for candidate in candidates[:30]:
+        if not isinstance(candidate, dict):
+            continue
+        candidate_id = candidate.get("candidate_id")
+        if not isinstance(candidate_id, str) or not candidate_id:
+            continue
+        ocr_events = []
+        for event in candidate.get("ocr_events", [])[:6]:
+            if not isinstance(event, dict):
+                continue
+            ocr_events.append({
+                "label": str(event.get("label", ""))[:48],
+                "timestamp_seconds": event.get("timestamp_seconds"),
+                "weight": event.get("weight"),
+            })
+        audio_peaks = []
+        for peak in candidate.get("audio_peaks", [])[:4]:
+            if not isinstance(peak, dict):
+                continue
+            audio_peaks.append({
+                "timestamp_seconds": peak.get("timestamp_seconds"),
+                "confidence": peak.get("confidence"),
+            })
+        scene_changes = candidate.get("scene_changes", [])
+        compact_candidates.append({
+            "candidate_id": candidate_id,
+            "title": str(candidate.get("title", "Gameplay moment"))[:100],
+            "start_seconds": candidate.get("start_seconds"),
+            "end_seconds": candidate.get("end_seconds"),
+            "peak_seconds": candidate.get("peak_seconds"),
+            "confidence": candidate.get("confidence"),
+            "evidence_types": [
+                str(item)[:32] for item in candidate.get("evidence_types", [])[:5]
+            ] if isinstance(candidate.get("evidence_types"), list) else [],
+            "ocr_events": ocr_events,
+            "audio_peaks": audio_peaks,
+            "scene_changes": scene_changes[:8] if isinstance(scene_changes, list) else [],
+        })
+
+    if not compact_candidates:
+        raise CreativeDirectorError("The analysis report contains no usable highlight candidates")
+
+    media = analysis_report.get("media") if isinstance(analysis_report.get("media"), dict) else {}
+    return {
+        "game_profile": analysis_report.get("game_profile_resolved", "unknown"),
+        "duration_seconds": media.get("duration_seconds"),
+        "video": media.get("video", {}),
+        "candidate_count": len(compact_candidates),
+        "candidates": compact_candidates,
+    }
+
+
+def validate_edit_plan(
+    raw_plan: dict[str, Any],
+    analysis_report: dict[str, Any],
+    target_platforms: list[str],
+    output_resolution: str,
+) -> dict[str, Any]:
+    """Reject model output that references unknown candidates or invents source timecodes."""
+    if not isinstance(raw_plan, dict):
+        raise CreativeDirectorError("Creative Director returned a non-object plan")
+
+    source_candidates = analysis_report.get("candidates", [])
+    candidate_by_id = {
+        item.get("candidate_id"): item
+        for item in source_candidates
+        if isinstance(item, dict) and isinstance(item.get("candidate_id"), str)
+    }
+
+    clips = raw_plan.get("clips")
+    if not isinstance(clips, list) or not 1 <= len(clips) <= MAX_PLAN_CLIPS:
+        raise CreativeDirectorError(f"Creative plan must contain between 1 and {MAX_PLAN_CLIPS} clips")
+
+    validated_clips: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    seen_orders: set[int] = set()
+    for clip in clips:
+        if not isinstance(clip, dict):
+            raise CreativeDirectorError("Each creative plan clip must be an object")
+        candidate_id = _bounded_text(clip.get("candidate_id"), "candidate_id", 24)
+        candidate = candidate_by_id.get(candidate_id)
+        if candidate is None:
+            raise CreativeDirectorError(f"Creative plan references unknown candidate '{candidate_id}'")
+        if candidate_id in seen_ids:
+            raise CreativeDirectorError(f"Creative plan repeats candidate '{candidate_id}'")
+        seen_ids.add(candidate_id)
+
+        order_value = clip.get("order")
+        if isinstance(order_value, bool) or not isinstance(order_value, int) or not 1 <= order_value <= MAX_PLAN_CLIPS:
+            raise CreativeDirectorError("Creative plan clip order must be an integer from 1 to 6")
+        if order_value in seen_orders:
+            raise CreativeDirectorError("Creative plan clip orders must be unique")
+        seen_orders.add(order_value)
+
+        candidate_start = _finite_number(candidate.get("start_seconds"), "candidate.start_seconds")
+        candidate_end = _finite_number(candidate.get("end_seconds"), "candidate.end_seconds")
+        start = _finite_number(clip.get("source_start_seconds"), "source_start_seconds")
+        end = _finite_number(clip.get("source_end_seconds"), "source_end_seconds")
+        tolerance = 0.15
+        if start < candidate_start - tolerance or end > candidate_end + tolerance or end <= start:
+            raise CreativeDirectorError(
+                f"Clip {candidate_id} uses source timecodes outside its detected candidate window"
+            )
+        start = max(candidate_start, start)
+        end = min(candidate_end, end)
+        duration = end - start
+        if duration < MIN_CLIP_SECONDS or duration > MAX_CLIP_SECONDS:
+            raise CreativeDirectorError(
+                f"Clip {candidate_id} duration must be between {MIN_CLIP_SECONDS:g} and {MAX_CLIP_SECONDS:g} seconds"
+            )
+
+        validated_clips.append({
+            "candidate_id": candidate_id,
+            "order": order_value,
+            "clip_title": _bounded_text(clip.get("clip_title"), "clip_title", 100),
+            "hook": _bounded_text(clip.get("hook"), "hook", 180),
+            "source_start_seconds": round(start, 2),
+            "source_end_seconds": round(end, 2),
+            "duration_seconds": round(duration, 2),
+            "rationale": _bounded_text(clip.get("rationale"), "rationale", 500),
+            "pacing": _bounded_text(clip.get("pacing"), "pacing", 300),
+            "caption_overlay": _bounded_text(clip.get("caption_overlay"), "caption_overlay", 180),
+            "sound_design": _bounded_text(clip.get("sound_design"), "sound_design", 300),
+            "transition": _bounded_text(clip.get("transition"), "transition", 180),
+            "candidate_confidence": round(
+                max(0.0, min(1.0, float(candidate.get("confidence", 0.0)))), 3
+            ),
+            "evidence_types": list(candidate.get("evidence_types", []))[:5],
+        })
+
+    validated_clips.sort(key=lambda item: item["order"])
+    if [item["order"] for item in validated_clips] != list(range(1, len(validated_clips) + 1)):
+        raise CreativeDirectorError("Creative plan clip order must be continuous starting at 1")
+
+    hashtags = raw_plan.get("hashtags")
+    if not isinstance(hashtags, list) or len(hashtags) > 8:
+        raise CreativeDirectorError("Creative plan hashtags must be a list of at most 8 items")
+    clean_hashtags = []
+    for value in hashtags:
+        tag = _bounded_text(value, "hashtags", 40)
+        tag = "#" + tag.lstrip("#").replace(" ", "")
+        if not tag[1:].replace("_", "").isalnum():
+            raise CreativeDirectorError("Creative plan contains an invalid hashtag")
+        clean_hashtags.append(tag)
+
+    review_notes = raw_plan.get("review_notes")
+    if not isinstance(review_notes, list) or len(review_notes) > 8:
+        raise CreativeDirectorError("Creative plan review_notes must be a list of at most 8 items")
+
+    platforms = [item for item in target_platforms if item in {"tiktok", "youtube_shorts"}]
+    if not platforms:
+        raise CreativeDirectorError("Select at least one publishing target in Production settings")
+
+    total_duration = round(sum(item["duration_seconds"] for item in validated_clips), 2)
+    return {
+        "schema_version": PLAN_SCHEMA_VERSION,
+        "plan_title": _bounded_text(raw_plan.get("plan_title"), "plan_title", 100),
+        "creative_direction": _bounded_text(raw_plan.get("creative_direction"), "creative_direction", 700),
+        "target_platforms": platforms,
+        "output_resolution": output_resolution if output_resolution in {"1080x1920", "720x1280"} else "1080x1920",
+        "total_source_duration_seconds": total_duration,
+        "clips": validated_clips,
+        "closing_card": _bounded_text(raw_plan.get("closing_card"), "closing_card", 180, allow_empty=True),
+        "post_caption": _bounded_text(raw_plan.get("post_caption"), "post_caption", 500),
+        "hashtags": clean_hashtags,
+        "review_notes": [
+            _bounded_text(item, "review_notes", 240)
+            for item in review_notes
+        ],
+        "approval_required": True,
+        "rendering_enabled": False,
+    }
+
+
+def _extract_message_content(response_payload: dict[str, Any]) -> str:
+    choices = response_payload.get("choices")
+    if not isinstance(choices, list) or not choices:
+        raise CreativeDirectorError("OpenRouter returned no completion choices")
+    message = choices[0].get("message", {}) if isinstance(choices[0], dict) else {}
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts = [
+            item.get("text", "")
+            for item in content
+            if isinstance(item, dict) and isinstance(item.get("text"), str)
+        ]
+        return "".join(parts).strip()
+    raise CreativeDirectorError("OpenRouter returned an empty creative plan")
+
+
+def generate_edit_plan(
+    api_key: str,
+    model: str,
+    analysis_report: dict[str, Any],
+    settings: dict[str, Any],
+    opener: Callable[..., Any] | None = None,
+) -> dict[str, Any]:
+    if not api_key:
+        raise CreativeDirectorError("OpenRouter API key is not configured")
+
+    evidence = build_evidence_payload(analysis_report)
+    target_platforms = settings.get("output_profiles", ["tiktok", "youtube_shorts"])
+    if not isinstance(target_platforms, list):
+        target_platforms = []
+    output_resolution = str(settings.get("render_quality", "1080x1920"))
+
+    system_prompt = (
+        "You are SavageEditor, a gameplay short-form creative director. "
+        "Create a concise, coherent edit plan using only the supplied candidate evidence. "
+        "Do not invent gameplay actions, outcomes, dialogue, or visual details that are not present in the evidence. "
+        "OCR labels can be wrong and confidence scores are heuristic; express uncertainty in rationale when appropriate. "
+        "Select the strongest 1 to 6 distinct candidates. Prioritize meaningful MLBB multi-kill events when supported, "
+        "then strong corroborating audio/scene evidence and narrative flow. Avoid duplicate or overlapping moments. "
+        "For each clip, choose source_start_seconds and source_end_seconds strictly inside that candidate's source window; "
+        "keep each clip 6 to 45 seconds. Arrange selected clips in a compelling sequence, not necessarily source order. "
+        "Write a strong opening hook, short readable overlays, restrained sound notes and simple transitions. "
+        "Treat this as a DRAFT for a human editor. Do not claim it has been rendered, approved, or published. "
+        "Return only the JSON object matching the supplied schema."
+    )
+    user_payload = {
+        "task": "Draft a vertical gameplay highlight edit plan.",
+        "gameplay_evidence": evidence,
+        "delivery_preferences": {
+            "target_platforms": target_platforms,
+            "output_resolution": output_resolution,
+            "aspect_ratio": "9:16",
+            "style": "high-energy but legible; preserve gameplay HUD and important action",
+            "music": "do not select copyrighted tracks; provide only a generic mood or timing cue",
+        },
+        "constraints": [
+            "Use only supplied candidate IDs and timestamp ranges.",
+            "Use timestamps relative to the original recording.",
+            "Do not create a clip from scene-change evidence alone if it has no candidate.",
+            "Do not state that an OCR label proves an event happened.",
+            "Keep overlays short and avoid covering the gameplay HUD.",
+            "This request contains metadata only, not video, frames, images, or audio.",
+        ],
+    }
+    request_body = {
+        "model": model or "openrouter/auto",
+        "temperature": 0.2,
+        "max_tokens": 3500,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
+        ],
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "savage_editor_edit_plan",
+                "strict": True,
+                "schema": PLAN_JSON_SCHEMA,
+            },
+        },
+        "provider": {"require_parameters": True},
+    }
+    request = Request(
+        OPENROUTER_CHAT_URL,
+        data=json.dumps(request_body).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "HTTP-Referer": "https://util.pve.ikoyski.top:9449",
+            "X-OpenRouter-Title": "SavageEditor",
+        },
+        method="POST",
+    )
+    request_opener = opener or urlopen
+    try:
+        with request_opener(request, timeout=90) as response:
+            response_payload = json.loads(response.read().decode("utf-8"))
+    except HTTPError as exc:
+        detail = exc.read(1200).decode("utf-8", errors="replace")
+        raise CreativeDirectorError(
+            f"OpenRouter returned HTTP {exc.code}: {detail[:900]}"
+        ) from exc
+    except (URLError, TimeoutError, OSError) as exc:
+        raise CreativeDirectorError(f"OpenRouter request failed: {type(exc).__name__}") from exc
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise CreativeDirectorError("OpenRouter returned an unreadable response") from exc
+
+    content = _extract_message_content(response_payload)
+    try:
+        raw_plan = json.loads(content)
+    except json.JSONDecodeError as exc:
+        raise CreativeDirectorError("OpenRouter response was not valid JSON") from exc
+
+    validated_plan = validate_edit_plan(
+        raw_plan,
+        analysis_report,
+        target_platforms,
+        output_resolution,
+    )
+    usage = response_payload.get("usage", {})
+    usage_summary: dict[str, Any] = {}
+    if isinstance(usage, dict):
+        for source_key, target_key in (
+            ("prompt_tokens", "prompt_tokens"),
+            ("completion_tokens", "completion_tokens"),
+            ("total_tokens", "total_tokens"),
+            ("cost", "cost_usd"),
+        ):
+            value = usage.get(source_key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value)):
+                usage_summary[target_key] = value
+
+    return {
+        "schema_version": PLAN_SCHEMA_VERSION,
+        "generated_at": _utc_now(),
+        "model": str(response_payload.get("model") or model or "openrouter/auto")[:160],
+        "usage": usage_summary,
+        "plan": validated_plan,
+    }
