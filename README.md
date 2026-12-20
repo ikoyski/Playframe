@@ -22,6 +22,10 @@ Game-specific profiles are extensions to a game-agnostic analysis pipeline.
 - **AI provider (optional)**: OpenRouter supplies structured creative decisions. Rendering itself remains deterministic and local to the worker.
 - **Jarvis (optional)**: Receives outbound notifications only; SavageEditor does not depend on Jarvis.
 
+## Dashboard access
+
+The browser dashboard uses a shared-password login, matching the application authentication model used by Jarvis Command. Configure `SAVAGE_APP_PASSWORD_HASH` and `SAVAGE_SESSION_SECRET` in the private deployment `.env` file before starting the server. See [Dashboard security](docs/security.md) for secure generation instructions and details. Worker API calls remain independently protected by `SAVAGE_WORKER_TOKEN`; `/api/health` stays public for container health checks.
+
 ## Repository status
 
 Initial architecture and application foundation are being developed. The first milestone focuses on safe media ingestion, worker registration/heartbeats, job claiming, scratch-space management, and an operational dashboard. AI highlight detection and creative rendering will be added incrementally after the worker pipeline is validated with real footage.

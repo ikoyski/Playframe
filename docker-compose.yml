@@ -6,6 +6,9 @@ services:
     environment:
       SAVAGE_DATABASE_PATH: /data/savageeditor.db
       SAVAGE_WORKER_TOKEN: ${SAVAGE_WORKER_TOKEN:?Set SAVAGE_WORKER_TOKEN in .env}
+      SAVAGE_APP_PASSWORD_HASH: ${SAVAGE_APP_PASSWORD_HASH:?Set SAVAGE_APP_PASSWORD_HASH in .env}
+      SAVAGE_SESSION_SECRET: ${SAVAGE_SESSION_SECRET:?Set SAVAGE_SESSION_SECRET in .env}
+      SAVAGE_COOKIE_SECURE: ${SAVAGE_COOKIE_SECURE:-true}
       SAVAGE_RAW_FOLDER: ${SAVAGE_RAW_FOLDER:-//shared-pve.local/shared/gameplay-channel/raw}
       SAVAGE_OUTPUT_FOLDER: ${SAVAGE_OUTPUT_FOLDER:-//shared-pve.local/shared/gameplay-channel/output}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
