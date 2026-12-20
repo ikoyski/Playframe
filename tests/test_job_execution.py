@@ -164,6 +164,22 @@ class JobExecutionTests(unittest.TestCase):
         self.assertEqual(job["source_sha256"], "a" * 64)
         self.assertIsNone(job["lease_expires_at"])
 
+    def test_staged_path_must_belong_to_claimed_job(self):
+        main.claim_next_job(self.worker_id)
+        payload = main.JobProgressUpdate(
+            worker_id=self.worker_id,
+            status="staged",
+            progress=100,
+            message="Source verified",
+            staged_path=f"jobs/{'b' * 24}/gameplay.mp4",
+            source_sha256="a" * 64,
+        )
+
+        with self.assertRaises(HTTPException) as raised:
+            main.update_job_progress(self.job_id, payload)
+
+        self.assertEqual(raised.exception.status_code, 422)
+
     def test_staged_rejects_invalid_checksum(self):
         main.claim_next_job(self.worker_id)
         payload = main.JobProgressUpdate(
