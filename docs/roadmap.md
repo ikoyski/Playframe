@@ -4,20 +4,21 @@
 
 - [x] Initialize independent SavageEditor repository.
 - [x] Define shared storage, worker and AI boundaries.
-- [ ] FastAPI control plane and SQLite job/worker registry.
-- [ ] Web dashboard for queue, worker health and settings.
-- [ ] Ryzen worker stable-file scanner and FFprobe validation.
-- [ ] Idempotent job registration.
-- [ ] Docker Compose deployment for util-pve.
+- [x] FastAPI control plane and SQLite job/worker registry.
+- [x] Web dashboard for queue, worker health and settings.
+- [x] Ryzen worker stable-file scanner and FFprobe validation.
+- [x] Idempotent job registration.
+- [x] Docker Compose deployment for util-pve.
 
 ## Milestone 2 — Worker execution and scratch lifecycle
 
-- Worker job claiming with leases and heartbeat recovery.
-- Local SSD scratch-space reservation and cleanup policy.
-- Copy source to scratch; verify with SHA-256.
-- Output upload to shared-pve; verify before completion.
-- CPU-only render smoke test and NVENC capability test.
-- Windows-native and Linux-container install paths.
+- [x] Worker job claiming with expiring leases and heartbeat recovery.
+- [x] Local SSD scratch-space checks and temporary-copy cleanup on failure.
+- [x] Copy source to scratch; verify source stability, byte count, and SHA-256.
+- [ ] Output upload to shared-pve; verify before completion.
+- [ ] CPU-only render smoke test and NVENC capability test.
+- [x] Linux-container worker install path.
+- [ ] Windows-native worker install path.
 
 ## Milestone 3 — Analysis and highlight candidates
 
