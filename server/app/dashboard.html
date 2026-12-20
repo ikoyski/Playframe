@@ -159,8 +159,8 @@
         </div>
         <div class="phase-box">
           <span class="phase-label">Current build phase</span>
-          <strong>01 / INGESTION</strong>
-          <p>Stable-file detection and queue registration are online. Automated editing and rendering are the next milestone.</p>
+          <strong>02 / STAGING</strong>
+          <p>Leased job claims, local SSD staging, and checksum verification are online. Highlight analysis and rendering are next.</p>
         </div>
       </section>
 
@@ -287,7 +287,7 @@
       }
       $("workers").innerHTML = '<div class="worker-list">' + workers.map(worker => {
         const status = String(worker.status || "unknown").toLowerCase();
-        return '<div class="worker-row"><div><div class="worker-title">' + esc(worker.name) + '</div><div class="worker-meta">' + esc(worker.hostname) + ' · ' + Number(worker.scan_count || 0) + ' files scanned</div><div class="worker-meta">Last seen ' + esc(formatDate(worker.last_seen)) + '</div></div><span class="worker-status ' + (status === "online" ? "" : "offline") + '">' + esc(status) + '</span></div>';
+        return '<div class="worker-row"><div><div class="worker-title">' + esc(worker.name) + '</div><div class="worker-meta">' + esc(worker.hostname) + ' · ' + Number(worker.scan_count || 0) + ' video files found</div><div class="worker-meta">Last seen ' + esc(formatDate(worker.last_seen)) + '</div></div><span class="worker-status ' + (status === "online" ? "" : "offline") + '">' + esc(status) + '</span></div>';
       }).join("") + '</div>';
     }
 
