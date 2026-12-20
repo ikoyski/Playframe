@@ -9,8 +9,9 @@ from pathlib import PurePosixPath
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI, Header, HTTPException
-from fastapi.responses import HTMLResponse
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from .auth import AppAuthGate, SESSION_COOKIE_NAME, get_client_key, is_same_origin
 from pydantic import BaseModel, Field
 
 APP_ROOT = Path(__file__).resolve().parent
@@ -41,6 +42,45 @@ app = FastAPI(
     docs_url=None,
     redoc_url=None,
 )
+
+auth_gate = AppAuthGate()
+WORKER_ONLY_ENDPOINTS = {
+    ("POST", "/api/workers/heartbeat"),
+    ("POST", "/api/jobs"),
+}
+
+
+@app.middleware("http")
+async def application_auth_middleware(request: Request, call_next):
+    method = request.method.upper()
+    path = request.url.path
+
+    # Machine endpoints keep their independent Bearer-token authentication.
+    if (method, path) in WORKER_ONLY_ENDPOINTS:
+        return await call_next(request)
+    if (method, path) == ("GET", "/api/health"):
+        return await call_next(request)
+    if (method, path) == ("GET", "/login"):
+        return await call_next(request)
+    if (method, path) == ("POST", "/api/auth/login"):
+        if not is_same_origin(request.headers.get("origin"), request.headers.get("host")):
+            return JSONResponse({"detail": "Cross-origin login is not allowed."}, status_code=403)
+        return await call_next(request)
+
+    if not auth_gate.enabled:
+        return await call_next(request)
+
+    if not auth_gate.is_valid_session(request.cookies.get(SESSION_COOKIE_NAME)):
+        if path.startswith("/api/"):
+            return JSONResponse({"detail": "Authentication required."}, status_code=401)
+        return RedirectResponse("/login", status_code=303)
+
+    if method not in {"GET", "HEAD", "OPTIONS"} and not is_same_origin(
+        request.headers.get("origin"), request.headers.get("host")
+    ):
+        return JSONResponse({"detail": "Cross-origin request is not allowed."}, status_code=403)
+
+    return await call_next(request)
 
 
 def utc_now() -> str:
@@ -136,6 +176,10 @@ class SettingsUpdate(BaseModel):
     output_profiles: list[str] | None = None
 
 
+class LoginRequest(BaseModel):
+    password: str = Field(min_length=1, max_length=1024)
+
+
 def safe_relative_path(raw_path: str) -> str:
     normalized = raw_path.replace("\\", "/")
     candidate = PurePosixPath(normalized)
@@ -162,9 +206,70 @@ def read_settings(db: sqlite3.Connection) -> dict[str, Any]:
     return result
 
 
+@app.get("/login", response_class=HTMLResponse)
+def login_page(request: Request):
+    if not auth_gate.enabled or auth_gate.is_valid_session(request.cookies.get(SESSION_COOKIE_NAME)):
+        return RedirectResponse("/", status_code=303)
+    response = HTMLResponse((APP_ROOT / "login.html").read_text(encoding="utf-8"))
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @app.get("/", response_class=HTMLResponse)
-def dashboard() -> str:
-    return (APP_ROOT / "dashboard.html").read_text(encoding="utf-8")
+def dashboard(request: Request):
+    if auth_gate.enabled and not auth_gate.is_valid_session(request.cookies.get(SESSION_COOKIE_NAME)):
+        return RedirectResponse("/login", status_code=303)
+    response = HTMLResponse((APP_ROOT / "dashboard.html").read_text(encoding="utf-8"))
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.post("/api/auth/login")
+def login(payload: LoginRequest, request: Request):
+    if not auth_gate.enabled:
+        raise HTTPException(status_code=409, detail="Dashboard password authentication is not configured.")
+
+    client_key = get_client_key(request)
+    retry_after = auth_gate.login_retry_after(client_key)
+    if retry_after:
+        return JSONResponse(
+            {"detail": "Too many failed attempts. Try again later."},
+            status_code=429,
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    if not auth_gate.verify_password(payload.password):
+        auth_gate.record_failed_login(client_key)
+        return JSONResponse({"detail": "Incorrect password."}, status_code=401)
+
+    auth_gate.clear_login_attempts(client_key)
+    cookie_value = auth_gate.create_session()
+    response = JSONResponse({"status": "authenticated"})
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=cookie_value,
+        max_age=12 * 60 * 60,
+        path="/",
+        secure=auth_gate.cookie_secure,
+        httponly=True,
+        samesite="lax",
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.post("/api/auth/logout")
+def logout(request: Request):
+    auth_gate.revoke_session(request.cookies.get(SESSION_COOKIE_NAME))
+    response = RedirectResponse("/login", status_code=303)
+    response.delete_cookie(
+        key=SESSION_COOKIE_NAME,
+        path="/",
+        secure=auth_gate.cookie_secure,
+        httponly=True,
+        samesite="lax",
+    )
+    return response
 
 
 @app.get("/api/health")
