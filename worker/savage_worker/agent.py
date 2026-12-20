@@ -126,6 +126,7 @@ class Worker:
             observation = self.observed.get(relative)
             current = (stat.st_size, stat.st_mtime_ns)
             if observation is None or observation[:2] != current:
+                self.registered.discard(relative)
                 self.observed[relative] = (stat.st_size, stat.st_mtime_ns, now)
                 continue
             stable_since = observation[2]
