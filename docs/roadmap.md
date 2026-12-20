@@ -34,11 +34,15 @@
 
 ## Milestone 4 — AI Creative Director
 
-- OpenRouter provider adapter and model configuration.
-- Send selected evidence only, with timestamps and game profile.
-- Strict JSON schema for editing plans; validate before execution.
-- Retry/fallback behavior and cost/usage logging.
-- AI-selected highlight count and duration.
+- [x] OpenRouter Chat Completions adapter using the configured model.
+- [x] Send compact candidate evidence, timestamps and game profile only; never send footage, frames or audio.
+- [x] Strict JSON Schema response and server-side validation.
+- [x] Reject unknown candidate IDs, duplicate candidates, and source cut points outside detected candidate windows.
+- [x] Persist draft plans and provider model/token/cost usage in SQLite.
+- [x] AI-selected highlight count, sequence and clip duration within validated candidate bounds.
+- [ ] Add bounded retry/fallback behavior and configurable spend limits.
+- [ ] Add operator approval/editing of the generated plan before rendering.
+- [x] Keep rendering and publishing disabled until the separate rendering milestone.
 
 ## Milestone 5 — Automated editing and rendering
 
