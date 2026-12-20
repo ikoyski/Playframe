@@ -1,7 +1,6 @@
 services:
   savage-editor:
-    build:
-      context: ./server
+    image: "ikoyski/savage-editor-server:${SAVAGE_EDITOR_TAG:-latest}"
     container_name: savage-editor
     restart: unless-stopped
     environment:
