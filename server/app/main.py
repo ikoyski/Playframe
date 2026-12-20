@@ -139,7 +139,12 @@ class SettingsUpdate(BaseModel):
 def safe_relative_path(raw_path: str) -> str:
     normalized = raw_path.replace("\\", "/")
     candidate = PurePosixPath(normalized)
-    if candidate.is_absolute() or any(part in ("", ".", "..") for part in candidate.parts):
+    if (
+        not candidate.parts
+        or candidate.is_absolute()
+        or candidate.parts[0].endswith(":")
+        or any(part in ("", ".", "..") for part in candidate.parts)
+    ):
         raise HTTPException(status_code=422, detail="source_path must be a safe path relative to the raw folder")
     return candidate.as_posix()
 
