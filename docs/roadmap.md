@@ -22,12 +22,15 @@
 
 ## Milestone 3 — Analysis and highlight candidates
 
-- Sparse frame sampling and scene-boundary detection.
-- Audio features and optional speech transcription.
-- OCR evidence extraction for kill feeds, scoreboards and result screens.
-- Generic highlight candidate scoring.
-- Profile registry for MLBB, CODM, WWZ and L4D2.
-- Candidate timeline stored as structured JSON.
+- [x] Sparse frame sampling with a bounded sample count.
+- [x] FFmpeg scene-change timestamp extraction.
+- [x] One-second audio activity analysis and peak detection.
+- [x] Tesseract OCR for MLBB announcements and match-result phrases.
+- [x] Heuristic candidate windows with evidence and confidence scores.
+- [x] Structured candidate timeline stored in SQLite and surfaced in the dashboard.
+- [ ] Optional speech transcription and scoreboard-specific OCR.
+- [ ] Extend game profiles to CODM, WWZ and L4D2.
+- [ ] Validate detection quality against a labelled gameplay test set.
 
 ## Milestone 4 — AI Creative Director
 

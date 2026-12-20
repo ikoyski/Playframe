@@ -160,6 +160,9 @@ def initialize_database() -> None:
             "attempt_count": "INTEGER NOT NULL DEFAULT 0",
             "staged_path": "TEXT",
             "source_sha256": "TEXT",
+            "analysis_attempt_count": "INTEGER NOT NULL DEFAULT 0",
+            "analysis_json": "TEXT",
+            "analysis_updated_at": "TEXT",
         }
         for column, definition in migrations.items():
             if column not in job_columns:
@@ -208,11 +211,12 @@ class JobClaimRequest(BaseModel):
 
 class JobProgressUpdate(BaseModel):
     worker_id: str = Field(min_length=1, max_length=128)
-    status: Literal["staging", "staged", "failed"]
+    status: Literal["staging", "staged", "analyzing", "analyzed", "failed"]
     progress: float = Field(ge=0, le=100)
     message: str = Field(min_length=1, max_length=500)
     staged_path: str | None = Field(default=None, max_length=1024)
     source_sha256: str | None = Field(default=None, min_length=64, max_length=64)
+    analysis_report: dict[str, Any] | None = None
 
 
 class SettingsUpdate(BaseModel):
@@ -242,7 +246,16 @@ def safe_relative_path(raw_path: str) -> str:
 
 
 def serialize_job(row: sqlite3.Row) -> dict[str, Any]:
-    return dict(row)
+    result = dict(row)
+    raw_analysis = result.pop("analysis_json", None)
+    if raw_analysis:
+        try:
+            result["analysis_report"] = json.loads(raw_analysis)
+        except (TypeError, json.JSONDecodeError):
+            result["analysis_report"] = None
+    else:
+        result["analysis_report"] = None
+    return result
 
 
 def claim_next_job(worker_id: str) -> dict[str, Any] | None:
@@ -259,8 +272,7 @@ def claim_next_job(worker_id: str) -> dict[str, Any] | None:
         if not worker or worker["status"] != "online" or worker["last_seen"] < stale_before:
             raise HTTPException(status_code=409, detail="Worker must send a recent heartbeat before claiming jobs")
 
-        # An interrupted worker cannot hold a job forever. The next claim attempt
-        # returns expired staging leases to the queue for another attempt.
+        # An interrupted staging copy is safe to redo from the immutable raw source.
         db.execute(
             """
             UPDATE jobs
@@ -274,25 +286,66 @@ def claim_next_job(worker_id: str) -> dict[str, Any] | None:
             """,
             (now, now),
         )
+
+        # Analysis can resume only on the worker that owns the local SSD scratch copy.
+        db.execute(
+            """
+            UPDATE jobs
+               SET status='staged', progress=100,
+                   message='Analysis lease expired; verified local staging retained for retry',
+                   lease_expires_at=NULL, updated_at=?
+             WHERE status='analyzing'
+               AND claimed_by=?
+               AND lease_expires_at IS NOT NULL
+               AND lease_expires_at <= ?
+            """,
+            (now, worker_id, now),
+        )
+
         row = db.execute(
             "SELECT id FROM jobs WHERE status='queued' ORDER BY created_at ASC, id ASC LIMIT 1"
         ).fetchone()
-        if row is None:
+        if row is not None:
+            db.execute(
+                """
+                UPDATE jobs
+                   SET status='staging', progress=0,
+                       message='Claimed; preparing local SSD staging',
+                       claimed_by=?, lease_expires_at=?,
+                       attempt_count=attempt_count+1, staged_path=NULL,
+                       source_sha256=NULL, updated_at=?
+                 WHERE id=? AND status='queued'
+                """,
+                (worker_id, lease_expires, now, row["id"]),
+            )
+            claimed = db.execute("SELECT * FROM jobs WHERE id = ?", (row["id"],)).fetchone()
+            return serialize_job(claimed)
+
+        # The same worker resumes analysis because its staged media lives on its local SSD.
+        staged = db.execute(
+            """
+            SELECT id FROM jobs
+             WHERE status='staged' AND claimed_by=? AND staged_path IS NOT NULL
+             ORDER BY updated_at ASC, id ASC LIMIT 1
+            """,
+            (worker_id,),
+        ).fetchone()
+        if staged is None:
             return None
 
         db.execute(
             """
             UPDATE jobs
-               SET status='staging', progress=0,
-                   message='Claimed; preparing local SSD staging',
-                   claimed_by=?, lease_expires_at=?,
-                   attempt_count=attempt_count+1, staged_path=NULL,
-                   source_sha256=NULL, updated_at=?
-             WHERE id=? AND status='queued'
+               SET status='analyzing', progress=0,
+                   message='Claimed; preparing local gameplay analysis',
+                   lease_expires_at=?,
+                   analysis_attempt_count=analysis_attempt_count+1,
+                   updated_at=?
+             WHERE id=? AND status='staged' AND claimed_by=?
             """,
-            (worker_id, lease_expires, now, row["id"]),
+            (lease_expires, now, staged["id"], worker_id),
         )
-        claimed = db.execute("SELECT * FROM jobs WHERE id = ?", (row["id"],)).fetchone()
+        claimed = db.execute("SELECT * FROM jobs WHERE id = ?", (staged["id"],)).fetchone()
         return serialize_job(claimed)
 
 
@@ -303,6 +356,8 @@ def update_job_progress(job_id: str, payload: JobProgressUpdate) -> dict[str, An
 
     staged_path: str | None = None
     source_sha256: str | None = None
+    analysis_json: str | None = None
+
     if payload.status == "staged":
         if payload.progress != 100 or not payload.staged_path or not payload.source_sha256:
             raise HTTPException(
@@ -315,15 +370,31 @@ def update_job_progress(job_id: str, payload: JobProgressUpdate) -> dict[str, An
         if not all(ch in "0123456789abcdef" for ch in payload.source_sha256.lower()):
             raise HTTPException(status_code=422, detail="source_sha256 must be a 64-character hexadecimal digest")
         source_sha256 = payload.source_sha256.lower()
+    elif payload.status == "analyzed":
+        if payload.progress != 100 or not payload.analysis_report:
+            raise HTTPException(
+                status_code=422,
+                detail="Analyzed jobs require 100% progress and a structured analysis report",
+            )
+        if payload.analysis_report.get("schema_version") != 1:
+            raise HTTPException(status_code=422, detail="Unsupported analysis report schema version")
+        if not isinstance(payload.analysis_report.get("candidates"), list):
+            raise HTTPException(status_code=422, detail="Analysis report candidates must be a list")
+        analysis_json = json.dumps(payload.analysis_report, ensure_ascii=False, separators=(",", ":"))
+        if len(analysis_json.encode("utf-8")) > 512 * 1024:
+            raise HTTPException(status_code=413, detail="Analysis report exceeds the 512 KiB storage limit")
     elif payload.progress >= 100:
-        raise HTTPException(status_code=422, detail="Only staged jobs may report 100% progress")
+        raise HTTPException(status_code=422, detail="Only staged or analyzed jobs may report 100% progress")
 
     with connect_db() as db:
         db.execute("BEGIN IMMEDIATE")
         job = db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        expected_status = "analyzing" if payload.status in {"analyzing", "analyzed"} else "staging"
+        if payload.status == "failed":
+            expected_status = job["status"] if job and job["status"] in {"staging", "analyzing"} else ""
         if (
             not job
-            or job["status"] != "staging"
+            or job["status"] != expected_status
             or job["claimed_by"] != payload.worker_id
             or not job["lease_expires_at"]
             or job["lease_expires_at"] <= now
@@ -355,15 +426,34 @@ def update_job_progress(job_id: str, payload: JobProgressUpdate) -> dict[str, An
                 """,
                 (payload.message, staged_path, source_sha256, now, job_id, payload.worker_id),
             )
+        elif payload.status == "analyzing":
+            db.execute(
+                """
+                UPDATE jobs SET progress=?, message=?, lease_expires_at=?, updated_at=?
+                 WHERE id=? AND claimed_by=? AND status='analyzing'
+                """,
+                (payload.progress, payload.message, lease_expires, now, job_id, payload.worker_id),
+            )
+        elif payload.status == "analyzed":
+            db.execute(
+                """
+                UPDATE jobs
+                   SET status='analyzed', progress=100, message=?,
+                       analysis_json=?, analysis_updated_at=?,
+                       lease_expires_at=NULL, updated_at=?
+                 WHERE id=? AND claimed_by=? AND status='analyzing'
+                """,
+                (payload.message, analysis_json, now, now, job_id, payload.worker_id),
+            )
         else:
             db.execute(
                 """
                 UPDATE jobs
                    SET status='failed', progress=?, message=?,
                        lease_expires_at=NULL, updated_at=?
-                 WHERE id=? AND claimed_by=? AND status='staging'
+                 WHERE id=? AND claimed_by=? AND status=?
                 """,
-                (payload.progress, payload.message, now, job_id, payload.worker_id),
+                (payload.progress, payload.message, now, job_id, payload.worker_id, expected_status),
             )
 
         updated = db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()

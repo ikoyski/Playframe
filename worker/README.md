@@ -12,12 +12,17 @@ The worker runs on the Ryzen laptop, initiates outbound requests to the SavageEd
 - Copies the source to local SSD scratch without modifying the raw original.
 - Verifies source stability, byte count, and SHA-256 of the scratch copy.
 - Reports `staged` only after checksum verification.
+- Claims the staged job again on the same worker, then runs local gameplay analysis.
+- Uses FFmpeg/FFprobe for sparse frame sampling, scene changes and media metadata.
+- Uses Tesseract OCR to detect MLBB announcements such as Savage, Maniac, Legendary, multi-kills and match-result text.
+- Measures one-second audio activity windows and combines independent signals into timestamped highlight candidates.
+- Saves the structured candidate timeline in the control-plane SQLite database.
 
-**This milestone stages source footage only.** It does not analyze highlights, render videos, upload exports, or mark jobs completed.
+**This milestone generates reviewable analysis candidates only.** It does not approve highlights, call an AI model, render videos, upload exports, or mark jobs completed.
 
 ## Native run (Windows or Linux)
 
-Install Python 3.11+, FFmpeg/FFprobe, then:
+Install Python 3.11+, FFmpeg/FFprobe, and Tesseract OCR (English language data), then:
 
 ```powershell
 cd worker
@@ -38,4 +43,4 @@ Use a unique, stable `SAVAGE_WORKER_NAME` for each machine. The generated worker
 
 The included Dockerfile is a Linux worker image. Mount the host's SMB mount into `/media/raw:ro` and a local SSD directory into `/scratch`. Set `SAVAGE_MIN_FREE_BYTES` to adjust the default 512 MiB scratch reserve when needed.
 
-Keep the existing Ollama service unchanged. This worker does not load local AI models or connect to Ollama. GPU passthrough and NVENC encoding are not used by the staging milestone.
+Keep the existing Ollama service unchanged. This worker does not load local AI models or connect to Ollama. GPU passthrough and NVENC encoding are not used by the analysis milestone.

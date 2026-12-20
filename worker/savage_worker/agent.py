@@ -16,9 +16,11 @@ from typing import Any
 
 import requests
 
+from .analyzer import analyze_video
+
 LOG = logging.getLogger("savage-worker")
 VIDEO_EXTENSIONS = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v"}
-AGENT_VERSION = "0.1.0"
+AGENT_VERSION = "0.2.0"
 
 
 class Worker:
@@ -90,6 +92,16 @@ class Worker:
         except (OSError, subprocess.SubprocessError):
             pass
         usage = shutil.disk_usage(self.scratch_dir if self.scratch_dir.exists() else self.scratch_dir.parent)
+        tesseract = shutil.which(os.getenv("TESSERACT", "tesseract"))
+        tesseract_version = None
+        if tesseract:
+            try:
+                tesseract_version = subprocess.run(
+                    [tesseract, "--version"], capture_output=True, text=True,
+                    timeout=10, check=True,
+                ).stdout.splitlines()[0]
+            except (OSError, subprocess.SubprocessError, IndexError):
+                pass
         return {
             "agent_version": AGENT_VERSION,
             "platform": platform.platform(),
@@ -97,6 +109,8 @@ class Worker:
             "ffmpeg_version": ffmpeg_version,
             "ffprobe_available": ffprobe_available,
             "nvenc_available": nvenc_available,
+            "tesseract_available": bool(tesseract),
+            "tesseract_version": tesseract_version,
             "scratch_path": str(self.scratch_dir),
             "scratch_free_bytes": usage.free,
         }
@@ -173,6 +187,7 @@ class Worker:
         status: str = "staging",
         staged_path: str | None = None,
         source_sha256: str | None = None,
+        analysis_report: dict[str, Any] | None = None,
     ) -> None:
         payload: dict[str, Any] = {
             "worker_id": self.worker_id,
@@ -184,6 +199,8 @@ class Worker:
             payload["staged_path"] = staged_path
         if source_sha256 is not None:
             payload["source_sha256"] = source_sha256
+        if analysis_report is not None:
+            payload["analysis_report"] = analysis_report
         self.request("POST", f"/api/jobs/{job_id}/progress", json=payload)
 
     @staticmethod
@@ -287,6 +304,65 @@ class Worker:
             temporary.unlink(missing_ok=True)
             raise
 
+    def analyze_staged_job(self, job: dict[str, Any]) -> None:
+        job_id = str(job["id"])
+        relative_text = str(job.get("staged_path", "")).replace("\\", "/")
+        relative = PurePosixPath(relative_text)
+        if (
+            not relative.parts
+            or relative.is_absolute()
+            or any(part in ("", ".", "..") for part in relative.parts)
+        ):
+            raise ValueError("Server returned an unsafe staged media path")
+
+        scratch_root = self.scratch_dir.resolve()
+        staged_path = scratch_root.joinpath(*relative.parts).resolve(strict=True)
+        try:
+            staged_path.relative_to(scratch_root)
+        except ValueError as exc:
+            raise ValueError("Staged media resolves outside the worker scratch directory") from exc
+        if not staged_path.is_file():
+            raise ValueError("Staged media is not a regular file")
+        if staged_path.stat().st_size != int(job["source_size"]):
+            raise ValueError("Staged media size no longer matches the verified source")
+
+        expected_digest = str(job.get("source_sha256") or "").lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", expected_digest):
+            raise ValueError("Staged job has no valid source SHA-256 digest")
+        actual_digest = self.sha256_file(staged_path)
+        if actual_digest != expected_digest:
+            raise ValueError("Staged media checksum changed after staging")
+
+        self.report_job_progress(
+            job_id, 3, "Verified local staged media; beginning gameplay analysis",
+            status="analyzing",
+        )
+
+        def report_progress(percent: int, message: str) -> None:
+            self.report_job_progress(
+                job_id, max(1, min(99, percent)), message, status="analyzing"
+            )
+
+        report = analyze_video(
+            staged_path,
+            game_profile=str(job.get("game_profile") or "auto"),
+            progress=report_progress,
+        )
+        candidate_count = int(report.get("candidate_count", 0))
+        self.report_job_progress(
+            job_id,
+            100,
+            f"Gameplay analysis finished; {candidate_count} highlight candidate(s) generated",
+            status="analyzed",
+            analysis_report=report,
+        )
+        LOG.info(
+            "Analyzed job %s (%s candidates, profile=%s)",
+            job_id,
+            candidate_count,
+            report.get("game_profile_resolved", "unknown"),
+        )
+
     def process_one_job(self) -> None:
         response = self.request(
             "POST",
@@ -298,13 +374,26 @@ class Worker:
             return
 
         job_id = str(job["id"])
-        LOG.info("Claimed job %s: %s", job_id, job.get("source_path"))
+        if job.get("status") == "analyzing":
+            LOG.info("Claimed analysis job %s: %s", job_id, job.get("source_path"))
+            try:
+                self.analyze_staged_job(job)
+            except Exception as exc:
+                message = f"Gameplay analysis failed: {type(exc).__name__}: {exc}"[:500]
+                LOG.exception("Gameplay analysis failed for job %s", job_id)
+                try:
+                    self.report_job_progress(job_id, 0, message, status="failed")
+                except requests.RequestException:
+                    LOG.exception("Could not report analysis failure for job %s", job_id)
+            return
+
+        LOG.info("Claimed staging job %s: %s", job_id, job.get("source_path"))
         try:
             staged = self.stage_job(job)
             self.report_job_progress(
                 job_id,
                 100,
-                "Source copied to local SSD and SHA-256 verified; awaiting analysis/rendering milestone",
+                "Source copied to local SSD and SHA-256 verified; ready for gameplay analysis",
                 status="staged",
                 staged_path=staged["path"],
                 source_sha256=staged["sha256"],
