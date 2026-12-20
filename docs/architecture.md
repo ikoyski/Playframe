@@ -72,7 +72,7 @@ Detectors produce timestamped evidence and confidence. The AI chooses moments; p
 ## Security and reliability
 
 - Worker-to-control-plane calls use a bearer token; never log or return it.
-- Bind the control-plane container to loopback on util-pve and publish it through the existing reverse proxy with access control.
+- Bind the control-plane container to loopback on util-pve and publish it through the existing HTTPS reverse proxy. The browser dashboard uses a shared-password session gate; see [Dashboard security](security.md).
 - Keep OpenRouter and Jarvis secrets in environment variables or a secret manager, never in SQLite or browser-visible settings.
 - Worker registration and job submission are idempotent.
 - Use leases and heartbeats when job claiming is implemented so interrupted laptop jobs can be recovered.
