@@ -1,0 +1,28 @@
+services:
+  savage-editor:
+    build:
+      context: ./server
+    container_name: savage-editor
+    restart: unless-stopped
+    environment:
+      SAVAGE_DATABASE_PATH: /data/savageeditor.db
+      SAVAGE_WORKER_TOKEN: ${SAVAGE_WORKER_TOKEN:?Set SAVAGE_WORKER_TOKEN in .env}
+      SAVAGE_RAW_FOLDER: ${SAVAGE_RAW_FOLDER:-//shared-pve.local/shared/gameplay-channel/raw}
+      SAVAGE_OUTPUT_FOLDER: ${SAVAGE_OUTPUT_FOLDER:-//shared-pve.local/shared/gameplay-channel/output}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      OPENROUTER_MODEL: ${OPENROUTER_MODEL:-openrouter/auto}
+      JARVIS_WEBHOOK_URL: ${JARVIS_WEBHOOK_URL:-}
+      JARVIS_WEBHOOK_SECRET: ${JARVIS_WEBHOOK_SECRET:-}
+    ports:
+      - "127.0.0.1:8100:8000"
+    volumes:
+      - savage_editor_data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  savage_editor_data:

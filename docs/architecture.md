@@ -1,0 +1,79 @@
+# SavageEditor architecture
+
+## Goals
+
+SavageEditor is an autonomous gameplay-to-short-video production system. The user drops original recordings into a shared folder; the system discovers stable files, creates jobs, analyses gameplay, chooses highlights and an editing treatment, renders vertical exports on a dedicated worker, and stores the deliverables back on shared storage.
+
+The system is independent of Jarvis-Command. Jarvis is an optional notification receiver only.
+
+## Physical layout
+
+- **Control plane — util-pve:** FastAPI, dashboard, SQLite, settings, job queue, worker registry and webhook outbox.
+- **Media repository — shared-pve:** SMB share at `\\shared-pve.local\shared\gameplay-channel`.
+- **Rendering worker — Ryzen laptop:** Watches the mounted SMB raw folder, uses its own SSD for scratch/intermediate media, and performs CPU/GPU media processing.
+- **AI provider — OpenRouter (optional):** Supplies structured creative decisions from selected frames, OCR and audio signals. It is not in the rendering hot path.
+- **Notification receiver — Jarvis (optional):** Receives an outbound event after outputs have been validated.
+
+## Media paths
+
+The initial folder contract is:
+
+```text
+gameplay-channel/
+  raw/          # Original recordings; SavageEditor never modifies or deletes these
+  processing/   # Optional shared job manifests / operator visibility
+  output/       # Final TikTok and YouTube Shorts exports
+  thumbnails/   # Final preview images
+  failed/       # Optional copies of failed deliverables; originals remain in raw
+  archive/      # Optional user-managed archive
+```
+
+The laptop mounts the share and exposes the raw and output locations to its worker. It copies each source to a local SSD scratch directory before frame extraction or rendering. Scratch files are disposable and are only removed after successful output upload and verification.
+
+## Processing lifecycle
+
+1. Worker scans raw recursively and ignores partial/unsupported files.
+2. File must keep the same size and modification time for the configured stability window.
+3. Worker verifies media readability using FFprobe.
+4. Worker registers a job with the control plane. Source path is relative to the configured raw root; no arbitrary host path is accepted by the API.
+5. The control plane deduplicates by source path, size and modification timestamp.
+6. A worker claims a queued job (rendering milestone); the job is copied into local scratch.
+7. Analysis extracts sparse frames, scene/audio signals and game-specific UI evidence.
+8. AI Creative Director returns a validated editing plan (clips, pacing, crop strategy, captions, effects, music cues and title metadata).
+9. Deterministic FFmpeg pipeline executes the plan and creates platform-specific exports.
+10. Worker uploads exports to output, verifies size/checksum, then reports completion.
+11. Control plane emits a durable notification event; Jarvis delivery is optional and retryable.
+
+The initial foundation implements the control plane, dashboard, stable-file discovery and queue registration. Claiming, analysis, editing, rendering, upload verification and notification delivery are subsequent milestones; the UI must not present a queued job as a completed video.
+
+## Game profiles
+
+Game profiles are pluggable evidence providers, not separate pipelines.
+
+Initial profile priorities:
+- Mobile Legends: Bang Bang — kill announcements (including Maniac/Savage), team fights, objectives, clutch escapes, match result.
+- Call of Duty: Mobile — kill feed, multi-kills, streaks, objective events, clutch plays, match result.
+- World War Z — horde density, special infected, swarm encounters, escapes, survival events.
+- Left 4 Dead 2 — horde and special infected encounters, rescues, incapacitations, escapes and funny failures.
+- Generic — scene changes, motion/action intensity, audio peaks, OCR changes and optional commentary transcript.
+
+Detectors produce timestamped evidence and confidence. The AI chooses moments; profile code must not silently declare a highlight based only on one noisy signal.
+
+## Resource policy
+
+- One active render per laptop by default.
+- No local LLM is required. Do not start, stop, unload or reconfigure the user's existing Ollama service.
+- OpenRouter requests contain selected/sampled evidence, not entire raw recordings.
+- Check scratch free space before copying.
+- Prefer NVENC when the installed FFmpeg build and NVIDIA driver expose it; fall back to CPU encoding.
+- Worker reports capabilities (OS, FFmpeg, FFprobe, NVENC availability, free scratch space) to the control plane.
+- If the worker is offline, raw footage remains untouched and queued work waits.
+
+## Security and reliability
+
+- Worker-to-control-plane calls use a bearer token; never log or return it.
+- Bind the control-plane container to loopback on util-pve and publish it through the existing reverse proxy with access control.
+- Keep OpenRouter and Jarvis secrets in environment variables or a secret manager, never in SQLite or browser-visible settings.
+- Worker registration and job submission are idempotent.
+- Use leases and heartbeats when job claiming is implemented so interrupted laptop jobs can be recovered.
+- Never delete source recordings automatically.
