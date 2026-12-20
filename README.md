@@ -28,7 +28,7 @@ The browser dashboard uses a shared-password login, matching the application aut
 
 ## Repository status
 
-The control plane, ingestion, leased job claiming, and verified local source staging are implemented. The current worker milestone stops at `staged`: highlight analysis, AI editing decisions, rendering, verified output upload, and completion notifications remain future milestones.
+The control plane, ingestion, leased job claiming, verified local source staging, and local gameplay analysis are implemented. The worker generates an evidence-backed candidate timeline (MLBB OCR, scene changes and audio activity) and stores it in SQLite. AI creative decisions, rendering, verified output upload, and completion notifications remain future milestones.
 
 See [docs/architecture.md](docs/architecture.md) and [docs/roadmap.md](docs/roadmap.md).
 

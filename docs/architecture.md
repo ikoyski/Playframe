@@ -40,13 +40,13 @@ The laptop mounts the share and exposes the raw and output locations to its work
 6. A recently heartbeating worker claims the oldest queued job. The control plane assigns an expiring lease and increments the attempt count.
 7. Worker checks local scratch capacity, verifies the raw source still matches the registered size and modification timestamp, then copies it to a job-specific scratch directory.
 8. Worker hashes the source stream and independently hashes the staged copy. It reports `staged` only after byte count and SHA-256 match. Progress updates renew the lease; expired leases return abandoned staging jobs to the queue.
-9. Analysis extracts sparse frames, scene/audio signals and game-specific UI evidence.
-10. AI Creative Director returns a validated editing plan (clips, pacing, crop strategy, captions, effects, music cues and title metadata).
+9. Analysis extracts sparse frames, FFmpeg scene-change timestamps, audio activity peaks and MLBB UI evidence with Tesseract OCR. Heuristic candidates combine timestamped signals and are stored as structured JSON in SQLite.
+10. AI Creative Director reviews selected evidence and returns a validated editing plan (clips, pacing, crop strategy, captions, effects, music cues and title metadata).
 11. Deterministic FFmpeg pipeline executes the plan and creates platform-specific exports.
 12. Worker uploads exports to output, verifies size/checksum, then reports completion.
 13. Control plane emits a durable notification event; Jarvis delivery is optional and retryable.
 
-The current implementation covers steps 1–8. A `staged` job means only that a verified source copy exists on local scratch; it is not rendered or completed. Analysis, editing, rendering, output upload, and notification delivery remain future milestones. The UI must not present a staged job as a completed video.
+The current implementation covers steps 1–9. A `staged` job means only that a verified source copy exists on local scratch. An `analyzed` job has a heuristic candidate report; candidates still require creative review and are not rendered outputs. The UI must not present either state as completed video.
 
 ## Game profiles
 
@@ -78,6 +78,6 @@ Detectors produce timestamped evidence and confidence. The AI chooses moments; p
 - Keep OpenRouter and Jarvis secrets in environment variables or a secret manager, never in SQLite or browser-visible settings.
 - Worker registration and job submission are idempotent.
 - Job claims are serialized in SQLite; each active staging job is owned by one worker and protected by an expiring lease.
-- Progress updates renew leases and refresh worker presence. The next claim attempt requeues expired staging jobs.
+- Progress updates renew leases and refresh worker presence. Expired staging leases return to the intake queue; expired analysis leases return to staged on the same worker, because scratch files are machine-local.
 - Worker source paths are resolved beneath the configured raw root; symlinks escaping that root are rejected.
 - Never delete source recordings automatically.

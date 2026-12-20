@@ -1,0 +1,495 @@
+from __future__ import annotations
+
+import array
+import json
+import math
+import os
+import re
+import shutil
+import statistics
+import subprocess
+import tempfile
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable, Any
+
+ANALYZER_VERSION = "0.1.0"
+DEFAULT_SAMPLE_INTERVAL_SECONDS = 3.0
+MAX_SAMPLED_FRAMES = 360
+MAX_CANDIDATES = 30
+MAX_SCENE_CHANGES = 160
+MAX_AUDIO_PEAKS = 16
+
+# Stronger labels receive higher heuristic weights. OCR is evidence, not a
+# definitive declaration that a highlight occurred.
+MLBB_PATTERNS: tuple[tuple[str, str, float], ...] = (
+    ("SAVAGE", r"\bSAVAGE\b", 0.99),
+    ("MANIAC", r"\bMANIAC\b", 0.96),
+    ("GODLIKE", r"\bGODLIKE\b", 0.88),
+    ("LEGENDARY", r"\bLEGENDARY\b", 0.84),
+    ("TRIPLE KILL", r"\bTRIPLE\s+KILL\b", 0.84),
+    ("WIPED OUT", r"\bWIPED\s+OUT\b", 0.82),
+    ("KILLING SPREE", r"\bKILLING\s+SPREE\b", 0.76),
+    ("DOUBLE KILL", r"\bDOUBLE\s+KILL\b", 0.72),
+    ("SHUT DOWN", r"\bSHUT\s+DOWN\b", 0.70),
+    ("FIRST BLOOD", r"\bFIRST\s+BLOOD\b", 0.66),
+    ("HAS SLAIN", r"\bHAS\s+SLAIN\b", 0.57),
+    ("VICTORY", r"\bVICTORY\b", 0.42),
+    ("DEFEAT", r"\bDEFEAT\b", 0.38),
+)
+
+ProgressCallback = Callable[[int, str], None]
+
+
+class AnalysisError(RuntimeError):
+    pass
+
+
+def normalize_ocr_text(text: str) -> str:
+    return re.sub(r"[^A-Z0-9]+", " ", text.upper()).strip()
+
+
+def extract_mlbb_events(
+    text: str,
+    timestamp_seconds: float,
+    seen: dict[str, float] | None = None,
+) -> list[dict[str, Any]]:
+    normalized = normalize_ocr_text(text)
+    last_seen = seen if seen is not None else {}
+    events: list[dict[str, Any]] = []
+    for label, pattern, weight in MLBB_PATTERNS:
+        if not re.search(pattern, normalized):
+            continue
+        if timestamp_seconds - last_seen.get(label, -10_000.0) < 9.0:
+            continue
+        last_seen[label] = timestamp_seconds
+        events.append({
+            "timestamp_seconds": round(max(0.0, timestamp_seconds), 2),
+            "label": label,
+            "weight": weight,
+            "text": normalized[:220],
+        })
+    return events
+
+
+def build_candidates(
+    duration_seconds: float,
+    ocr_events: list[dict[str, Any]],
+    scene_changes: list[float],
+    audio_peaks: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    anchors: list[dict[str, Any]] = []
+    for event in ocr_events:
+        anchors.append({
+            "time": float(event["timestamp_seconds"]),
+            "kind": "ocr",
+            "weight": float(event.get("weight", 0.55)),
+            "event": event,
+        })
+    for peak in audio_peaks:
+        anchors.append({
+            "time": float(peak["timestamp_seconds"]),
+            "kind": "audio",
+            "weight": float(peak.get("confidence", 0.48)),
+            "event": peak,
+        })
+    if not anchors:
+        return []
+
+    anchors.sort(key=lambda item: item["time"])
+    clusters: list[list[dict[str, Any]]] = []
+    for anchor in anchors:
+        if not clusters or anchor["time"] - clusters[-1][-1]["time"] > 14.0:
+            clusters.append([anchor])
+        else:
+            clusters[-1].append(anchor)
+
+    candidates: list[dict[str, Any]] = []
+    for cluster in clusters:
+        peak = max(cluster, key=lambda item: item["weight"])
+        peak_time = max(0.0, min(duration_seconds, peak["time"]))
+        start = max(0.0, peak_time - 12.0)
+        end = min(duration_seconds, peak_time + 18.0)
+        if end - start < 8.0:
+            start = max(0.0, end - 8.0)
+
+        ocr = [item["event"] for item in cluster if item["kind"] == "ocr"]
+        audio = [item["event"] for item in cluster if item["kind"] == "audio"]
+        nearby_scenes = [
+            round(float(value), 2)
+            for value in scene_changes
+            if start <= float(value) <= end
+        ][:12]
+        signal_types = set(item["kind"] for item in cluster)
+        score = max(item["weight"] for item in cluster)
+        if len(signal_types) > 1:
+            score += 0.06
+        if len(cluster) > 1:
+            score += min(0.05, 0.015 * (len(cluster) - 1))
+        score = min(0.99, score)
+
+        strongest_event = max(ocr, key=lambda item: item.get("weight", 0)) if ocr else None
+        title = (
+            f"MLBB {strongest_event['label'].title()} moment"
+            if strongest_event
+            else "High-activity gameplay moment"
+        )
+        evidence: list[str] = []
+        if ocr:
+            evidence.append("mlbb_ocr")
+        if audio:
+            evidence.append("audio_peak")
+        if nearby_scenes:
+            evidence.append("scene_change")
+
+        candidates.append({
+            "candidate_id": "",
+            "title": title,
+            "start_seconds": round(start, 2),
+            "end_seconds": round(end, 2),
+            "peak_seconds": round(peak_time, 2),
+            "confidence": round(score, 3),
+            "confidence_basis": "heuristic evidence score; review before editing",
+            "evidence_types": evidence,
+            "ocr_events": ocr[:8],
+            "audio_peaks": audio[:5],
+            "scene_changes": nearby_scenes,
+        })
+
+    candidates.sort(key=lambda item: (-item["confidence"], item["start_seconds"]))
+    candidates = candidates[:MAX_CANDIDATES]
+    candidates.sort(key=lambda item: item["start_seconds"])
+    for index, candidate in enumerate(candidates, start=1):
+        candidate["candidate_id"] = f"H{index:03d}"
+    return candidates
+
+
+def _parse_ffmpeg_time(value: str) -> float | None:
+    try:
+        hours, minutes, seconds = value.strip().split(":")
+        return (int(hours) * 3600) + (int(minutes) * 60) + float(seconds)
+    except (ValueError, TypeError):
+        return None
+
+
+def _run_ffmpeg_with_progress(
+    command: list[str],
+    duration_seconds: float,
+    progress: ProgressCallback,
+    progress_start: int,
+    progress_span: int,
+    label: str,
+) -> list[str]:
+    process = subprocess.Popen(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
+    )
+    tail: list[str] = []
+    scene_markers: list[str] = []
+    last_report = time.monotonic()
+    last_seconds = 0.0
+    try:
+        assert process.stdout is not None
+        for line in process.stdout:
+            line = line.rstrip()
+            if line:
+                tail.append(line)
+                if len(tail) > 30:
+                    tail.pop(0)
+                scene_match = re.search(r"pts_time:([0-9]+(?:\.[0-9]+)?)", line)
+                if scene_match and len(scene_markers) < MAX_SCENE_CHANGES:
+                    scene_markers.append("SCENE_TIME:" + scene_match.group(1))
+            if line.startswith("out_time_ms="):
+                try:
+                    last_seconds = max(last_seconds, int(line.split("=", 1)[1]) / 1_000_000)
+                except ValueError:
+                    pass
+            elif line.startswith("out_time="):
+                parsed = _parse_ffmpeg_time(line.split("=", 1)[1])
+                if parsed is not None:
+                    last_seconds = max(last_seconds, parsed)
+            now = time.monotonic()
+            if now - last_report >= 10:
+                fraction = min(1.0, last_seconds / max(duration_seconds, 1.0))
+                pct = progress_start + int(progress_span * fraction)
+                progress(pct, f"{label} ({int(last_seconds)}s / {int(duration_seconds)}s)")
+                last_report = now
+        return_code = process.wait()
+    except Exception:
+        process.kill()
+        process.wait()
+        raise
+    if return_code != 0:
+        detail = " | ".join(tail[-8:]) or "no FFmpeg diagnostic output"
+        raise AnalysisError(f"FFmpeg failed during {label.lower()}: {detail}")
+    return tail + scene_markers
+
+
+def probe_media(media_path: Path) -> dict[str, Any]:
+    command = [
+        os.getenv("FFPROBE", "ffprobe"),
+        "-v", "error",
+        "-show_entries",
+        "format=duration,format_name,size:stream=codec_type,codec_name,width,height,r_frame_rate,sample_rate,channels",
+        "-of", "json",
+        str(media_path),
+    ]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=60, check=True)
+    payload = json.loads(result.stdout or "{}")
+    streams = payload.get("streams", [])
+    video = next((item for item in streams if item.get("codec_type") == "video"), None)
+    audio = next((item for item in streams if item.get("codec_type") == "audio"), None)
+    if not video:
+        raise AnalysisError("No video stream was found in the staged recording")
+    duration = float(payload.get("format", {}).get("duration") or 0)
+    if duration <= 0:
+        raise AnalysisError("FFprobe did not return a valid video duration")
+    return {
+        "duration_seconds": round(duration, 3),
+        "format_name": payload.get("format", {}).get("format_name"),
+        "size_bytes": int(payload.get("format", {}).get("size") or media_path.stat().st_size),
+        "video": {
+            "codec": video.get("codec_name"),
+            "width": video.get("width"),
+            "height": video.get("height"),
+            "frame_rate": video.get("r_frame_rate"),
+        },
+        "audio": None if not audio else {
+            "codec": audio.get("codec_name"),
+            "sample_rate": audio.get("sample_rate"),
+            "channels": audio.get("channels"),
+        },
+    }
+
+
+def _sample_frames(
+    media_path: Path,
+    output_dir: Path,
+    duration: float,
+    progress: ProgressCallback,
+) -> tuple[list[Path], float]:
+    interval = max(
+        DEFAULT_SAMPLE_INTERVAL_SECONDS,
+        duration / MAX_SAMPLED_FRAMES,
+    )
+    interval = round(interval, 2)
+    pattern = str(output_dir / "frame-%05d.jpg")
+    command = [
+        os.getenv("FFMPEG", "ffmpeg"),
+        "-hide_banner", "-loglevel", "error", "-nostats",
+        "-i", str(media_path),
+        "-vf", f"fps=1/{interval},scale=960:-2",
+        "-q:v", "5",
+        "-frames:v", str(MAX_SAMPLED_FRAMES),
+        "-progress", "pipe:1", "-stats_period", "5",
+        pattern,
+    ]
+    _run_ffmpeg_with_progress(
+        command, duration, progress, 8, 22, "Sampling representative frames"
+    )
+    frames = sorted(output_dir.glob("frame-*.jpg"))
+    if not frames:
+        raise AnalysisError("FFmpeg did not produce any analysis frames")
+    return frames[:MAX_SAMPLED_FRAMES], interval
+
+
+def _ocr_frames(
+    frames: list[Path],
+    interval: float,
+    progress: ProgressCallback,
+    warnings: list[str],
+) -> list[dict[str, Any]]:
+    tesseract = shutil.which(os.getenv("TESSERACT", "tesseract"))
+    if not tesseract:
+        warnings.append("Tesseract OCR is unavailable; visual event detection was skipped")
+        return []
+
+    events: list[dict[str, Any]] = []
+    seen: dict[str, float] = {}
+    last_report = time.monotonic()
+    for index, frame in enumerate(frames):
+        timestamp = index * interval
+        try:
+            result = subprocess.run(
+                [tesseract, str(frame), "stdout", "-l", "eng", "--psm", "11"],
+                capture_output=True,
+                text=True,
+                timeout=12,
+                check=False,
+            )
+            if result.returncode == 0 and result.stdout.strip():
+                events.extend(extract_mlbb_events(result.stdout, timestamp, seen))
+        except subprocess.TimeoutExpired:
+            warnings.append(f"OCR timed out on sample frame {index + 1}")
+        if time.monotonic() - last_report >= 8 or index == len(frames) - 1:
+            pct = 30 + int(28 * ((index + 1) / max(len(frames), 1)))
+            progress(pct, f"Reading gameplay UI with OCR ({index + 1}/{len(frames)} frames)")
+            last_report = time.monotonic()
+    return events[:120]
+
+
+def _detect_scene_changes(
+    media_path: Path,
+    duration: float,
+    progress: ProgressCallback,
+) -> list[float]:
+    threshold = os.getenv("SAVAGE_SCENE_THRESHOLD", "0.32")
+    command = [
+        os.getenv("FFMPEG", "ffmpeg"),
+        "-hide_banner", "-loglevel", "info", "-nostats",
+        "-i", str(media_path),
+        "-an",
+        "-vf", f"select='gt(scene,{threshold})',showinfo",
+        "-f", "null", "-",
+        "-progress", "pipe:1", "-stats_period", "5",
+    ]
+    lines = _run_ffmpeg_with_progress(
+        command, duration, progress, 58, 18, "Detecting scene changes"
+    )
+    scene_times: list[float] = []
+    for line in lines:
+        if line.startswith("SCENE_TIME:"):
+            scene_times.append(round(float(line.split(":", 1)[1]), 2))
+    return sorted(set(scene_times))[:MAX_SCENE_CHANGES]
+
+
+def _audio_activity(
+    media_path: Path,
+    duration: float,
+    has_audio: bool,
+    progress: ProgressCallback,
+) -> list[dict[str, Any]]:
+    if not has_audio:
+        return []
+    command = [
+        os.getenv("FFMPEG", "ffmpeg"),
+        "-hide_banner", "-loglevel", "error",
+        "-i", str(media_path),
+        "-vn", "-ac", "1", "-ar", "8000",
+        "-f", "s16le", "pipe:1",
+    ]
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    levels: list[tuple[int, float, int]] = []
+    assert process.stdout is not None
+    window = 0
+    last_report = time.monotonic()
+    try:
+        while True:
+            raw = process.stdout.read(16_000)
+            if not raw:
+                break
+            usable = raw[: len(raw) - (len(raw) % 2)]
+            samples = array.array("h")
+            samples.frombytes(usable)
+            if not samples:
+                continue
+            squared = sum(int(value) * int(value) for value in samples)
+            rms = math.sqrt(squared / len(samples))
+            peak = max(abs(int(value)) for value in samples)
+            levels.append((window, rms, peak))
+            window += 1
+            if time.monotonic() - last_report >= 10:
+                pct = 78 + int(10 * min(1.0, window / max(duration, 1.0)))
+                progress(pct, f"Measuring audio activity ({window}s sampled)")
+                last_report = time.monotonic()
+        return_code = process.wait()
+    except Exception:
+        process.kill()
+        process.wait()
+        raise
+    if return_code != 0:
+        return []
+
+    if not levels:
+        return []
+    baseline = statistics.median(item[1] for item in levels)
+    threshold = max(450.0, baseline * 1.65)
+    peaks = [
+        item for item in levels
+        if item[1] >= threshold and item[2] >= 900
+    ]
+    peaks.sort(key=lambda item: item[1], reverse=True)
+    selected = peaks[:MAX_AUDIO_PEAKS]
+    result: list[dict[str, Any]] = []
+    for second, rms, peak in selected:
+        ratio = rms / max(baseline, 1.0)
+        confidence = min(0.68, 0.42 + max(0.0, ratio - 1.0) * 0.05)
+        result.append({
+            "timestamp_seconds": round(float(second), 2),
+            "rms": round(rms, 1),
+            "sample_peak": int(peak),
+            "confidence": round(confidence, 3),
+        })
+    return sorted(result, key=lambda item: item["timestamp_seconds"])
+
+
+def analyze_video(
+    media_path: Path,
+    game_profile: str = "auto",
+    progress: ProgressCallback | None = None,
+) -> dict[str, Any]:
+    reporter = progress or (lambda _percent, _message: None)
+    media_path = Path(media_path).resolve(strict=True)
+    warnings: list[str] = []
+    reporter(3, "Reading staged recording metadata")
+    metadata = probe_media(media_path)
+    duration = metadata["duration_seconds"]
+
+    with tempfile.TemporaryDirectory(prefix="savage-analysis-") as temporary:
+        frame_dir = Path(temporary)
+        frames, interval = _sample_frames(media_path, frame_dir, duration, reporter)
+        ocr_available = bool(shutil.which(os.getenv("TESSERACT", "tesseract")))
+        ocr_events = _ocr_frames(frames, interval, reporter, warnings)
+        scene_changes = _detect_scene_changes(media_path, duration, reporter)
+        audio_peaks = _audio_activity(
+            media_path, duration, metadata.get("audio") is not None, reporter
+        )
+
+    requested_profile = (game_profile or "auto").strip().lower()
+    aliases = {
+        "mlbb": "mlbb",
+        "mobile_legends": "mlbb",
+        "mobile_legends_bang_bang": "mlbb",
+        "auto": "auto",
+        "generic": "generic",
+    }
+    resolved_profile = aliases.get(requested_profile, "generic")
+    if requested_profile not in aliases:
+        warnings.append(f"Unknown game profile '{requested_profile}'; using generic scoring")
+    if resolved_profile == "auto":
+        warnings.append("Auto profile enabled MLBB event phrase scanning plus generic activity signals")
+
+    candidates = build_candidates(duration, ocr_events, scene_changes, audio_peaks)
+    reporter(96, "Preparing structured highlight candidate timeline")
+    return {
+        "schema_version": 1,
+        "engine_version": ANALYZER_VERSION,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "game_profile_requested": requested_profile,
+        "game_profile_resolved": resolved_profile,
+        "media": metadata,
+        "sampling": {
+            "frame_interval_seconds": interval,
+            "frames_sampled": len(frames),
+            "max_frames": MAX_SAMPLED_FRAMES,
+            "ocr_available": ocr_available,
+        },
+        "scene_changes": scene_changes,
+        "audio_activity_peaks": audio_peaks,
+        "mlbb_ocr_events": ocr_events,
+        "candidate_count": len(candidates),
+        "candidates": candidates,
+        "warnings": warnings,
+        "review_required": True,
+        "notes": [
+            "Candidates are heuristic suggestions, not automatically approved edits.",
+            "OCR labels can be missed or misread; inspect source footage before rendering.",
+            "No frames, audio, or source media are uploaded to an AI provider in this milestone.",
+        ],
+    }

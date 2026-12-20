@@ -17,15 +17,15 @@ The token is shared through private deployment environment files. Never place it
 - `POST /api/workers/heartbeat` — register/update a worker and report capabilities and current unique candidate-file count.
 - `POST /api/jobs` — register a stable, readable source file. Registration is idempotent by source fingerprint.
 - `POST /api/jobs/claim` — claim the oldest queued job. The worker must have sent a recent heartbeat.
-- `POST /api/jobs/{job_id}/progress` — renew a staging lease and report staging progress, verified staging, or a staging failure.
+- `POST /api/jobs/{job_id}/progress` — renew a staging or analysis lease and report progress, verified staging, completed analysis, or a failure.
 - `GET /api/health` — unauthenticated liveness check for monitoring.
 - `GET /api/dashboard` and `GET /api/jobs` — browser-session-protected dashboard read models.
 
-## Job lifecycle in this milestone
+## Job lifecycle
 
 ```text
-queued -> staging -> staged
-                  \-> failed
+queued -> staging -> staged -> analyzing -> analyzed
+                  \-> failed             \-> failed
 ```
 
 A claim moves one queued job to `staging`, assigns it to the worker, increments `attempt_count`, and creates a 15-minute lease by default. The lease duration can be configured on the server with `SAVAGE_JOB_LEASE_SECONDS` (60–3600 seconds).
@@ -37,7 +37,9 @@ A successful staging report requires:
 - a path relative to the worker scratch directory
 - a 64-character SHA-256 checksum
 
-The server then marks the job `staged`, clears the lease, and retains the worker assignment for inspection. **Staged is not completed.** No render, output upload, or completion notification occurs in this milestone. Explicit staging errors become `failed` for operator inspection; abandoned leases are automatically retryable.
+The same worker then claims its own staged job for analysis. The server assigns a separate expiring analysis lease and increments `analysis_attempt_count`. Analysis progress renews the lease. An expired analysis lease returns the job to `staged` for retry by the worker that owns the local scratch copy; a different worker cannot claim a job whose staged file exists only on another machine.
+
+An `analyzed` report requires `progress: 100`, schema version 1, and a candidate list. The control plane stores the JSON report in SQLite with a 512 KiB limit. The report includes media metadata, sparse sampling settings, MLBB OCR events, scene-change timestamps, audio-activity peaks, and timestamped candidate windows. **Analyzed is not completed.** No AI edit approval, render, output upload, or completion notification occurs in this milestone. Explicit analysis errors become `failed` for operator inspection; abandoned analysis leases return to `staged`.
 
 ## Job identity and source safety
 
@@ -56,6 +58,7 @@ The worker reports:
 - Worker agent version
 - FFmpeg and FFprobe versions
 - NVENC availability
+- Tesseract OCR availability and version
 - Scratch root and free bytes
 - Current number of unique candidate video files
 
