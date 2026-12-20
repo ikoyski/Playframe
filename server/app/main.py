@@ -12,6 +12,7 @@ from typing import Any, Literal
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from .auth import AppAuthGate, SESSION_COOKIE_NAME, get_client_key, is_same_origin
+from .creative_director import CreativeDirectorError, generate_edit_plan
 from pydantic import BaseModel, Field
 
 APP_ROOT = Path(__file__).resolve().parent
@@ -163,6 +164,8 @@ def initialize_database() -> None:
             "analysis_attempt_count": "INTEGER NOT NULL DEFAULT 0",
             "analysis_json": "TEXT",
             "analysis_updated_at": "TEXT",
+            "creative_plan_json": "TEXT",
+            "creative_plan_updated_at": "TEXT",
         }
         for column, definition in migrations.items():
             if column not in job_columns:
@@ -248,6 +251,7 @@ def safe_relative_path(raw_path: str) -> str:
 def serialize_job(row: sqlite3.Row) -> dict[str, Any]:
     result = dict(row)
     raw_analysis = result.pop("analysis_json", None)
+    raw_creative_plan = result.pop("creative_plan_json", None)
     if raw_analysis:
         try:
             result["analysis_report"] = json.loads(raw_analysis)
@@ -255,6 +259,13 @@ def serialize_job(row: sqlite3.Row) -> dict[str, Any]:
             result["analysis_report"] = None
     else:
         result["analysis_report"] = None
+    if raw_creative_plan:
+        try:
+            result["creative_plan"] = json.loads(raw_creative_plan)
+        except (TypeError, json.JSONDecodeError):
+            result["creative_plan"] = None
+    else:
+        result["creative_plan"] = None
     return result
 
 
@@ -585,6 +596,67 @@ def list_jobs(limit: int = 50) -> dict[str, Any]:
 def get_settings() -> dict[str, Any]:
     with connect_db() as db:
         return read_settings(db)
+
+
+
+@app.post("/api/jobs/{job_id}/creative-plan")
+def create_job_creative_plan(job_id: str) -> dict[str, Any]:
+    api_key = os.getenv("OPENROUTER_API_KEY", "")
+    if not api_key:
+        raise HTTPException(status_code=503, detail="OpenRouter creative director is not configured")
+
+    with connect_db() as db:
+        job = db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        if not job:
+            raise HTTPException(status_code=404, detail="Job not found")
+        if job["status"] != "analyzed" or not job["analysis_json"]:
+            raise HTTPException(status_code=409, detail="Only analyzed jobs can receive a creative plan")
+        try:
+            analysis_report = json.loads(job["analysis_json"])
+        except (TypeError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=409, detail="The stored analysis report is unreadable") from exc
+        original_analysis_json = job["analysis_json"]
+        settings = read_settings(db)
+
+    try:
+        creative_plan = generate_edit_plan(
+            api_key=api_key,
+            model=os.getenv("OPENROUTER_MODEL", "openrouter/auto"),
+            analysis_report=analysis_report,
+            settings=settings,
+        )
+    except CreativeDirectorError as exc:
+        raise HTTPException(status_code=502, detail=f"Creative Director failed: {exc}") from exc
+
+    now = utc_now()
+    with connect_db() as db:
+        current = db.execute(
+            "SELECT status, analysis_json FROM jobs WHERE id = ?", (job_id,)
+        ).fetchone()
+        if (
+            not current
+            or current["status"] != "analyzed"
+            or current["analysis_json"] != original_analysis_json
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="The analysis changed while the creative plan was being generated; refresh and retry",
+            )
+        db.execute(
+            """
+            UPDATE jobs
+               SET creative_plan_json=?, creative_plan_updated_at=?, updated_at=?
+             WHERE id=? AND status='analyzed'
+            """,
+            (
+                json.dumps(creative_plan, ensure_ascii=False, separators=(",", ":")),
+                now,
+                now,
+                job_id,
+            ),
+        )
+        updated = db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        return {"job": serialize_job(updated)}
 
 
 @app.put("/api/settings")

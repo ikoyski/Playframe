@@ -11,7 +11,7 @@ The system is independent of Jarvis-Command. Jarvis is an optional notification 
 - **Control plane — util-pve:** FastAPI, dashboard, SQLite, settings, job queue, worker registry and webhook outbox.
 - **Media repository — shared-pve:** SMB share at `\\shared-pve.local\shared\gameplay-channel`.
 - **Rendering worker — Ryzen laptop:** Watches the mounted SMB raw folder, uses its own SSD for scratch/intermediate media, and performs CPU/GPU media processing.
-- **AI provider — OpenRouter (optional):** Supplies structured creative decisions from selected frames, OCR and audio signals. It is not in the rendering hot path.
+- **AI provider — OpenRouter (optional):** Supplies a structured creative plan from compact candidate IDs, timestamps, confidence and evidence labels. Source media, frames and audio remain on the laptop and are not uploaded in the creative-plan workflow.
 - **Notification receiver — Jarvis (optional):** Receives an outbound event after outputs have been validated.
 
 ## Media paths
@@ -41,12 +41,13 @@ The laptop mounts the share and exposes the raw and output locations to its work
 7. Worker checks local scratch capacity, verifies the raw source still matches the registered size and modification timestamp, then copies it to a job-specific scratch directory.
 8. Worker hashes the source stream and independently hashes the staged copy. It reports `staged` only after byte count and SHA-256 match. Progress updates renew the lease; expired leases return abandoned staging jobs to the queue.
 9. Analysis extracts sparse frames, FFmpeg scene-change timestamps, audio activity peaks and MLBB UI evidence with Tesseract OCR. Heuristic candidates combine timestamped signals and are stored as structured JSON in SQLite.
-10. AI Creative Director reviews selected evidence and returns a validated editing plan (clips, pacing, crop strategy, captions, effects, music cues and title metadata).
-11. Deterministic FFmpeg pipeline executes the plan and creates platform-specific exports.
-12. Worker uploads exports to output, verifies size/checksum, then reports completion.
-13. Control plane emits a durable notification event; Jarvis delivery is optional and retryable.
+10. When an operator explicitly requests a plan from the dashboard, the control plane sends compact candidate metadata to OpenRouter. The request excludes video, sampled frames, images and audio. OpenRouter returns a strict JSON edit-plan draft; the control plane validates candidate IDs and every source cut range against the original analysis before saving the plan and provider usage metadata in SQLite.
+11. An operator reviews the draft. It is not an approval or a render instruction.
+12. The future deterministic FFmpeg pipeline will execute an approved plan and create platform-specific exports.
+13. The worker will upload exports to output, verify size/checksum, then report completion.
+14. The control plane will emit a durable notification event; Jarvis delivery is optional and retryable.
 
-The current implementation covers steps 1–9. A `staged` job means only that a verified source copy exists on local scratch. An `analyzed` job has a heuristic candidate report; candidates still require creative review and are not rendered outputs. The UI must not present either state as completed video.
+The current implementation covers steps 1–10. A `staged` job means only that a verified source copy exists on local scratch. An `analyzed` job has a heuristic candidate report. A saved creative plan is a proposal that still requires human review. None of these states means a video has been rendered or published.
 
 ## Game profiles
 
@@ -65,7 +66,7 @@ Detectors produce timestamped evidence and confidence. The AI chooses moments; p
 
 - One active render per laptop by default.
 - No local LLM is required. Do not start, stop, unload or reconfigure the user's existing Ollama service.
-- OpenRouter requests contain selected/sampled evidence, not entire raw recordings.
+- OpenRouter creative-plan requests contain candidate metadata and short OCR labels only, not entire raw recordings, frames, images or audio. The control plane validates every proposed clip against the saved candidate window before persistence.
 - Check scratch free space before copying.
 - Prefer NVENC when the installed FFmpeg build and NVIDIA driver expose it; fall back to CPU encoding.
 - Worker reports capabilities (OS, FFmpeg, FFprobe, NVENC availability, free scratch space) to the control plane.
