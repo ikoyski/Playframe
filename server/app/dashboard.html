@@ -51,6 +51,9 @@
     .stage-index{color:var(--acid)}
     .stage-name{display:block;margin-top:10px;font-size:13px;font-weight:720;letter-spacing:.015em}
     .stage-note{display:block;margin-top:4px;color:var(--dim);font-size:10px}
+    .stage.is-connected{box-shadow:inset 0 2px 0 var(--green)}
+    .stage.is-connected .stage-index{color:var(--green)}
+    .stage.is-waiting{box-shadow:inset 0 2px 0 var(--line)}
     .metrics{display:grid;grid-template-columns:repeat(4,1fr);margin:27px 0 34px;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
     .metric{position:relative;padding:19px 22px 17px 0;border-right:1px solid var(--line-soft)}
     .metric:not(:first-child){padding-left:22px}
@@ -162,7 +165,7 @@
       <section class="pipeline" aria-label="Production pipeline">
         <div class="stage"><div class="stage-top"><span class="stage-index">01</span><span>INPUT</span></div><span class="stage-name">Raw footage</span><span class="stage-note">Original recordings stay untouched</span></div>
         <div class="stage"><div class="stage-top"><span class="stage-index">02</span><span>CONTROL</span></div><span class="stage-name">Intake queue</span><span class="stage-note">Validated and registered</span></div>
-        <div class="stage"><div class="stage-top"><span class="stage-index">03</span><span>EXECUTION</span></div><span class="stage-name">Local rendering</span><span class="stage-note">Worker connection pending</span></div>
+        <div class="stage is-waiting" id="execution-stage" aria-live="polite"><div class="stage-top"><span class="stage-index">03</span><span>EXECUTION</span></div><span class="stage-name">Local rendering</span><span class="stage-note" id="execution-note">Checking worker connection…</span></div>
         <div class="stage"><div class="stage-top"><span class="stage-index">04</span><span>DELIVERY</span></div><span class="stage-name">Short-form exports</span><span class="stage-note">TikTok / YouTube Shorts</span></div>
       </section>
 
@@ -256,8 +259,24 @@
       $("service-status").innerHTML = "<i></i><span>" + esc(label) + "</span>";
     };
 
+    function renderExecutionStage(workers) {
+      const onlineCount = workers.filter(worker => worker.status === "online").length;
+      const stage = $("execution-stage");
+      stage.classList.toggle("is-connected", onlineCount > 0);
+      stage.classList.toggle("is-waiting", onlineCount === 0);
+
+      if (onlineCount === 0) {
+        $("execution-note").textContent = "No worker connected";
+      } else if (onlineCount === 1) {
+        $("execution-note").textContent = "1 worker online · rendering not enabled";
+      } else {
+        $("execution-note").textContent = onlineCount + " workers online · rendering not enabled";
+      }
+    }
+
     function renderWorkers(workers) {
       const onlineCount = workers.filter(worker => worker.status === "online").length;
+      renderExecutionStage(workers);
       $("worker-count").textContent = onlineCount + " ONLINE";
       if (!workers.length) {
         $("workers").innerHTML = '<div class="worker-blank"><div class="worker-blank-mark">+</div><div><strong>Waiting for first heartbeat</strong><p>The Ryzen laptop will appear here once its worker agent is installed and connected.</p></div></div>';
