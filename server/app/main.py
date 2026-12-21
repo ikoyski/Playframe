@@ -904,7 +904,7 @@ def get_music_preview(track_id: str):
     preview_path = PREVIEW_ROOT / "music" / f"{track_id}.mp3"
     if not row or not row["preview_ready"] or not preview_path.is_file():
         raise HTTPException(status_code=404, detail="Music preview is not available")
-    return FileResponse(preview_path, media_type="audio/mpeg", filename=f"{track_id}.mp3")
+    return FileResponse(preview_path, media_type="audio/mpeg", headers={"Content-Disposition": "inline"})
 
 
 @app.get("/api/settings")
