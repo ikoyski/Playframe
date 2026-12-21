@@ -195,10 +195,11 @@ class MusicLibraryScannerTests(unittest.TestCase):
 
             with patch.object(music_library.subprocess, "run", side_effect=fake_ffmpeg):
                 tracks = music_library.build_music_catalog(root, scratch)
+            preview_exists = Path(tracks[0]["preview_path"]).is_file()
 
         self.assertEqual(len(tracks), 1)
         self.assertEqual(tracks[0]["relative_path"], "track.mp3")
-        self.assertTrue(Path(tracks[0]["preview_path"]).is_file())
+        self.assertTrue(preview_exists)
         self.assertEqual(len(tracks[0]["preview_sha256"]), 64)
 
 
