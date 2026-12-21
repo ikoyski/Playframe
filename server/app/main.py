@@ -745,6 +745,35 @@ def create_job_creative_plan(job_id: str) -> dict[str, Any]:
         return {"job": serialize_job(updated)}
 
 
+def creative_plan_matches_runtime_policy(plan: dict[str, Any], settings: dict[str, Any]) -> bool:
+    """Ensure a saved plan still conforms to the currently selected review runtime."""
+    try:
+        target = int(str(settings.get("target_duration", "60")))
+    except (TypeError, ValueError):
+        return False
+    if target not in {45, 60} or plan.get("target_duration_seconds") != target:
+        return False
+
+    clips = plan.get("clips")
+    if not isinstance(clips, list) or not clips:
+        return False
+
+    durations: list[float] = []
+    for clip in clips:
+        if not isinstance(clip, dict):
+            return False
+        try:
+            duration = float(clip["source_end_seconds"]) - float(clip["source_start_seconds"])
+        except (KeyError, TypeError, ValueError):
+            return False
+        if not 4.0 <= duration <= 18.0:
+            return False
+        durations.append(duration)
+
+    total = sum(durations)
+    return target * 0.8 <= total <= target + 0.5
+
+
 @app.post("/api/jobs/{job_id}/creative-plan/approval")
 def update_job_creative_plan_approval(
     job_id: str, payload: CreativePlanApprovalRequest
@@ -770,6 +799,12 @@ def update_job_creative_plan_approval(
         ]
         if not candidate_ids or len(candidate_ids) != len(clips):
             raise HTTPException(status_code=409, detail="The saved plan has no valid clip sequence")
+        settings = read_settings(db)
+        if payload.decision == "approved" and not creative_plan_matches_runtime_policy(plan, settings):
+            raise HTTPException(
+                status_code=409,
+                detail="This draft predates the current short-form runtime rules; regenerate it before approval",
+            )
 
         candidate_id_set = set(candidate_ids)
         reviewed_ids = payload.reviewed_candidate_ids
@@ -846,6 +881,11 @@ def request_job_clip_preview(job_id: str, payload: PreviewRequestPayload) -> dic
             clips = plan.get("clips", [])
         except (TypeError, json.JSONDecodeError, AttributeError):
             raise HTTPException(status_code=409, detail="The saved creative plan is unreadable")
+        if not isinstance(clips, list) or not creative_plan_matches_runtime_policy(plan, read_settings(db)):
+            raise HTTPException(
+                status_code=409,
+                detail="This draft predates the current short-form runtime rules; regenerate it before requesting previews",
+            )
         clip = next(
             (item for item in clips if isinstance(item, dict) and item.get("candidate_id") == payload.candidate_id),
             None,
