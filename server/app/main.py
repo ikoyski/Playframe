@@ -762,6 +762,11 @@ def update_job_creative_plan_approval(
             raise HTTPException(status_code=409, detail="The saved plan has no valid clip sequence")
 
         if payload.decision == "approved":
+            if job["creative_plan_approval"] == "rejected":
+                raise HTTPException(
+                    status_code=409,
+                    detail="This plan was rejected; generate a revised draft before approving it",
+                )
             reviewed = payload.reviewed_candidate_ids
             if len(reviewed) != len(candidate_ids) or set(reviewed) != set(candidate_ids):
                 raise HTTPException(
@@ -1011,7 +1016,19 @@ def claim_preview(payload: WorkerPreviewClaimRequest) -> dict[str, Any]:
 
 @app.post("/api/previews/{preview_id}/complete", dependencies=[Depends(require_worker)])
 async def complete_preview(preview_id: str, worker_id: str, request: Request) -> dict[str, Any]:
-    return save_preview_bytes(preview_id, worker_id, await request.body())
+    raw_length = request.headers.get("content-length")
+    if raw_length:
+        try:
+            if int(raw_length) > MAX_PREVIEW_BYTES:
+                raise HTTPException(status_code=413, detail="Preview exceeds the 16 MiB upload limit")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid Content-Length header") from exc
+    content = bytearray()
+    async for chunk in request.stream():
+        content.extend(chunk)
+        if len(content) > MAX_PREVIEW_BYTES:
+            raise HTTPException(status_code=413, detail="Preview exceeds the 16 MiB upload limit")
+    return save_preview_bytes(preview_id, worker_id, bytes(content))
 
 
 @app.post("/api/previews/{preview_id}/fail", dependencies=[Depends(require_worker)])
