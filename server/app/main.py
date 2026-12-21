@@ -1420,6 +1420,8 @@ def claim_next_render(payload: WorkerRenderClaimRequest) -> dict[str, Any] | Non
 
 
 def update_render_progress(render_id: str, payload: WorkerRenderProgressRequest) -> dict[str, Any]:
+    if not RENDERING_ENABLED:
+        raise HTTPException(status_code=503, detail="Final rendering was disabled while this render was active")
     now_dt = datetime.now(timezone.utc)
     now = now_dt.isoformat()
     lease_expires = (now_dt + timedelta(seconds=RENDER_LEASE_SECONDS)).isoformat()
@@ -1500,6 +1502,8 @@ def _validate_render_manifest(render_id: str, manifest: dict[str, Any], plan_rec
 
 
 def prepare_render_output(render_id: str, payload: WorkerRenderPreparedRequest) -> dict[str, Any]:
+    if not RENDERING_ENABLED:
+        raise HTTPException(status_code=503, detail="Final rendering was disabled before output promotion")
     now = utc_now()
     stale_detail: str | None = None
     result: dict[str, Any] | None = None
@@ -1547,6 +1551,8 @@ def prepare_render_output(render_id: str, payload: WorkerRenderPreparedRequest) 
 
 
 def finalize_render_output(render_id: str, payload: WorkerRenderFinalizeRequest) -> dict[str, Any]:
+    if not RENDERING_ENABLED:
+        raise HTTPException(status_code=503, detail="Final rendering was disabled before completion")
     now = utc_now()
     stale_detail: str | None = None
     result: dict[str, Any] | None = None
