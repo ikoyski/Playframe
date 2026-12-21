@@ -284,6 +284,13 @@ def initialize_database() -> None:
         if "approval_source" not in render_columns:
             db.execute("ALTER TABLE render_requests ADD COLUMN approval_source TEXT NOT NULL DEFAULT 'human'")
         db.execute(
+            """
+            UPDATE jobs SET autonomous_status='pending'
+             WHERE status='analyzed' AND autonomous_status='idle'
+               AND creative_plan_json IS NULL
+            """
+        )
+        db.execute(
             "CREATE INDEX IF NOT EXISTS idx_jobs_lease "
             "ON jobs(status, lease_expires_at, created_at)"
         )
@@ -1495,7 +1502,10 @@ def update_job_creative_plan_approval(
             """
             UPDATE jobs
                SET creative_plan_approval=?, creative_plan_reviewed_json=?,
-                   creative_plan_approved_at=?, updated_at=?
+                   creative_plan_approved_at=?, creative_plan_machine_approved_at=NULL,
+                   creative_plan_machine_decision_json=NULL, autonomous_status='manual',
+                   autonomous_error=NULL, autonomous_claimed_by=NULL,
+                   autonomous_lease_expires_at=NULL, updated_at=?
              WHERE id=? AND status='analyzed'
             """,
             (
@@ -1586,6 +1596,8 @@ def update_job_creative_plan_captions(
             UPDATE jobs
                SET creative_plan_json=?, creative_plan_updated_at=?,
                    creative_plan_approval='pending', creative_plan_approved_at=NULL,
+                   creative_plan_machine_approved_at=NULL, creative_plan_machine_decision_json=NULL,
+                   autonomous_status='idle', autonomous_error=NULL,
                    updated_at=?
              WHERE id=? AND status='analyzed' AND creative_plan_updated_at=?
             """,
@@ -2268,12 +2280,7 @@ def finalize_render_output(render_id: str, payload: WorkerRenderFinalizeRequest)
         ):
             raise HTTPException(status_code=409, detail="Render output is not awaiting finalization by this worker")
         job = db.execute("SELECT * FROM jobs WHERE id=?", (row["job_id"],)).fetchone()
-        if (
-            not job or job["creative_plan_updated_at"] != row["plan_updated_at"]
-            or job["creative_plan_json"] != row["plan_json"]
-            or job["creative_plan_approval"] != "approved"
-            or job["creative_plan_approved_at"] != row["approved_at"]
-        ):
+        if not job or not render_request_matches_current_approval(row, job, db):
             db.execute(
                 "UPDATE render_requests SET status='stale', lease_expires_at=NULL, message='Approval changed before output finalization', updated_at=? WHERE id=?",
                 (now, render_id),
@@ -2498,6 +2505,15 @@ def update_settings(payload: SettingsUpdate) -> dict[str, Any]:
                 "INSERT INTO settings(key, value_json) VALUES (?, ?) "
                 "ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json",
                 (key, json.dumps(value)),
+            )
+        if values.get("production_mode") == "autonomous":
+            db.execute(
+                """
+                UPDATE jobs SET autonomous_status='pending', autonomous_error=NULL, updated_at=?
+                 WHERE status='analyzed' AND autonomous_status IN ('idle','manual')
+                   AND creative_plan_json IS NULL
+                """,
+                (utc_now(),),
             )
         return read_settings(db)
 
