@@ -150,6 +150,118 @@ class WorkerRendererTests(unittest.TestCase):
         self.assertTrue(any("loudnorm=I=-16" in " ".join(command) for command in ffmpeg_calls[:3]))
         self.assertTrue(progress)
 
+
+    def test_music_selection_rejects_path_traversal(self):
+        unsafe = json.loads(json.dumps(self.payload))
+        unsafe["plan"]["music_selection"] = {
+            "enabled": True,
+            "segments": [{
+                "track_id": "c" * 32,
+                "relative_path": "../outside.mp3",
+                "file_size": 1024,
+                "mtime_ns": 1,
+                "rights_verified": True,
+                "license_name": "Royalty-free test license",
+                "start_seconds": 0,
+                "end_seconds": 48,
+                "source_offset_seconds": 0,
+                "volume": 0.16,
+            }],
+        }
+        with self.assertRaisesRegex(renderer.RenderError, "unsafe relative path"):
+            renderer.validate_render_payload(unsafe)
+
+    def test_selected_music_must_match_catalogued_file_identity(self):
+        music_dir = self.scratch / "music"
+        music_dir.mkdir()
+        track = music_dir / "track-a.mp3"
+        track.write_bytes(b"music bytes")
+        stat = track.stat()
+        selection = {
+            "enabled": True,
+            "segments": [{
+                "track_id": "c" * 32,
+                "relative_path": "track-a.mp3",
+                "file_size": stat.st_size,
+                "mtime_ns": stat.st_mtime_ns,
+                "rights_verified": True,
+                "license_name": "Royalty-free test license",
+                "start_seconds": 0,
+                "end_seconds": 24,
+                "source_offset_seconds": 0,
+                "volume": 0.16,
+            }],
+        }
+        resolved = renderer.resolve_music_segments(selection, music_dir)
+        self.assertEqual(resolved[0][0], track.resolve())
+
+        track.write_bytes(b"changed music file")
+        with self.assertRaisesRegex(renderer.RenderError, "changed after the catalog"):
+            renderer.resolve_music_segments(selection, music_dir)
+
+    def test_builds_export_with_three_timed_music_sections_and_game_audio_ducking(self):
+        music_dir = self.scratch / "music"
+        music_dir.mkdir()
+        segments = []
+        for index, start, end in ((1, 0.0, 16.0), (2, 16.0, 32.0), (3, 32.0, 48.0)):
+            track = music_dir / f"track-{index}.mp3"
+            track.write_bytes(f"music track {index}".encode("utf-8") * 100)
+            stat = track.stat()
+            segments.append({
+                "track_id": str(index) * 32,
+                "relative_path": track.name,
+                "file_size": stat.st_size,
+                "mtime_ns": stat.st_mtime_ns,
+                "title": f"Track {index}",
+                "license_name": "Royalty-free test license",
+                "rights_verified": True,
+                "start_seconds": start,
+                "end_seconds": end,
+                "source_offset_seconds": 0,
+                "volume": 0.16,
+                "fade_in_seconds": 0.8,
+                "fade_out_seconds": 1.0,
+            })
+        payload = json.loads(json.dumps(self.payload))
+        payload["plan"]["music_selection"] = {
+            "enabled": True,
+            "selection_method": "autonomous_mood_match_v1",
+            "duck_game_audio": True,
+            "segments": segments,
+        }
+
+        def fake_run(command, **kwargs):
+            if Path(command[0]).name == "ffprobe":
+                if "-select_streams" in command:
+                    return subprocess.CompletedProcess(command, 0, stdout="1\n", stderr="")
+                return self.fake_ffprobe(command, **kwargs)
+            return self.fake_ffmpeg(command, **kwargs)
+
+        with patch.object(renderer.subprocess, "run", side_effect=fake_run) as run:
+            result = renderer.build_render_file(
+                payload,
+                self.scratch,
+                ffmpeg="ffmpeg",
+                ffprobe="ffprobe",
+                music_dir=music_dir,
+            )
+
+        self.assertTrue(result["path"].is_file())
+        self.assertEqual(result["audio_codec"], "aac")
+        ffmpeg_commands = [
+            call.args[0] for call in run.call_args_list
+            if Path(call.args[0][0]).name == "ffmpeg"
+        ]
+        music_mix = next(
+            command for command in ffmpeg_commands
+            if "sidechaincompress=threshold=0.025" in " ".join(command)
+        )
+        self.assertIn("track-1.mp3", " ".join(music_mix))
+        self.assertIn("track-2.mp3", " ".join(music_mix))
+        self.assertIn("track-3.mp3", " ".join(music_mix))
+        self.assertIn("adelay=16000|16000", " ".join(music_mix))
+        self.assertIn("alimiter=limit=0.95", " ".join(music_mix))
+
     def _render_with_probe_stream_durations(self, video_duration, audio_duration):
         def fake_run(command, **kwargs):
             if Path(command[0]).name == "ffprobe":
