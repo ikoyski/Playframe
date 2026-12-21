@@ -204,8 +204,8 @@ def build_render_file(
         )
         base = [
             ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
-            "-i", str(source),
             "-ss", f"{clip['start']:.3f}",
+            "-i", str(source),
             "-t", f"{clip['duration']:.3f}",
             "-filter_complex", filter_graph,
             "-map", "[video]",
