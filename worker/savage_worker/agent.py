@@ -17,10 +17,11 @@ from typing import Any
 import requests
 
 from .analyzer import analyze_video
+from .renderer import RenderError, build_render_file, sha256_file
 
 LOG = logging.getLogger("savage-worker")
 VIDEO_EXTENSIONS = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v"}
-AGENT_VERSION = "0.3.0"
+AGENT_VERSION = "0.4.0"
 
 
 class Worker:
@@ -29,6 +30,7 @@ class Worker:
         self.token = os.getenv("SAVAGE_WORKER_TOKEN", "")
         self.raw_dir = Path(os.getenv("SAVAGE_RAW_DIR", "./media/raw")).expanduser()
         self.scratch_dir = Path(os.getenv("SAVAGE_SCRATCH_DIR", "./scratch")).expanduser()
+        self.output_dir = Path(os.getenv("SAVAGE_OUTPUT_DIR", "/media/output")).expanduser()
         self.scan_interval = max(10, int(os.getenv("SAVAGE_SCAN_INTERVAL", "30")))
         self.stability_seconds = max(10, int(os.getenv("SAVAGE_STABILITY_SECONDS", "45")))
         self.worker_name = os.getenv("SAVAGE_WORKER_NAME", socket.gethostname() + "-renderer")
@@ -113,6 +115,9 @@ class Worker:
             "tesseract_version": tesseract_version,
             "scratch_path": str(self.scratch_dir),
             "scratch_free_bytes": usage.free,
+            "output_path": str(self.output_dir),
+            "output_mount_available": self.output_dir.is_dir() and os.path.ismount(self.output_dir),
+            "output_writable": self.output_dir.is_dir() and os.access(self.output_dir, os.W_OK),
         }
 
     def heartbeat(self) -> None:
@@ -523,6 +528,125 @@ class Worker:
             if output is not None:
                 output.unlink(missing_ok=True)
 
+
+    def process_one_render(self) -> None:
+        # Refuse to claim final work unless the shared output bind mount is present.
+        # This prevents a successful render from being written into disposable container storage.
+        if (
+            not self.output_dir.is_dir()
+            or not os.path.ismount(self.output_dir)
+            or not os.access(self.output_dir, os.W_OK)
+        ):
+            return
+
+        response = self.request(
+            "POST",
+            "/api/renders/claim",
+            json={"worker_id": self.worker_id},
+        ).json()
+        render = response.get("render")
+        if not render:
+            return
+
+        render_id = str(render.get("id", ""))
+        job_id = str(render.get("job_id", ""))
+        staging_dir = self.output_dir / ".savageeditor-staging" / render_id
+        final_dir = self.output_dir / job_id / render_id
+        promoted_file: Path | None = None
+        try:
+            LOG.info("Claimed approved render %s for job %s", render_id, job_id)
+
+            def report_progress(percent: int, message: str) -> None:
+                self.request(
+                    "POST",
+                    f"/api/renders/{render_id}/progress",
+                    json={
+                        "worker_id": self.worker_id,
+                        "progress": max(1, min(95, float(percent))),
+                        "message": message[:500],
+                    },
+                )
+
+            rendered = build_render_file(
+                render,
+                self.scratch_dir,
+                ffmpeg=os.getenv("FFMPEG", "ffmpeg"),
+                ffprobe=os.getenv("FFPROBE", "ffprobe"),
+                prefer_nvenc=bool(self.capabilities().get("nvenc_available")),
+                progress=report_progress,
+            )
+
+            if staging_dir.exists():
+                shutil.rmtree(staging_dir)
+            staging_dir.mkdir(parents=True, exist_ok=True)
+            staged_export = staging_dir / rendered["path"].name
+            shutil.copy2(rendered["path"], staged_export)
+            copied_size = staged_export.stat().st_size
+            copied_sha256 = sha256_file(staged_export)
+            if copied_size != rendered["size_bytes"] or copied_sha256 != rendered["sha256"]:
+                raise RenderError("Shared output staging copy failed size or SHA-256 verification")
+
+            relative_output = PurePosixPath(job_id) / render_id / staged_export.name
+            manifest = {
+                "output_file": relative_output.as_posix(),
+                "size_bytes": copied_size,
+                "sha256": copied_sha256,
+                "duration_seconds": rendered["duration_seconds"],
+                "width": rendered["width"],
+                "height": rendered["height"],
+                "codec": rendered["codec"],
+                "platforms": rendered["platforms"],
+            }
+            self.request(
+                "POST",
+                f"/api/renders/{render_id}/prepared",
+                json={"worker_id": self.worker_id, "manifest": manifest},
+            )
+
+            final_dir.mkdir(parents=True, exist_ok=True)
+            final_file = final_dir / staged_export.name
+            final_file.unlink(missing_ok=True)
+            os.replace(staged_export, final_file)
+            promoted_file = final_file
+            staging_dir.rmdir()
+
+            self.request(
+                "POST",
+                f"/api/renders/{render_id}/finalize",
+                json={"worker_id": self.worker_id},
+            )
+            LOG.info(
+                "Render %s completed: %s (%s bytes, sha256=%s)",
+                render_id,
+                relative_output.as_posix(),
+                copied_size,
+                copied_sha256,
+            )
+        except Exception as exc:
+            message = f"{type(exc).__name__}: {exc}"[:500]
+            LOG.exception("Approved render %s failed", render_id)
+            if promoted_file is not None:
+                promoted_file.unlink(missing_ok=True)
+                try:
+                    final_dir.rmdir()
+                except OSError:
+                    pass
+            if staging_dir.exists():
+                shutil.rmtree(staging_dir, ignore_errors=True)
+            try:
+                self.request(
+                    "POST",
+                    f"/api/renders/{render_id}/fail",
+                    json={"worker_id": self.worker_id, "error": message},
+                )
+            except requests.RequestException:
+                LOG.exception("Could not report render failure for %s", render_id)
+        finally:
+            local_work = self.scratch_dir / "renders" / render_id
+            if local_work.exists():
+                shutil.rmtree(local_work, ignore_errors=True)
+
+
     def run(self) -> None:
         if not self.token:
             raise RuntimeError("SAVAGE_WORKER_TOKEN is required")
@@ -533,6 +657,7 @@ class Worker:
             try:
                 self.scan()
                 self.heartbeat()
+                self.process_one_render()
                 self.process_one_preview()
                 self.process_one_job()
                 self.process_one_preview()
