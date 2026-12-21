@@ -608,10 +608,10 @@
         const usage = record && record.usage ? record.usage : {};
         const previews = Array.isArray(job.previews) ? job.previews : [];
         const approval = job.creative_plan_approval || "pending";
+        const autoMode = settings.production_mode === "autonomous";
         const machineDecision = job.creative_plan_machine_decision || null;
         const machineApproved = !!(autoMode && machineDecision && machineDecision.decision === "approved"
           && machineDecision.plan_updated_at === job.creative_plan_updated_at);
-        const autoMode = settings.production_mode === "autonomous";
         const autonomousStatus = String(job.autonomous_status || "idle").replaceAll("_", " ");
         const musicSegments = plan && plan.music_selection && Array.isArray(plan.music_selection.segments)
           ? plan.music_selection.segments
@@ -935,6 +935,17 @@
       }).join('');
     }
 
+    // Background dashboard polling must not overwrite settings the operator is editing.
+    let settingsFormDirty = false;
+    let settingsFormRevision = 0;
+    const settingsForm = $("settings-form");
+    for (const eventName of ["input", "change"]) {
+      settingsForm.addEventListener(eventName, () => {
+        settingsFormDirty = true;
+        settingsFormRevision += 1;
+      });
+    }
+
     let refreshInFlight = false;
     async function refresh() {
       if (refreshInFlight) return;
@@ -960,21 +971,24 @@
         const settings = data.settings || {};
         renderCreativePlans(data.recent_jobs || [], settings);
         syncWorkflowPanels(data.recent_jobs || []);
-        $("raw-folder").value = settings.raw_folder || "";
-        $("output-folder").value = settings.output_folder || "";
-        $("quality").value = settings.render_quality || "1080x1920";
-        $("duration").value = settings.target_duration || "60";
-        $("production-mode").value = settings.production_mode || "assisted";
-        $("music-enabled").checked = settings.music_enabled !== false;
-        $("music-library-folder").value = settings.music_library_folder || "/mnt/shared-pve/gameplay-channel/music";
-        $("music-selection-count").value = String(settings.music_selection_count || 3);
-        const profiles = settings.output_profiles || ["tiktok","youtube_shorts"];
-        $("profile-tiktok").checked = profiles.includes("tiktok");
-        $("profile-youtube").checked = profiles.includes("youtube_shorts");
+        if (!settingsFormDirty) {
+          $("raw-folder").value = settings.raw_folder || "";
+          $("output-folder").value = settings.output_folder || "";
+          $("quality").value = settings.render_quality || "1080x1920";
+          $("duration").value = settings.target_duration || "60";
+          $("production-mode").value = settings.production_mode || "assisted";
+          $("music-enabled").checked = settings.music_enabled !== false;
+          $("music-library-folder").value = settings.music_library_folder || "/mnt/shared-pve/gameplay-channel/music";
+          $("music-selection-count").value = String(settings.music_selection_count || 3);
+          const profiles = settings.output_profiles || ["tiktok","youtube_shorts"];
+          $("profile-tiktok").checked = profiles.includes("tiktok");
+          $("profile-youtube").checked = profiles.includes("youtube_shorts");
+        }
         renderIntegrations(settings);
         $("updated-at").textContent = "LAST SYNC / " + new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"});
       } catch (error) {
-        setServiceStatus(false, "API unavailable");
+        console.error("SavageEditor dashboard refresh failed:", error);
+        setServiceStatus(false, "Dashboard update failed");
       } finally {
         refreshInFlight = false;
         $("refresh-button").disabled = false;
@@ -983,6 +997,8 @@
 
     $("settings-form").addEventListener("submit", async event => {
       event.preventDefault();
+      settingsFormDirty = true;
+      const submittedRevision = settingsFormRevision;
       $("save-status").textContent = "Saving…";
       const profiles = [];
       if ($("profile-tiktok").checked) profiles.push("tiktok");
@@ -1010,7 +1026,12 @@
         const data = await response.json();
         if (response.status === 401) { window.location.replace("/login"); return; }
         if (!response.ok) throw new Error(data.detail || "Unable to save settings.");
-        $("save-status").textContent = "Saved";
+        if (settingsFormRevision === submittedRevision) {
+          settingsFormDirty = false;
+          $("save-status").textContent = "Saved";
+        } else {
+          $("save-status").textContent = "Saved · newer edits remain unsaved";
+        }
         await refresh();
       } catch (error) {
         $("save-status").textContent = error.message || "Save failed";
