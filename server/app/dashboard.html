@@ -499,7 +499,7 @@
               '<div class="creative-clip-detail"><strong>Caption / sound</strong><br>' + esc(clip.caption_overlay) + ' · ' + esc(clip.sound_design) + '</div>' +
               '<div class="creative-clip-detail"><strong>Transition</strong><br>' + esc(clip.transition) + '</div>' +
               previewMarkup +
-              '<label class="review-check"><input type="checkbox" data-reviewed-job="' + esc(job.id) + '" data-reviewed-version="' + esc(reviewVersion) + '" data-reviewed-candidate="' + esc(clip.candidate_id) + '"' + (previewReady && approval !== "approved" ? "" : " disabled") + (checked ? " checked" : "") + '> I reviewed this exact source cut</label>' +
+              '<label class="review-check"><input type="checkbox" data-reviewed-job="' + esc(job.id) + '" data-reviewed-version="' + esc(reviewVersion) + '" data-reviewed-candidate="' + esc(clip.candidate_id) + '"' + (previewReady && approval === "pending" ? "" : " disabled") + (checked ? " checked" : "") + '> I reviewed this exact source cut</label>' +
               '</article>';
           }).join("");
           const hashtags = Array.isArray(plan.hashtags) ? plan.hashtags.join(" ") : "";
