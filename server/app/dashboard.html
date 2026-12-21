@@ -462,6 +462,7 @@
         });
         const plannedRuntime = clipDurations.reduce((sum, duration) => sum + duration, 0);
         const planCurrent = !!plan
+          && Number(record.schema_version) === 2
           && Number(plan.target_duration_seconds) === targetDuration
           && clips.length > 0
           && clipDurations.every(duration => Number.isFinite(duration) && duration >= 4 && duration <= 18)
@@ -544,7 +545,7 @@
           );
           let approvalMarkup = "";
           if (!planCurrent) {
-            approvalMarkup = '<div class="approval-bar"><div class="approval-note"><strong>This saved draft predates the current short-form rules.</strong> It must be regenerated using the 45- or 60-second target before previews or approval are available.</div></div>';
+            approvalMarkup = '<div class="approval-bar"><div class="approval-note"><strong>This saved draft predates the current creative-effects rules.</strong> Regenerate it to review the visual treatments and transitions before previews or approval are available.</div></div>';
           } else if (approval === "approved") {
             approvalMarkup = '<div class="approval-bar"><div class="approval-note"><strong>Human review recorded.</strong> This approval is tied to this exact plan version and its reviewed previews.</div></div>';
           } else if (approval === "rejected") {

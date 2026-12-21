@@ -14,7 +14,7 @@ from app import main
 
 def approved_plan_record():
     return {
-        "schema_version": 1,
+        "schema_version": main.PLAN_SCHEMA_VERSION,
         "generated_at": "2026-12-21T00:00:00+00:00",
         "model": "test/model",
         "usage": {},
@@ -25,9 +25,9 @@ def approved_plan_record():
             "output_resolution": "720x1280",
             "total_source_duration_seconds": 48,
             "clips": [
-                {"candidate_id": "H001", "order": 1, "source_start_seconds": 100, "source_end_seconds": 118},
-                {"candidate_id": "H002", "order": 2, "source_start_seconds": 208, "source_end_seconds": 226},
-                {"candidate_id": "H003", "order": 3, "source_start_seconds": 310, "source_end_seconds": 322},
+                {"candidate_id": "H001", "order": 1, "source_start_seconds": 100, "source_end_seconds": 118, "visual_effect": "punch", "transition_effect": "cut"},
+                {"candidate_id": "H002", "order": 2, "source_start_seconds": 208, "source_end_seconds": 226, "visual_effect": "clean", "transition_effect": "crossfade"},
+                {"candidate_id": "H003", "order": 3, "source_start_seconds": 310, "source_end_seconds": 322, "visual_effect": "cinematic", "transition_effect": "flash"},
             ],
             "approval_required": True,
             "rendering_enabled": False,
@@ -153,6 +153,20 @@ class ApprovedRenderingApiTests(unittest.TestCase):
                 reviewed_candidate_ids=["H001", "H002", "H003"],
             ),
         )
+
+    def test_legacy_approved_plan_must_be_regenerated_for_effects_schema(self):
+        legacy = json.loads(json.dumps(self.plan_record))
+        legacy["schema_version"] = main.PLAN_SCHEMA_VERSION - 1
+        for clip in legacy["plan"]["clips"]:
+            clip.pop("visual_effect", None)
+            clip.pop("transition_effect", None)
+        with main.connect_db() as db:
+            db.execute(
+                "UPDATE jobs SET creative_plan_json=? WHERE id=?",
+                (json.dumps(legacy, separators=(",", ":")), self.job_id),
+            )
+        with self.assertRaisesRegex(HTTPException, "creative-effects schema"):
+            main.request_job_render(self.job_id)
 
     def test_rendering_is_disabled_by_default_and_api_enforces_server_gate(self):
         main.RENDERING_ENABLED = False

@@ -15,7 +15,7 @@ from typing import Any, Literal
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from .auth import AppAuthGate, SESSION_COOKIE_NAME, get_client_key, is_same_origin
-from .creative_director import CreativeDirectorError, generate_edit_plan
+from .creative_director import CreativeDirectorError, PLAN_SCHEMA_VERSION, generate_edit_plan
 from pydantic import BaseModel, Field
 
 APP_ROOT = Path(__file__).resolve().parent
@@ -1220,6 +1220,11 @@ def validate_approved_render_plan(
         raise HTTPException(status_code=409, detail="The approved edit plan or analysis is unreadable") from exc
     if not isinstance(record, dict) or not isinstance(plan, dict):
         raise HTTPException(status_code=409, detail="The approved edit plan is invalid")
+    if record.get("schema_version") != PLAN_SCHEMA_VERSION:
+        raise HTTPException(
+            status_code=409,
+            detail="The approved draft predates the creative-effects schema; regenerate and review the updated plan",
+        )
 
     settings = read_settings(db)
     if not creative_plan_matches_runtime_policy(plan, settings):
@@ -1237,6 +1242,10 @@ def validate_approved_render_plan(
     for clip in clips:
         if not isinstance(clip, dict):
             raise HTTPException(status_code=409, detail="The approved plan contains an invalid cut")
+        if clip.get("visual_effect") not in {"clean", "punch", "cinematic"}:
+            raise HTTPException(status_code=409, detail="The approved plan contains an unsupported visual effect")
+        if clip.get("transition_effect") not in {"cut", "crossfade", "flash", "wipe", "dip_to_black"}:
+            raise HTTPException(status_code=409, detail="The approved plan contains an unsupported transition effect")
         candidate_id = str(clip.get("candidate_id") or "")
         if not candidate_id or candidate_id in candidate_ids:
             raise HTTPException(status_code=409, detail="The approved plan contains missing or duplicate candidate IDs")
