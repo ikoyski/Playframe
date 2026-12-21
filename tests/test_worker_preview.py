@@ -42,7 +42,7 @@ class WorkerPreviewTests(unittest.TestCase):
 
     def fake_ffmpeg(self, command, **kwargs):
         output = Path(command[-1])
-        output.write_bytes(b"\\x00\\x00\\x00\\x18ftypisom\\x00\\x00\\x00\\x00")
+        output.write_bytes(b"\x00\x00\x00\x18ftypisom\x00\x00\x00\x00")
         return None
 
     def test_preview_uses_verified_scratch_path_and_short_low_resolution_cut(self):
@@ -85,7 +85,7 @@ class WorkerPreviewTests(unittest.TestCase):
         preview = self.preview_payload()
         output = self.scratch / "previews" / f"{self.preview_id}.mp4"
         output.parent.mkdir(parents=True)
-        output.write_bytes(b"\\x00\\x00\\x00\\x18ftypisom\\x00\\x00\\x00\\x00")
+        output.write_bytes(b"\x00\x00\x00\x18ftypisom\x00\x00\x00\x00")
 
         class Response:
             def json(self):
