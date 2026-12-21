@@ -55,7 +55,7 @@ class WorkerPreviewTests(unittest.TestCase):
         self.assertIn("-ss", command)
         self.assertEqual(command[command.index("-ss") + 1], "108.000")
         self.assertEqual(command[command.index("-t") + 1], "12.000")
-        self.assertIn("scale=640:360:force_original_aspect_ratio=decrease", command)
+        self.assertIn("scale=640:640:force_original_aspect_ratio=decrease", command)
         self.assertIn("libx264", command)
         self.assertIn("+faststart", command)
         self.assertEqual(Path(command[command.index("-i") + 1]), self.source)
