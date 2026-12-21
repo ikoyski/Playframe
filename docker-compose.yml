@@ -5,8 +5,6 @@ services:
     restart: unless-stopped
     environment:
       SAVAGE_DATABASE_PATH: /data/savageeditor.db
-      SAVAGE_EXPORT_MEDIA_DIR: /data/exports
-      SAVAGE_PUBLIC_URL: ${SAVAGE_PUBLIC_URL:-https://util.pve.ikoyski.top:9449}
       SAVAGE_WORKER_TOKEN: ${SAVAGE_WORKER_TOKEN:?Set SAVAGE_WORKER_TOKEN in .env}
       SAVAGE_JOB_LEASE_SECONDS: ${SAVAGE_JOB_LEASE_SECONDS:-900}
       SAVAGE_RENDER_LEASE_SECONDS: ${SAVAGE_RENDER_LEASE_SECONDS:-1800}
