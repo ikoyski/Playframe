@@ -86,8 +86,11 @@ class WorkerRendererTests(unittest.TestCase):
             renderer.resolve_verified_source(self.payload, self.scratch)
 
     def test_join_graph_connects_normalized_video_and_audio_streams(self):
+        clips = json.loads(json.dumps(self.payload["plan"]["clips"]))
+        # The transition effect on each clip describes the transition into it.
+        clips[1]["transition_effect"] = "cut"
         graph, video_label, audio_label, duration = renderer._build_join_graph(
-            self.payload["plan"]["clips"],
+            clips,
             [18.0, 18.0, 12.0],
             has_audio=True,
         )
