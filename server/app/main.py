@@ -46,7 +46,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "output_profiles": ["tiktok", "youtube_shorts"],
     "production_mode": "assisted",
     "music_enabled": True,
-    "music_library_folder": "/media/music",
+    "music_library_folder": "/mnt/shared-pve/gameplay-channel/music",
     "music_selection_count": 3,
 }
 
@@ -64,6 +64,7 @@ WORKER_ONLY_ENDPOINTS = {
     ("POST", "/api/jobs/claim"),
     ("POST", "/api/previews/claim"),
     ("POST", "/api/renders/claim"),
+    ("POST", "/api/music/catalog"),
 }
 
 
@@ -98,7 +99,15 @@ async def application_auth_middleware(request: Request, call_next):
         and path_parts[2]
         and path_parts[3] in {"progress", "prepared", "finalize", "fail"}
     )
-    if (method, path) in WORKER_ONLY_ENDPOINTS or is_worker_progress or is_worker_preview_update or is_worker_render_update:
+    is_worker_music_preview_upload = (
+        method == "POST"
+        and len(path_parts) == 4
+        and path_parts[0] == "api"
+        and path_parts[1] == "music"
+        and re.fullmatch(r"[0-9a-f]{32}", path_parts[2]) is not None
+        and path_parts[3] == "preview"
+    )
+    if (method, path) in WORKER_ONLY_ENDPOINTS or is_worker_progress or is_worker_preview_update or is_worker_render_update or is_worker_music_preview_upload:
         return await call_next(request)
     if (method, path) == ("GET", "/api/health"):
         return await call_next(request)
@@ -218,6 +227,25 @@ def initialize_database() -> None:
 
             CREATE INDEX IF NOT EXISTS idx_render_requests_queue
                 ON render_requests(status, created_at);
+
+            CREATE TABLE IF NOT EXISTS music_tracks (
+                track_id TEXT PRIMARY KEY,
+                worker_id TEXT NOT NULL,
+                relative_path TEXT NOT NULL,
+                file_size INTEGER NOT NULL,
+                mtime_ns INTEGER NOT NULL,
+                metadata_json TEXT NOT NULL,
+                rights_verified INTEGER NOT NULL DEFAULT 0,
+                eligible INTEGER NOT NULL DEFAULT 0,
+                metadata_error TEXT,
+                preview_sha256 TEXT,
+                preview_ready INTEGER NOT NULL DEFAULT 0,
+                preview_error TEXT,
+                active INTEGER NOT NULL DEFAULT 1,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_music_tracks_active
+                ON music_tracks(active, eligible, title);
             CREATE INDEX IF NOT EXISTS idx_jobs_status_created
                 ON jobs(status, created_at DESC);
             """
@@ -362,6 +390,34 @@ class WorkerRenderFinalizeRequest(BaseModel):
 class WorkerRenderFailureRequest(BaseModel):
     worker_id: str = Field(min_length=1, max_length=128)
     error: str = Field(min_length=1, max_length=500)
+
+
+class WorkerMusicTrack(BaseModel):
+    track_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    relative_path: str = Field(min_length=1, max_length=1024)
+    file_size: int = Field(ge=1)
+    mtime_ns: int = Field(ge=0)
+    title: str = Field(min_length=1, max_length=160)
+    artist: str = Field(default="Unknown artist", max_length=160)
+    genre: str = Field(default="", max_length=80)
+    mood: list[str] = Field(default_factory=list, max_length=8)
+    bpm: float | None = Field(default=None, ge=30, le=300)
+    rights_verified: bool = False
+    license_name: str = Field(default="", max_length=160)
+    rights_holder: str = Field(default="", max_length=160)
+    license_url: str = Field(default="", max_length=500)
+    attribution: str = Field(default="", max_length=500)
+    allowed_platforms: list[str] = Field(default_factory=list, max_length=2)
+    commercial_use: bool = False
+    metadata_error: str | None = Field(default=None, max_length=240)
+    preview_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    preview_error: str | None = Field(default=None, max_length=240)
+
+
+class WorkerMusicCatalogUpdate(BaseModel):
+    worker_id: str = Field(min_length=1, max_length=128)
+    library_folder: str = Field(min_length=1, max_length=1024)
+    tracks: list[WorkerMusicTrack] = Field(default_factory=list, max_length=500)
 
 
 class LoginRequest(BaseModel):
@@ -627,6 +683,47 @@ def update_job_progress(job_id: str, payload: JobProgressUpdate) -> dict[str, An
         return serialize_job(updated)
 
 
+def music_track_eligible(track: WorkerMusicTrack) -> bool:
+    valid_platforms = {"tiktok", "youtube_shorts"}
+    return bool(
+        track.rights_verified
+        and track.license_name.strip()
+        and track.rights_holder.strip()
+        and track.attribution.strip()
+        and track.commercial_use
+        and track.allowed_platforms
+        and set(track.allowed_platforms).issubset(valid_platforms)
+    )
+
+
+def serialize_music_track(row: sqlite3.Row) -> dict[str, Any]:
+    result = dict(row)
+    metadata = json.loads(result.pop("metadata_json"))
+    result.update(metadata)
+    result["rights_verified"] = bool(result["rights_verified"])
+    result["eligible"] = bool(result["eligible"])
+    result["preview_ready"] = bool(result["preview_ready"])
+    result["active"] = bool(result["active"])
+    result["rights_status"] = "verified" if result["rights_verified"] else "unverified"
+    result.pop("worker_id", None)
+    result.pop("mtime_ns", None)
+    result.pop("active", None)
+    return result
+
+
+def read_music_catalog(db: sqlite3.Connection) -> dict[str, Any]:
+    rows = db.execute(
+        "SELECT * FROM music_tracks WHERE active=1 ORDER BY title COLLATE NOCASE, artist COLLATE NOCASE"
+    ).fetchall()
+    tracks = [serialize_music_track(row) for row in rows]
+    return {
+        "tracks": tracks,
+        "total": len(tracks),
+        "eligible": sum(1 for track in tracks if track["eligible"]),
+        "preview_ready": sum(1 for track in tracks if track["preview_ready"]),
+    }
+
+
 def read_settings(db: sqlite3.Connection) -> dict[str, Any]:
     rows = db.execute("SELECT key, value_json FROM settings").fetchall()
     result = {row["key"]: json.loads(row["value_json"]) for row in rows}
@@ -769,6 +866,7 @@ def dashboard_data() -> dict[str, Any]:
             "workers": workers,
             "recent_jobs": recent_jobs,
             "settings": read_settings(db),
+            "music_library": read_music_catalog(db),
         }
 
 
@@ -780,6 +878,27 @@ def list_jobs(limit: int = 50) -> dict[str, Any]:
             "SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?", (limit,)
         ).fetchall()
         return {"jobs": [serialize_job(row) for row in rows]}
+
+
+@app.get("/api/music")
+def get_music_catalog() -> dict[str, Any]:
+    with connect_db() as db:
+        return read_music_catalog(db)
+
+
+@app.get("/api/music/{track_id}/preview")
+def get_music_preview(track_id: str):
+    if not re.fullmatch(r"[0-9a-f]{32}", track_id):
+        raise HTTPException(status_code=404, detail="Music preview not found")
+    with connect_db() as db:
+        row = db.execute(
+            "SELECT preview_ready FROM music_tracks WHERE track_id=? AND active=1",
+            (track_id,),
+        ).fetchone()
+    preview_path = PREVIEW_ROOT / "music" / f"{track_id}.mp3"
+    if not row or not row["preview_ready"] or not preview_path.is_file():
+        raise HTTPException(status_code=404, detail="Music preview is not available")
+    return FileResponse(preview_path, media_type="audio/mpeg", filename=f"{track_id}.mp3")
 
 
 @app.get("/api/settings")
@@ -1848,6 +1967,117 @@ def report_render_finalized(render_id: str, payload: WorkerRenderFinalizeRequest
 @app.post("/api/renders/{render_id}/fail", dependencies=[Depends(require_worker)])
 def report_render_failure(render_id: str, payload: WorkerRenderFailureRequest) -> dict[str, Any]:
     return fail_render_request(render_id, payload)
+
+
+@app.post("/api/music/catalog", dependencies=[Depends(require_worker)])
+def update_music_catalog(payload: WorkerMusicCatalogUpdate) -> dict[str, Any]:
+    now = utc_now()
+    missing_previews: list[str] = []
+    with connect_db() as db:
+        db.execute("UPDATE music_tracks SET active=0 WHERE worker_id=?", (payload.worker_id,))
+        for track in payload.tracks:
+            relative_path = safe_relative_path(track.relative_path)
+            expected_id = hashlib.sha256(relative_path.casefold().encode("utf-8")).hexdigest()[:32]
+            if track.track_id != expected_id:
+                raise HTTPException(status_code=422, detail="Music track identifier does not match its relative path")
+            if not set(track.allowed_platforms).issubset({"tiktok", "youtube_shorts"}):
+                raise HTTPException(status_code=422, detail="Music track contains an unsupported platform")
+            eligible = music_track_eligible(track)
+            metadata = {
+                "title": track.title.strip(),
+                "artist": track.artist.strip() or "Unknown artist",
+                "genre": track.genre.strip(),
+                "mood": track.mood,
+                "bpm": track.bpm,
+                "license_name": track.license_name.strip(),
+                "rights_holder": track.rights_holder.strip(),
+                "license_url": track.license_url.strip(),
+                "attribution": track.attribution.strip(),
+                "allowed_platforms": track.allowed_platforms,
+                "commercial_use": track.commercial_use,
+                "metadata_error": track.metadata_error,
+                "preview_error": track.preview_error,
+            }
+            existing = db.execute(
+                "SELECT preview_sha256, preview_ready FROM music_tracks WHERE track_id=?",
+                (track.track_id,),
+            ).fetchone()
+            preview_path = PREVIEW_ROOT / "music" / f"{track.track_id}.mp3"
+            preview_ready = bool(
+                track.preview_sha256
+                and existing
+                and existing["preview_sha256"] == track.preview_sha256
+                and existing["preview_ready"]
+                and preview_path.is_file()
+            )
+            db.execute(
+                """
+                INSERT INTO music_tracks(
+                    track_id, worker_id, relative_path, file_size, mtime_ns,
+                    metadata_json, rights_verified, eligible, metadata_error,
+                    preview_sha256, preview_ready, preview_error, active, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+                ON CONFLICT(track_id) DO UPDATE SET
+                    worker_id=excluded.worker_id,
+                    relative_path=excluded.relative_path,
+                    file_size=excluded.file_size,
+                    mtime_ns=excluded.mtime_ns,
+                    metadata_json=excluded.metadata_json,
+                    rights_verified=excluded.rights_verified,
+                    eligible=excluded.eligible,
+                    metadata_error=excluded.metadata_error,
+                    preview_sha256=excluded.preview_sha256,
+                    preview_ready=excluded.preview_ready,
+                    preview_error=excluded.preview_error,
+                    active=1,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    track.track_id, payload.worker_id, relative_path, track.file_size,
+                    track.mtime_ns, json.dumps(metadata), int(track.rights_verified),
+                    int(eligible), track.metadata_error, track.preview_sha256,
+                    int(preview_ready), track.preview_error, now,
+                ),
+            )
+            if track.preview_sha256 and not preview_ready:
+                missing_previews.append(track.track_id)
+    return {"status": "synchronized", "track_count": len(payload.tracks), "preview_uploads_needed": missing_previews}
+
+
+@app.post("/api/music/{track_id}/preview", dependencies=[Depends(require_worker)])
+async def upload_music_preview(track_id: str, request: Request):
+    if not re.fullmatch(r"[0-9a-f]{32}", track_id):
+        raise HTTPException(status_code=404, detail="Music track not found")
+    content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if content_type != "audio/mpeg":
+        raise HTTPException(status_code=415, detail="Music previews must use audio/mpeg")
+    body = await request.body()
+    if not body or len(body) > 8 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Music preview must be between 1 byte and 8 MiB")
+    digest = hashlib.sha256(body).hexdigest()
+    supplied_digest = request.headers.get("x-preview-sha256", "").lower()
+    if not supplied_digest or supplied_digest != digest:
+        raise HTTPException(status_code=422, detail="Music preview checksum does not match")
+    with connect_db() as db:
+        row = db.execute(
+            "SELECT preview_sha256, active FROM music_tracks WHERE track_id=?",
+            (track_id,),
+        ).fetchone()
+        if not row or not row["active"]:
+            raise HTTPException(status_code=404, detail="Music track not found")
+        if row["preview_sha256"] != digest:
+            raise HTTPException(status_code=409, detail="Music preview no longer matches the catalog")
+        preview_dir = PREVIEW_ROOT / "music"
+        preview_dir.mkdir(parents=True, exist_ok=True)
+        destination = preview_dir / f"{track_id}.mp3"
+        temporary = preview_dir / f".{track_id}.tmp"
+        temporary.write_bytes(body)
+        os.replace(temporary, destination)
+        db.execute(
+            "UPDATE music_tracks SET preview_ready=1, preview_error=NULL, updated_at=? WHERE track_id=?",
+            (utc_now(), track_id),
+        )
+    return {"track_id": track_id, "preview_ready": True, "sha256": digest}
 
 
 @app.put("/api/settings")
