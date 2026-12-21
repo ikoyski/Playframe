@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import os
 import re
 import sqlite3
+import threading
 import uuid
+from urllib.request import Request as UrlRequest, urlopen
 from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
 from pathlib import Path
@@ -58,6 +61,10 @@ app = FastAPI(
 )
 
 auth_gate = AppAuthGate()
+LOG = logging.getLogger("savage-editor")
+JARVIS_NOTIFICATION_MAX_ATTEMPTS = 12
+JARVIS_NOTIFICATION_DISPATCH_STOP = threading.Event()
+JARVIS_NOTIFICATION_DISPATCH_THREAD: threading.Thread | None = None
 WORKER_ONLY_ENDPOINTS = {
     ("POST", "/api/workers/heartbeat"),
     ("POST", "/api/jobs"),
@@ -65,6 +72,7 @@ WORKER_ONLY_ENDPOINTS = {
     ("POST", "/api/previews/claim"),
     ("POST", "/api/renders/claim"),
     ("POST", "/api/music/catalog"),
+    ("POST", "/api/autonomous/advance"),
 }
 
 
@@ -211,6 +219,7 @@ def initialize_database() -> None:
                 job_id TEXT NOT NULL,
                 plan_updated_at TEXT NOT NULL,
                 approved_at TEXT NOT NULL,
+                approval_source TEXT NOT NULL DEFAULT 'human',
                 plan_json TEXT NOT NULL,
                 status TEXT NOT NULL DEFAULT 'queued',
                 claimed_by TEXT,
@@ -227,6 +236,20 @@ def initialize_database() -> None:
 
             CREATE INDEX IF NOT EXISTS idx_render_requests_queue
                 ON render_requests(status, created_at);
+
+            CREATE TABLE IF NOT EXISTS notification_outbox (
+                event_id TEXT PRIMARY KEY,
+                payload_json TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'queued',
+                attempts INTEGER NOT NULL DEFAULT 0,
+                next_attempt_at TEXT NOT NULL,
+                last_error TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_notification_outbox_due
+                ON notification_outbox(status, next_attempt_at);
 
             CREATE TABLE IF NOT EXISTS music_tracks (
                 track_id TEXT PRIMARY KEY,
@@ -266,10 +289,38 @@ def initialize_database() -> None:
             "creative_plan_approval": "TEXT NOT NULL DEFAULT 'pending'",
             "creative_plan_reviewed_json": "TEXT NOT NULL DEFAULT '[]'",
             "creative_plan_approved_at": "TEXT",
+            "creative_plan_machine_approved_at": "TEXT",
+            "creative_plan_machine_decision_json": "TEXT",
+            "autonomous_status": "TEXT NOT NULL DEFAULT 'idle'",
+            "autonomous_attempt_count": "INTEGER NOT NULL DEFAULT 0",
+            "autonomous_error": "TEXT",
+            "autonomous_claimed_by": "TEXT",
+            "autonomous_lease_expires_at": "TEXT",
+            "autonomous_started_at": "TEXT",
         }
         for column, definition in migrations.items():
             if column not in job_columns:
                 db.execute(f"ALTER TABLE jobs ADD COLUMN {column} {definition}")
+        render_columns = {row["name"] for row in db.execute("PRAGMA table_info(render_requests)")}
+        if "approval_source" not in render_columns:
+            db.execute("ALTER TABLE render_requests ADD COLUMN approval_source TEXT NOT NULL DEFAULT 'human'")
+        db.execute(
+            """
+            UPDATE jobs SET autonomous_status='pending'
+             WHERE status='analyzed' AND autonomous_status='idle'
+               AND creative_plan_json IS NULL
+            """
+        )
+        # Recover deliveries interrupted by a server restart. The event ID is stable,
+        # so Jarvis can deduplicate a retry if it had already accepted the event.
+        db.execute(
+            """
+            UPDATE notification_outbox
+               SET status='retry', next_attempt_at=?, updated_at=?
+             WHERE status='sending'
+            """,
+            (utc_now(), utc_now()),
+        )
         db.execute(
             "CREATE INDEX IF NOT EXISTS idx_jobs_lease "
             "ON jobs(status, lease_expires_at, created_at)"
@@ -292,9 +343,177 @@ def initialize_database() -> None:
         )
 
 
+def jarvis_webhook_configured() -> bool:
+    return bool(
+        os.getenv("JARVIS_WEBHOOK_URL", "").strip()
+        and os.getenv("JARVIS_WEBHOOK_SECRET", "").strip()
+    )
+
+
+def enqueue_jarvis_notification(
+    *,
+    event_id: str,
+    status: Literal["completed", "failed"],
+    title: str,
+    text: str,
+    job_id: str,
+    render_id: str | None = None,
+    output_file: str | None = None,
+) -> bool:
+    if not jarvis_webhook_configured():
+        return False
+    if not re.fullmatch(r"[A-Za-z0-9:._-]{1,160}", event_id):
+        raise ValueError("Jarvis notification event ID is invalid")
+    payload = {
+        "event_id": event_id,
+        "status": status,
+        "title": title[:120],
+        "text": text[:600],
+        "job_id": job_id[:64],
+    }
+    if render_id:
+        payload["render_id"] = render_id[:64]
+    if output_file:
+        payload["output_file"] = output_file[:512]
+
+    now = utc_now()
+    with connect_db() as db:
+        db.execute(
+            """
+            INSERT OR IGNORE INTO notification_outbox(
+                event_id, payload_json, status, attempts,
+                next_attempt_at, created_at, updated_at
+            ) VALUES (?, ?, 'queued', 0, ?, ?, ?)
+            """,
+            (event_id, json.dumps(payload, ensure_ascii=False), now, now, now),
+        )
+    return True
+
+
+def _send_jarvis_notification(payload: dict[str, Any]) -> None:
+    url = os.getenv("JARVIS_WEBHOOK_URL", "").strip()
+    secret = os.getenv("JARVIS_WEBHOOK_SECRET", "").strip()
+    if not url or not secret:
+        raise RuntimeError("Jarvis webhook configuration is incomplete")
+    request = UrlRequest(
+        url,
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {secret}",
+        },
+        method="POST",
+    )
+    with urlopen(request, timeout=5) as response:
+        status = getattr(response, "status", response.getcode())
+        if status not in {200, 202}:
+            raise RuntimeError(f"Jarvis returned HTTP {status}")
+
+
+def dispatch_jarvis_notifications_once() -> int:
+    if not jarvis_webhook_configured():
+        return 0
+    now = utc_now()
+    claimed: list[dict[str, Any]] = []
+    with connect_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        rows = db.execute(
+            """
+            SELECT * FROM notification_outbox
+             WHERE status IN ('queued','retry')
+               AND next_attempt_at<=?
+               AND attempts<?
+             ORDER BY created_at ASC LIMIT 10
+            """,
+            (now, JARVIS_NOTIFICATION_MAX_ATTEMPTS),
+        ).fetchall()
+        for row in rows:
+            changed = db.execute(
+                """
+                UPDATE notification_outbox
+                   SET status='sending', attempts=attempts+1, updated_at=?
+                 WHERE event_id=? AND status IN ('queued','retry')
+                """,
+                (now, row["event_id"]),
+            )
+            if changed.rowcount == 1:
+                item = dict(row)
+                item["attempts"] = int(row["attempts"]) + 1
+                claimed.append(item)
+
+    delivered = 0
+    for item in claimed:
+        try:
+            payload = json.loads(item["payload_json"])
+            _send_jarvis_notification(payload)
+            with connect_db() as db:
+                db.execute(
+                    """
+                    UPDATE notification_outbox
+                       SET status='delivered', last_error=NULL, updated_at=?
+                     WHERE event_id=? AND status='sending'
+                    """,
+                    (utc_now(), item["event_id"]),
+                )
+            delivered += 1
+        except Exception as exc:
+            attempts = int(item["attempts"])
+            retry = attempts < JARVIS_NOTIFICATION_MAX_ATTEMPTS
+            delay_seconds = min(900, 15 * (2 ** max(0, attempts - 1)))
+            next_attempt = (
+                datetime.now(timezone.utc) + timedelta(seconds=delay_seconds)
+            ).isoformat()
+            with connect_db() as db:
+                db.execute(
+                    """
+                    UPDATE notification_outbox
+                       SET status=?, next_attempt_at=?, last_error=?, updated_at=?
+                     WHERE event_id=? AND status='sending'
+                    """,
+                    (
+                        "retry" if retry else "failed",
+                        next_attempt,
+                        f"{type(exc).__name__}: {exc}"[:500],
+                        utc_now(),
+                        item["event_id"],
+                    ),
+                )
+            LOG.warning(
+                "Jarvis notification %s delivery attempt %s/%s failed (%s)",
+                item["event_id"],
+                attempts,
+                JARVIS_NOTIFICATION_MAX_ATTEMPTS,
+                type(exc).__name__,
+            )
+    return delivered
+
+
+def _jarvis_notification_dispatch_loop() -> None:
+    while not JARVIS_NOTIFICATION_DISPATCH_STOP.is_set():
+        try:
+            dispatch_jarvis_notifications_once()
+        except Exception:
+            LOG.exception("Jarvis notification dispatcher failed")
+        JARVIS_NOTIFICATION_DISPATCH_STOP.wait(5)
+
+
 @app.on_event("startup")
 def on_startup() -> None:
+    global JARVIS_NOTIFICATION_DISPATCH_THREAD
     initialize_database()
+    if JARVIS_NOTIFICATION_DISPATCH_THREAD is None or not JARVIS_NOTIFICATION_DISPATCH_THREAD.is_alive():
+        JARVIS_NOTIFICATION_DISPATCH_STOP.clear()
+        JARVIS_NOTIFICATION_DISPATCH_THREAD = threading.Thread(
+            target=_jarvis_notification_dispatch_loop,
+            name="savage-editor-jarvis-notifications",
+            daemon=True,
+        )
+        JARVIS_NOTIFICATION_DISPATCH_THREAD.start()
+
+
+@app.on_event("shutdown")
+def on_shutdown() -> None:
+    JARVIS_NOTIFICATION_DISPATCH_STOP.set()
 
 
 def require_worker(authorization: str | None = Header(default=None)) -> None:
@@ -398,6 +617,10 @@ class WorkerRenderFailureRequest(BaseModel):
     error: str = Field(min_length=1, max_length=500)
 
 
+class AutonomousAdvanceRequest(BaseModel):
+    worker_id: str = Field(min_length=1, max_length=128)
+
+
 class WorkerMusicTrack(BaseModel):
     track_id: str = Field(pattern=r"^[0-9a-f]{32}$")
     relative_path: str = Field(min_length=1, max_length=1024)
@@ -484,6 +707,14 @@ def serialize_job(row: sqlite3.Row) -> dict[str, Any]:
             result["creative_plan_reviewed_candidate_ids"] = []
     else:
         result["creative_plan_reviewed_candidate_ids"] = []
+    raw_machine_decision = result.pop("creative_plan_machine_decision_json", None)
+    if raw_machine_decision:
+        try:
+            result["creative_plan_machine_decision"] = json.loads(raw_machine_decision)
+        except (TypeError, json.JSONDecodeError):
+            result["creative_plan_machine_decision"] = None
+    else:
+        result["creative_plan_machine_decision"] = None
     return result
 
 
@@ -669,6 +900,8 @@ def update_job_progress(job_id: str, payload: JobProgressUpdate) -> dict[str, An
                 UPDATE jobs
                    SET status='analyzed', progress=100, message=?,
                        analysis_json=?, analysis_updated_at=?,
+                       autonomous_status='pending', autonomous_error=NULL,
+                       autonomous_claimed_by=NULL, autonomous_lease_expires_at=NULL,
                        lease_expires_at=NULL, updated_at=?
                  WHERE id=? AND claimed_by=? AND status='analyzing'
                 """,
@@ -735,7 +968,7 @@ def read_settings(db: sqlite3.Connection) -> dict[str, Any]:
     result = {row["key"]: json.loads(row["value_json"]) for row in rows}
     result["openrouter_configured"] = bool(os.getenv("OPENROUTER_API_KEY"))
     result["openrouter_model"] = OPENROUTER_MODEL
-    result["jarvis_webhook_configured"] = bool(os.getenv("JARVIS_WEBHOOK_URL"))
+    result["jarvis_webhook_configured"] = jarvis_webhook_configured()
     result["rendering_enabled"] = RENDERING_ENABLED
     return result
 
@@ -965,7 +1198,11 @@ def regenerate_job_highlights(job_id: str) -> dict[str, Any]:
                    analysis_json=NULL, analysis_updated_at=NULL,
                    creative_plan_json=NULL, creative_plan_updated_at=NULL,
                    creative_plan_approval='pending', creative_plan_reviewed_json='[]',
-                   creative_plan_approved_at=NULL, lease_expires_at=NULL, updated_at=?
+                   creative_plan_approved_at=NULL, creative_plan_machine_approved_at=NULL,
+                   creative_plan_machine_decision_json=NULL,
+                   autonomous_status='idle', autonomous_error=NULL,
+                   autonomous_claimed_by=NULL, autonomous_lease_expires_at=NULL,
+                   lease_expires_at=NULL, updated_at=?
              WHERE id=? AND status='analyzed'
             """,
             (now, job_id),
@@ -1040,7 +1277,11 @@ def create_job_creative_plan(job_id: str) -> dict[str, Any]:
             UPDATE jobs
                SET creative_plan_json=?, creative_plan_updated_at=?,
                    creative_plan_approval='pending', creative_plan_reviewed_json='[]',
-                   creative_plan_approved_at=NULL, updated_at=?
+                   creative_plan_approved_at=NULL, creative_plan_machine_approved_at=NULL,
+                   creative_plan_machine_decision_json=NULL,
+                   autonomous_status='idle', autonomous_error=NULL,
+                   autonomous_claimed_by=NULL, autonomous_lease_expires_at=NULL,
+                   updated_at=?
              WHERE id=? AND status='analyzed'
             """,
             (
@@ -1054,6 +1295,331 @@ def create_job_creative_plan(job_id: str) -> dict[str, Any]:
             (PREVIEW_ROOT / f"{preview['id']}.mp4").unlink(missing_ok=True)
         updated = db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         return {"job": serialize_job(updated)}
+
+
+
+
+def _autonomous_music_selection(
+    db: sqlite3.Connection,
+    job_id: str,
+    plan: dict[str, Any],
+    settings: dict[str, Any],
+) -> tuple[dict[str, Any], str | None]:
+    if not settings.get("music_enabled", True):
+        return {"enabled": False, "segments": [], "selection_method": "disabled"}, None
+
+    rows = db.execute(
+        """
+        SELECT track_id, relative_path, file_size, mtime_ns, metadata_json
+          FROM music_tracks
+         WHERE active=1 AND eligible=1 AND rights_verified=1 AND preview_ready=1
+         ORDER BY track_id
+        """
+    ).fetchall()
+    if not rows:
+        return {"enabled": True, "segments": [], "selection_method": "autonomous_mood_match"}, (
+            "Background music is enabled, but no rights-eligible tracks with ready previews are available"
+        )
+
+    creative_text = " ".join([
+        str(plan.get("creative_direction", "")),
+        str(plan.get("plan_title", "")),
+        *[
+            " ".join(str(clip.get(key, "")) for key in ("clip_title", "hook", "rationale", "pacing", "sound_design"))
+            for clip in plan.get("clips", []) if isinstance(clip, dict)
+        ],
+    ]).casefold()
+    target_platforms = plan.get("target_platforms", [])
+    ranked = []
+    for row in rows:
+        metadata = json.loads(row["metadata_json"])
+        allowed_platforms = set(metadata.get("allowed_platforms", [])) if isinstance(metadata, dict) else set()
+        if not target_platforms or not set(target_platforms).issubset(allowed_platforms):
+            continue
+        moods = metadata.get("mood", []) if isinstance(metadata, dict) else []
+        score = sum(1 for mood in moods if isinstance(mood, str) and mood.casefold() in creative_text)
+        tie_break = hashlib.sha256(f"{job_id}:{row['track_id']}".encode("utf-8")).hexdigest()
+        ranked.append((score, tie_break, row, metadata))
+    ranked.sort(key=lambda item: (-item[0], item[1]))
+    selected = ranked[: min(3, len(ranked))]
+    if not selected:
+        return {"enabled": True, "segments": [], "selection_method": "autonomous_mood_match"}, (
+            "No rights-eligible music tracks cover all selected export platforms"
+        )
+    try:
+        total_duration = float(plan["total_source_duration_seconds"])
+    except (KeyError, TypeError, ValueError):
+        return {"enabled": True, "segments": [], "selection_method": "autonomous_mood_match"}, (
+            "Creative plan does not contain a valid target duration for music placement"
+        )
+    if not math.isfinite(total_duration) or total_duration <= 0:
+        return {"enabled": True, "segments": [], "selection_method": "autonomous_mood_match"}, (
+            "Creative plan duration is invalid for music placement"
+        )
+
+    segments = []
+    count = len(selected)
+    for index, (_score, _tie_break, row, metadata) in enumerate(selected):
+        start = total_duration * index / count
+        end = total_duration * (index + 1) / count
+        segments.append({
+            "track_id": row["track_id"],
+            "relative_path": row["relative_path"],
+            "file_size": int(row["file_size"]),
+            "mtime_ns": int(row["mtime_ns"]),
+            "title": str(metadata.get("title") or Path(row["relative_path"]).stem)[:160],
+            "artist": str(metadata.get("artist") or "Unknown artist")[:160],
+            "license_name": str(metadata.get("license_name") or "")[:160],
+            "rights_holder": str(metadata.get("rights_holder") or "")[:160],
+            "license_url": str(metadata.get("license_url") or "")[:500],
+            "attribution": str(metadata.get("attribution") or "")[:500],
+            "rights_verified": True,
+            "allowed_platforms": list(metadata.get("allowed_platforms") or []),
+            "start_seconds": round(start, 3),
+            "end_seconds": round(end, 3),
+            "source_offset_seconds": 0.0,
+            "volume": 0.16,
+            "fade_in_seconds": 0.8,
+            "fade_out_seconds": 1.0,
+        })
+    return {
+        "enabled": True,
+        "selection_method": "autonomous_mood_match_v1",
+        "duck_game_audio": True,
+        "segments": segments,
+    }, None
+
+
+def _machine_decision_is_current(job: sqlite3.Row) -> bool:
+    approved_at = job["creative_plan_machine_approved_at"]
+    raw_decision = job["creative_plan_machine_decision_json"]
+    raw_plan = job["creative_plan_json"]
+    if not approved_at or not raw_decision or not raw_plan:
+        return False
+    try:
+        decision = json.loads(raw_decision)
+        record = json.loads(raw_plan)
+    except (TypeError, json.JSONDecodeError):
+        return False
+    if not isinstance(decision, dict) or decision.get("decision") != "approved":
+        return False
+    if decision.get("plan_updated_at") != job["creative_plan_updated_at"]:
+        return False
+    canonical = json.dumps(record, ensure_ascii=False, separators=(",", ":"))
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return decision.get("plan_sha256") == digest
+
+
+def advance_autonomous_workflow(payload: AutonomousAdvanceRequest) -> dict[str, Any]:
+    with connect_db() as db:
+        settings = read_settings(db)
+        if settings.get("production_mode") != "autonomous":
+            return {"status": "disabled", "message": "Production mode is not fully autonomous"}
+        worker = db.execute(
+            "SELECT status, last_seen FROM workers WHERE id=?", (payload.worker_id,)
+        ).fetchone()
+        stale_before = (datetime.now(timezone.utc) - timedelta(seconds=90)).isoformat()
+        if not worker or worker["status"] != "online" or worker["last_seen"] < stale_before:
+            raise HTTPException(status_code=409, detail="Worker must send a recent heartbeat before autonomous execution")
+
+        waiting = db.execute(
+            """
+            SELECT * FROM jobs
+             WHERE status='analyzed' AND autonomous_status='approved_waiting_render'
+               AND claimed_by=?
+             ORDER BY created_at ASC LIMIT 1
+            """,
+            (payload.worker_id,),
+        ).fetchone()
+        if waiting and RENDERING_ENABLED:
+            job_id = waiting["id"]
+            analysis_json = waiting["analysis_json"]
+            expected_plan_updated_at = waiting["creative_plan_updated_at"]
+            should_plan = False
+        else:
+            job_id = None
+            should_plan = True
+            now_dt = datetime.now(timezone.utc)
+            now = now_dt.isoformat()
+            lease_expires = (now_dt + timedelta(minutes=5)).isoformat()
+            db.execute("BEGIN IMMEDIATE")
+            candidate = db.execute(
+                """
+                SELECT * FROM jobs
+                 WHERE status='analyzed' AND autonomous_status IN ('pending','planning')
+                   AND claimed_by=?
+                   AND (autonomous_status='pending'
+                        OR autonomous_lease_expires_at IS NULL
+                        OR autonomous_lease_expires_at<=?)
+                 ORDER BY created_at ASC LIMIT 1
+                """,
+                (payload.worker_id, now),
+            ).fetchone()
+            if candidate is None:
+                return {"status": "idle", "message": "No analyzed recordings require autonomous planning"}
+            updated = db.execute(
+                """
+                UPDATE jobs
+                   SET autonomous_status='planning', autonomous_attempt_count=autonomous_attempt_count+1,
+                       autonomous_error=NULL, autonomous_claimed_by=?, autonomous_lease_expires_at=?,
+                       autonomous_started_at=?, updated_at=?
+                 WHERE id=? AND status='analyzed'
+                   AND (autonomous_status='pending' OR autonomous_lease_expires_at IS NULL
+                        OR autonomous_lease_expires_at<=?)
+                """,
+                (payload.worker_id, lease_expires, now, now, candidate["id"], now),
+            )
+            if updated.rowcount != 1:
+                return {"status": "idle", "message": "Another worker claimed the autonomous job"}
+            job_id = candidate["id"]
+            analysis_json = candidate["analysis_json"]
+            expected_plan_updated_at = candidate["creative_plan_updated_at"]
+            db.commit()
+
+    try:
+        with connect_db() as db:
+            current = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if not current or current["claimed_by"] != payload.worker_id:
+                raise HTTPException(status_code=409, detail="Autonomous job ownership changed")
+            if not should_plan:
+                if not _machine_decision_is_current(current):
+                    raise HTTPException(status_code=409, detail="Stored machine approval no longer matches the edit plan")
+                if not RENDERING_ENABLED:
+                    return {"status": "approved_waiting_render", "job_id": job_id,
+                            "message": "Machine-approved plan is waiting for the server rendering safety lock"}
+            else:
+                original_analysis_json = current["analysis_json"]
+                analysis_report = json.loads(original_analysis_json or "{}")
+                settings = read_settings(db)
+                plan_record = generate_edit_plan(
+                    api_key=os.getenv("OPENROUTER_API_KEY", ""),
+                    model=os.getenv("OPENROUTER_MODEL", "openrouter/auto"),
+                    analysis_report=analysis_report,
+                    settings=settings,
+                )
+                music_selection, music_error = _autonomous_music_selection(
+                    db, job_id, plan_record["plan"], settings
+                )
+                plan_record["plan"]["music_selection"] = music_selection
+                if music_error:
+                    raise CreativeDirectorError(music_error)
+                plan_json = json.dumps(plan_record, ensure_ascii=False, separators=(",", ":"))
+                plan_updated_at = utc_now()
+                plan_digest = hashlib.sha256(plan_json.encode("utf-8")).hexdigest()
+                decision = {
+                    "decision": "approved",
+                    "decision_by": "savage-editor-autonomous-policy-v1",
+                    "decision_at": plan_updated_at,
+                    "plan_updated_at": plan_updated_at,
+                    "plan_sha256": plan_digest,
+                    "candidate_ids": [clip["candidate_id"] for clip in plan_record["plan"]["clips"]],
+                    "music_track_ids": [item["track_id"] for item in music_selection.get("segments", [])],
+                    "checks": {
+                        "schema_validated": True,
+                        "candidate_timecodes_grounded": True,
+                        "runtime_policy_validated": True,
+                        "music_rights_eligible": not music_selection.get("enabled") or bool(music_selection.get("segments")),
+                        "human_review_bypassed": True,
+                    },
+                }
+                with connect_db() as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    latest = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+                    if (
+                        not latest
+                        or latest["status"] != "analyzed"
+                        or latest["claimed_by"] != payload.worker_id
+                        or latest["autonomous_status"] != "planning"
+                        or latest["analysis_json"] != original_analysis_json
+                    ):
+                        raise HTTPException(status_code=409, detail="Analysis or autonomous ownership changed while planning")
+                    db.execute(
+                        """
+                        UPDATE jobs
+                           SET creative_plan_json=?, creative_plan_updated_at=?,
+                               creative_plan_approval='pending', creative_plan_reviewed_json='[]',
+                               creative_plan_approved_at=NULL,
+                               creative_plan_machine_approved_at=?, creative_plan_machine_decision_json=?,
+                               autonomous_status='approved_waiting_render', autonomous_error=NULL,
+                               autonomous_claimed_by=NULL, autonomous_lease_expires_at=NULL,
+                               message='Autonomous plan validated and machine-approved; waiting for render gate',
+                               updated_at=?
+                         WHERE id=?
+                        """,
+                        (plan_json, plan_updated_at, plan_updated_at,
+                         json.dumps(decision, ensure_ascii=False, separators=(",", ":")),
+                         plan_updated_at, job_id),
+                    )
+            if not RENDERING_ENABLED:
+                return {"status": "approved_waiting_render", "job_id": job_id,
+                        "message": "Machine-approved plan is waiting for the server rendering safety lock"}
+        render_result = request_job_render(job_id)
+        with connect_db() as db:
+            db.execute(
+                """
+                UPDATE jobs SET autonomous_status='render_queued',
+                    message='Autonomous render queued by machine approval', updated_at=?
+                 WHERE id=?
+                """,
+                (utc_now(), job_id),
+            )
+        return {"status": "render_queued", "job_id": job_id, "render": render_result["render"]}
+    except (CreativeDirectorError, HTTPException) as exc:
+        detail = str(exc.detail) if isinstance(exc, HTTPException) else str(exc)
+        should_notify = False
+        with connect_db() as db:
+            failed_job = db.execute(
+                "SELECT autonomous_attempt_count FROM jobs WHERE id=?", (job_id,)
+            ).fetchone()
+            failed_attempt = int(failed_job["autonomous_attempt_count"] or 1) if failed_job else 1
+            changed = db.execute(
+                """
+                UPDATE jobs SET autonomous_status='failed', autonomous_error=?,
+                    autonomous_claimed_by=NULL, autonomous_lease_expires_at=NULL,
+                    message='Autonomous workflow stopped safely', updated_at=?
+                 WHERE id=? AND (autonomous_claimed_by=? OR autonomous_status='approved_waiting_render')
+                """,
+                (detail[:500], utc_now(), job_id, payload.worker_id),
+            )
+            should_notify = changed.rowcount == 1
+        if should_notify:
+            enqueue_jarvis_notification(
+                event_id=f"savageeditor:{job_id}:autonomous-failed:{failed_attempt}",
+                status="failed",
+                title="SavageEditor needs attention",
+                text="SavageEditor could not automatically prepare this recording. Check the dashboard for the failure details.",
+                job_id=job_id,
+            )
+        if isinstance(exc, HTTPException):
+            raise
+        return {"status": "failed", "job_id": job_id, "error": detail[:500]}
+    except Exception as exc:
+        detail = f"{type(exc).__name__}: {exc}"
+        should_notify = False
+        with connect_db() as db:
+            failed_job = db.execute(
+                "SELECT autonomous_attempt_count FROM jobs WHERE id=?", (job_id,)
+            ).fetchone()
+            failed_attempt = int(failed_job["autonomous_attempt_count"] or 1) if failed_job else 1
+            changed = db.execute(
+                """
+                UPDATE jobs SET autonomous_status='failed', autonomous_error=?,
+                    autonomous_claimed_by=NULL, autonomous_lease_expires_at=NULL,
+                    message='Autonomous workflow stopped safely', updated_at=?
+                 WHERE id=? AND (autonomous_claimed_by=? OR autonomous_status='approved_waiting_render')
+                """,
+                (detail[:500], utc_now(), job_id, payload.worker_id),
+            )
+            should_notify = changed.rowcount == 1
+        if should_notify:
+            enqueue_jarvis_notification(
+                event_id=f"savageeditor:{job_id}:autonomous-failed:{failed_attempt}",
+                status="failed",
+                title="SavageEditor needs attention",
+                text="SavageEditor could not automatically prepare this recording. Check the dashboard for the failure details.",
+                job_id=job_id,
+            )
+        return {"status": "failed", "job_id": job_id, "error": detail[:500]}
 
 
 def creative_plan_matches_runtime_policy(plan: dict[str, Any], settings: dict[str, Any]) -> bool:
@@ -1172,7 +1738,10 @@ def update_job_creative_plan_approval(
             """
             UPDATE jobs
                SET creative_plan_approval=?, creative_plan_reviewed_json=?,
-                   creative_plan_approved_at=?, updated_at=?
+                   creative_plan_approved_at=?, creative_plan_machine_approved_at=NULL,
+                   creative_plan_machine_decision_json=NULL, autonomous_status='manual',
+                   autonomous_error=NULL, autonomous_claimed_by=NULL,
+                   autonomous_lease_expires_at=NULL, updated_at=?
              WHERE id=? AND status='analyzed'
             """,
             (
@@ -1263,6 +1832,8 @@ def update_job_creative_plan_captions(
             UPDATE jobs
                SET creative_plan_json=?, creative_plan_updated_at=?,
                    creative_plan_approval='pending', creative_plan_approved_at=NULL,
+                   creative_plan_machine_approved_at=NULL, creative_plan_machine_decision_json=NULL,
+                   autonomous_status='idle', autonomous_error=NULL,
                    updated_at=?
              WHERE id=? AND status='analyzed' AND creative_plan_updated_at=?
             """,
@@ -1521,8 +2092,6 @@ def validate_approved_render_plan(
     """Re-check every approval condition at queue time and immediately before claim."""
     if job["status"] != "analyzed" or not job["creative_plan_json"]:
         raise HTTPException(status_code=409, detail="Only an analyzed job with a saved edit plan can be rendered")
-    if job["creative_plan_approval"] != "approved" or not job["creative_plan_approved_at"]:
-        raise HTTPException(status_code=409, detail="The current edit plan has not been approved")
     try:
         record = json.loads(job["creative_plan_json"])
         plan = record.get("plan")
@@ -1577,22 +2146,66 @@ def validate_approved_render_plan(
             raise HTTPException(status_code=409, detail=f"Approved cut {candidate_id} is outside its detected source window")
         candidate_ids.append(candidate_id)
 
-    if (
-        not isinstance(reviewed_ids, list)
-        or not all(isinstance(item, str) for item in reviewed_ids)
-        or set(reviewed_ids) != set(candidate_ids)
-        or len(reviewed_ids) != len(candidate_ids)
-    ):
-        raise HTTPException(status_code=409, detail="Every cut must have a persisted reviewer acknowledgement")
-    ready_ids = {
-        row["candidate_id"]
-        for row in db.execute(
-            "SELECT candidate_id FROM preview_requests WHERE job_id=? AND plan_updated_at=? AND status='ready'",
-            (job["id"], job["creative_plan_updated_at"]),
-        ).fetchall()
-    }
-    if not set(candidate_ids).issubset(ready_ids):
-        raise HTTPException(status_code=409, detail="Every approved cut must have a ready source preview")
+    human_approved = job["creative_plan_approval"] == "approved" and bool(job["creative_plan_approved_at"])
+    machine_approved = read_settings(db).get("production_mode") == "autonomous" and _machine_decision_is_current(job)
+    if not human_approved and not machine_approved:
+        raise HTTPException(status_code=409, detail="The current edit plan has neither a valid human nor machine approval")
+
+    if human_approved:
+        if (
+            not isinstance(reviewed_ids, list)
+            or not all(isinstance(item, str) for item in reviewed_ids)
+            or set(reviewed_ids) != set(candidate_ids)
+            or len(reviewed_ids) != len(candidate_ids)
+        ):
+            raise HTTPException(status_code=409, detail="Every human-approved cut must have a persisted reviewer acknowledgement")
+        ready_ids = {
+            row["candidate_id"]
+            for row in db.execute(
+                "SELECT candidate_id FROM preview_requests WHERE job_id=? AND plan_updated_at=? AND status='ready'",
+                (job["id"], job["creative_plan_updated_at"]),
+            ).fetchall()
+        }
+        if not set(candidate_ids).issubset(ready_ids):
+            raise HTTPException(status_code=409, detail="Every human-approved cut must have a ready source preview")
+    else:
+        music = plan.get("music_selection", {})
+        settings = read_settings(db)
+        if settings.get("music_enabled", True):
+            segments = music.get("segments") if isinstance(music, dict) else None
+            if not isinstance(segments, list) or not segments:
+                raise HTTPException(status_code=409, detail="Autonomous plan has no eligible music selection")
+            if not music.get("enabled"):
+                raise HTTPException(status_code=409, detail="Music is enabled but the autonomous plan has music disabled")
+            seen_music_ids: set[str] = set()
+            for segment in segments:
+                if not isinstance(segment, dict):
+                    raise HTTPException(status_code=409, detail="Autonomous music selection is invalid")
+                track_id = str(segment.get("track_id") or "")
+                if not track_id or track_id in seen_music_ids:
+                    raise HTTPException(status_code=409, detail="Autonomous music selection repeats or omits a track")
+                seen_music_ids.add(track_id)
+                track = db.execute(
+                    "SELECT * FROM music_tracks WHERE track_id=? AND active=1 AND eligible=1 AND rights_verified=1 AND preview_ready=1",
+                    (track_id,),
+                ).fetchone()
+                if (
+                    not track
+                    or track["relative_path"] != segment.get("relative_path")
+                    or int(track["file_size"]) != int(segment.get("file_size", -1))
+                    or int(track["mtime_ns"]) != int(segment.get("mtime_ns", -1))
+                ):
+                    raise HTTPException(status_code=409, detail="Autonomous music track is no longer rights-eligible or has changed")
+                metadata = json.loads(track["metadata_json"])
+                if not set(metadata.get("allowed_platforms", [])).issuperset(plan.get("target_platforms", [])):
+                    raise HTTPException(status_code=409, detail="A selected music license does not cover every selected export platform")
+        elif isinstance(music, dict) and music.get("enabled"):
+            raise HTTPException(status_code=409, detail="Music is disabled in Production settings but the saved plan includes music")
+        decision = json.loads(job["creative_plan_machine_decision_json"])
+        if decision.get("plan_sha256") != hashlib.sha256(
+            json.dumps(record, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        ).hexdigest():
+            raise HTTPException(status_code=409, detail="Machine approval digest does not match the current edit plan")
     if not job["staged_path"] or not job["source_sha256"] or int(job["source_size"] or 0) <= 0:
         raise HTTPException(status_code=409, detail="The verified local source staging record is missing")
     if not isinstance(plan.get("target_platforms"), list) or not plan["target_platforms"]:
@@ -1620,6 +2233,8 @@ def request_job_render(job_id: str, *, force: bool = False) -> dict[str, Any]:
         if not job:
             raise HTTPException(status_code=404, detail="Job not found")
         record, _plan, _candidate_ids = validate_approved_render_plan(job, db)
+        approval_source = "human" if job["creative_plan_approval"] == "approved" else "machine"
+        approved_at = job["creative_plan_approved_at"] if approval_source == "human" else job["creative_plan_machine_approved_at"]
         existing = db.execute(
             "SELECT * FROM render_requests WHERE job_id=? AND plan_updated_at=?",
             (job_id, job["creative_plan_updated_at"]),
@@ -1651,14 +2266,15 @@ def request_job_render(job_id: str, *, force: bool = False) -> dict[str, Any]:
         db.execute(
             """
             INSERT INTO render_requests(
-                id, job_id, plan_updated_at, approved_at, plan_json,
+                id, job_id, plan_updated_at, approved_at, approval_source, plan_json,
                 status, progress, message, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, 'queued', 0, 'Queued after human approval', ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, 'queued', 0, ?, ?, ?)
             """,
             (
                 render_id, job_id, job["creative_plan_updated_at"],
-                job["creative_plan_approved_at"],
+                approved_at, approval_source,
                 json.dumps(record, ensure_ascii=False, separators=(",", ":")),
+                "Queued after machine approval" if approval_source == "machine" else "Queued after human approval",
                 now, now,
             ),
         )
@@ -1705,21 +2321,19 @@ def claim_next_render(payload: WorkerRenderClaimRequest) -> dict[str, Any] | Non
         for candidate_row in candidates:
             row = db.execute("SELECT * FROM render_requests WHERE id=?", (candidate_row["id"],)).fetchone()
             job = db.execute("SELECT * FROM jobs WHERE id=?", (row["job_id"],)).fetchone()
-            if (
-                not job
-                or job["claimed_by"] != payload.worker_id
-                or job["creative_plan_json"] != row["plan_json"]
-                or job["creative_plan_updated_at"] != row["plan_updated_at"]
-                or job["creative_plan_approval"] != "approved"
-                or job["creative_plan_approved_at"] != row["approved_at"]
-            ):
-                db.execute(
-                    "UPDATE render_requests SET status='stale', message='Approval or plan version changed before render claim', updated_at=? WHERE id=?",
-                    (now, row["id"]),
-                )
-                continue
             try:
+                if not job or job["claimed_by"] != payload.worker_id:
+                    raise HTTPException(status_code=409, detail="Render job is no longer owned by this worker")
                 record, _plan, _candidate_ids = validate_approved_render_plan(job, db)
+                expected_source = "human" if job["creative_plan_approval"] == "approved" else "machine"
+                expected_approval_at = job["creative_plan_approved_at"] if expected_source == "human" else job["creative_plan_machine_approved_at"]
+                if (
+                    job["creative_plan_json"] != row["plan_json"]
+                    or job["creative_plan_updated_at"] != row["plan_updated_at"]
+                    or row["approval_source"] != expected_source
+                    or row["approved_at"] != expected_approval_at
+                ):
+                    raise HTTPException(status_code=409, detail="Approval or plan version changed before render claim")
             except HTTPException as exc:
                 db.execute(
                     "UPDATE render_requests SET status='stale', message=?, error=?, updated_at=? WHERE id=?",
@@ -1736,6 +2350,11 @@ def claim_next_render(payload: WorkerRenderClaimRequest) -> dict[str, Any] | Non
                 """,
                 (payload.worker_id, lease_expires, now, row["id"]),
             )
+            if row["approval_source"] == "machine":
+                db.execute(
+                    "UPDATE jobs SET autonomous_status='rendering', message='Autonomous render in progress', updated_at=? WHERE id=?",
+                    (now, job["id"]),
+                )
             claimed = db.execute("SELECT * FROM render_requests WHERE id=?", (row["id"],)).fetchone()
             result = serialize_render_claim(claimed, record)
             result.update({
@@ -1829,6 +2448,25 @@ def _validate_render_manifest(render_id: str, manifest: dict[str, Any], plan_rec
     }
 
 
+def render_request_matches_current_approval(
+    render_row: sqlite3.Row,
+    job: sqlite3.Row,
+    db: sqlite3.Connection,
+) -> bool:
+    if (
+        job["creative_plan_updated_at"] != render_row["plan_updated_at"]
+        or job["creative_plan_json"] != render_row["plan_json"]
+    ):
+        return False
+    try:
+        validate_approved_render_plan(job, db)
+    except HTTPException:
+        return False
+    source = "human" if job["creative_plan_approval"] == "approved" else "machine"
+    approved_at = job["creative_plan_approved_at"] if source == "human" else job["creative_plan_machine_approved_at"]
+    return render_row["approval_source"] == source and render_row["approved_at"] == approved_at
+
+
 def prepare_render_output(render_id: str, payload: WorkerRenderPreparedRequest) -> dict[str, Any]:
     if not RENDERING_ENABLED:
         raise HTTPException(status_code=503, detail="Final rendering was disabled before output promotion")
@@ -1844,12 +2482,7 @@ def prepare_render_output(render_id: str, payload: WorkerRenderPreparedRequest) 
         ):
             raise HTTPException(status_code=409, detail="Render request is no longer leased to this worker")
         job = db.execute("SELECT * FROM jobs WHERE id=?", (row["job_id"],)).fetchone()
-        if (
-            not job or job["creative_plan_updated_at"] != row["plan_updated_at"]
-            or job["creative_plan_json"] != row["plan_json"]
-            or job["creative_plan_approval"] != "approved"
-            or job["creative_plan_approved_at"] != row["approved_at"]
-        ):
+        if not job or not render_request_matches_current_approval(row, job, db):
             db.execute(
                 "UPDATE render_requests SET status='stale', lease_expires_at=NULL, message='Approval changed while rendering', updated_at=? WHERE id=?",
                 (now, render_id),
@@ -1893,12 +2526,7 @@ def finalize_render_output(render_id: str, payload: WorkerRenderFinalizeRequest)
         ):
             raise HTTPException(status_code=409, detail="Render output is not awaiting finalization by this worker")
         job = db.execute("SELECT * FROM jobs WHERE id=?", (row["job_id"],)).fetchone()
-        if (
-            not job or job["creative_plan_updated_at"] != row["plan_updated_at"]
-            or job["creative_plan_json"] != row["plan_json"]
-            or job["creative_plan_approval"] != "approved"
-            or job["creative_plan_approved_at"] != row["approved_at"]
-        ):
+        if not job or not render_request_matches_current_approval(row, job, db):
             db.execute(
                 "UPDATE render_requests SET status='stale', lease_expires_at=NULL, message='Approval changed before output finalization', updated_at=? WHERE id=?",
                 (now, render_id),
@@ -1914,12 +2542,30 @@ def finalize_render_output(render_id: str, payload: WorkerRenderFinalizeRequest)
                 """,
                 (now, now, render_id, payload.worker_id),
             )
+            if row["approval_source"] == "machine":
+                db.execute(
+                    "UPDATE jobs SET autonomous_status='completed', autonomous_error=NULL, message='Autonomous export verified and saved to shared output', updated_at=? WHERE id=?",
+                    (now, row["job_id"]),
+                )
             updated = db.execute("SELECT * FROM render_requests WHERE id=?", (render_id,)).fetchone()
             result = {"render": serialize_render(updated)}
     if stale_detail:
         raise HTTPException(status_code=409, detail=stale_detail)
     if result is None:
         raise HTTPException(status_code=500, detail="Render output could not be finalized")
+    manifest = json.loads(row["output_manifest_json"] or "{}")
+    enqueue_jarvis_notification(
+        event_id=(
+            f"savageeditor:{row['job_id']}:{render_id}:completed:"
+            f"{hashlib.sha256(now.encode('utf-8')).hexdigest()[:12]}"
+        ),
+        status="completed",
+        title="SavageEditor export ready",
+        text="Your SavageEditor export is ready.",
+        job_id=row["job_id"],
+        render_id=render_id,
+        output_file=manifest.get("output_file"),
+    )
     return result
 
 
@@ -1942,7 +2588,24 @@ def fail_render_request(render_id: str, payload: WorkerRenderFailureRequest) -> 
             """,
             (payload.error[:500], now, render_id, payload.worker_id),
         )
-        return {"id": render_id, "status": "failed"}
+        if row["approval_source"] == "machine":
+            db.execute(
+                "UPDATE jobs SET autonomous_status='failed', autonomous_error=?, message='Autonomous render failed', updated_at=? WHERE id=?",
+                (payload.error[:500], now, row["job_id"]),
+            )
+        result = {"id": render_id, "status": "failed"}
+    enqueue_jarvis_notification(
+        event_id=(
+            f"savageeditor:{row['job_id']}:{render_id}:failed:"
+            f"{hashlib.sha256(now.encode('utf-8')).hexdigest()[:12]}"
+        ),
+        status="failed",
+        title="SavageEditor render failed",
+        text="SavageEditor could not complete an export. Check the dashboard for the failure details.",
+        job_id=row["job_id"],
+        render_id=render_id,
+    )
+    return result
 
 
 @app.post("/api/jobs/{job_id}/render")
@@ -1953,6 +2616,11 @@ def create_job_render(job_id: str, force: bool = False) -> dict[str, Any]:
 @app.post("/api/renders/claim", dependencies=[Depends(require_worker)])
 def claim_render(payload: WorkerRenderClaimRequest) -> dict[str, Any]:
     return {"render": claim_next_render(payload)}
+
+
+@app.post("/api/autonomous/advance", dependencies=[Depends(require_worker)])
+def advance_autonomous(payload: AutonomousAdvanceRequest) -> dict[str, Any]:
+    return advance_autonomous_workflow(payload)
 
 
 @app.post("/api/renders/{render_id}/progress", dependencies=[Depends(require_worker)])
@@ -2108,6 +2776,15 @@ def update_settings(payload: SettingsUpdate) -> dict[str, Any]:
                 "INSERT INTO settings(key, value_json) VALUES (?, ?) "
                 "ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json",
                 (key, json.dumps(value)),
+            )
+        if values.get("production_mode") == "autonomous":
+            db.execute(
+                """
+                UPDATE jobs SET autonomous_status='pending', autonomous_error=NULL, updated_at=?
+                 WHERE status='analyzed' AND autonomous_status IN ('idle','manual')
+                   AND creative_plan_json IS NULL
+                """,
+                (utc_now(),),
             )
         return read_settings(db)
 
