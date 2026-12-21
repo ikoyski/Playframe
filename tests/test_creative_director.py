@@ -16,6 +16,7 @@ from app.creative_director import (
     CreativeDirectorError,
     build_evidence_payload,
     generate_edit_plan,
+    prune_weak_audio_only_clips,
     _parse_json_object,
     validate_edit_plan,
 )
@@ -171,11 +172,109 @@ class CreativeDirectorValidationTests(unittest.TestCase):
         self.assertEqual(plan["target_platforms"], ["tiktok", "youtube_shorts"])
         self.assertEqual(plan["output_resolution"], "1080x1920")
         self.assertEqual([clip["candidate_id"] for clip in plan["clips"]], ["H001", "H002", "H003"])
+        self.assertEqual(plan["total_edit_duration_seconds"], 48.0)
         self.assertEqual(plan["total_source_duration_seconds"], 48.0)
+        self.assertEqual(plan["source_recording_duration_seconds"], 600.0)
         self.assertEqual(plan["target_duration_seconds"], 60)
         self.assertTrue(plan["approval_required"])
         self.assertFalse(plan["rendering_enabled"])
         self.assertEqual(plan["hashtags"], ["#MobileLegends", "#MLBB"])
+
+    def test_autonomous_plan_omits_weak_audio_only_filler_when_runtime_still_passes(self):
+        plan = {
+            "target_duration_seconds": 60,
+            "total_edit_duration_seconds": 59.0,
+            "total_source_duration_seconds": 59.0,
+            "review_notes": [],
+            "clips": [
+                {"candidate_id": "H001", "order": 1, "duration_seconds": 13.0,
+                 "candidate_confidence": 0.66, "evidence_types": ["mlbb_ocr", "audio_peak"]},
+                {"candidate_id": "H003", "order": 2, "duration_seconds": 10.0,
+                 "candidate_confidence": 0.70, "evidence_types": ["mlbb_ocr"]},
+                {"candidate_id": "H007", "order": 3, "duration_seconds": 12.0,
+                 "candidate_confidence": 0.68, "evidence_types": ["mlbb_ocr", "audio_peak"]},
+                {"candidate_id": "H009", "order": 4, "duration_seconds": 10.0,
+                 "candidate_confidence": 0.486, "evidence_types": ["audio_peak"]},
+                {"candidate_id": "H010", "order": 5, "duration_seconds": 14.0,
+                 "candidate_confidence": 0.602, "evidence_types": ["mlbb_ocr", "audio_peak", "scene_change"]},
+            ],
+        }
+
+        result = prune_weak_audio_only_clips(plan)
+
+        self.assertEqual(
+            [clip["candidate_id"] for clip in result["clips"]],
+            ["H001", "H003", "H007", "H010"],
+        )
+        self.assertEqual([clip["order"] for clip in result["clips"]], [1, 2, 3, 4])
+        self.assertEqual(result["total_edit_duration_seconds"], 49.0)
+        self.assertEqual(result["total_source_duration_seconds"], 49.0)
+        self.assertEqual(
+            result["quality_filter"]["excluded_low_confidence_audio_only_candidate_ids"],
+            ["H009"],
+        )
+        self.assertIn("H009", result["review_notes"][-1])
+
+    def test_autonomous_quality_filter_keeps_weak_audio_clip_if_removal_breaks_minimum_runtime(self):
+        plan = {
+            "target_duration_seconds": 60,
+            "total_edit_duration_seconds": 50.0,
+            "total_source_duration_seconds": 50.0,
+            "review_notes": [],
+            "clips": [
+                {"candidate_id": "H001", "order": 1, "duration_seconds": 18.0,
+                 "candidate_confidence": 0.90, "evidence_types": ["mlbb_ocr"]},
+                {"candidate_id": "H002", "order": 2, "duration_seconds": 18.0,
+                 "candidate_confidence": 0.88, "evidence_types": ["scene_change"]},
+                {"candidate_id": "H003", "order": 3, "duration_seconds": 10.0,
+                 "candidate_confidence": 0.49, "evidence_types": ["audio_peak"]},
+                {"candidate_id": "H004", "order": 4, "duration_seconds": 4.0,
+                 "candidate_confidence": 0.75, "evidence_types": ["mlbb_ocr"]},
+            ],
+        }
+
+        result = prune_weak_audio_only_clips(plan)
+
+        self.assertIn("H003", [clip["candidate_id"] for clip in result["clips"]])
+        self.assertEqual(result["total_edit_duration_seconds"], 50.0)
+        self.assertEqual(
+            result["quality_filter"]["excluded_low_confidence_audio_only_candidate_ids"],
+            [],
+        )
+
+    def test_autonomous_generation_marks_machine_validation_and_uses_mode_specific_prompt(self):
+        response_payload = {
+            "model": "openai/example-model",
+            "choices": [{"message": {"content": json.dumps(sample_raw_plan())}, "finish_reason": "stop"}],
+            "usage": {"total_tokens": 10},
+        }
+        captured = {}
+
+        def fake_opener(request, timeout):
+            captured["body"] = json.loads(request.data.decode("utf-8"))
+            return FakeResponse(response_payload)
+
+        result = generate_edit_plan(
+            api_key="test-secret",
+            model="openrouter/auto",
+            analysis_report=sample_report(),
+            settings={
+                "production_mode": "autonomous",
+                "output_profiles": ["tiktok"],
+                "render_quality": "1080x1920",
+                "target_duration": "60",
+            },
+            opener=fake_opener,
+        )
+        plan = result["plan"]
+        system_prompt = captured["body"]["messages"][0]["content"]
+        self.assertEqual(plan["approval_mode"], "autonomous_machine")
+        self.assertFalse(plan["human_approval_required"])
+        self.assertFalse(plan["approval_required"])
+        self.assertEqual(plan["approval_status"], "pending_machine_validation")
+        self.assertIn("fully autonomous production", system_prompt)
+        self.assertNotIn("DRAFT for a human editor", system_prompt)
+        self.assertEqual(plan["total_edit_duration_seconds"], 48.0)
 
     def test_empty_caption_overlay_is_allowed_to_suppress_the_caption(self):
         raw = sample_raw_plan()
