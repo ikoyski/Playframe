@@ -264,6 +264,47 @@ def validate_render_payload(payload: dict[str, Any]) -> dict[str, Any]:
     ):
         raise RenderError("Render plan has invalid output targets")
 
+    music_selection = plan.get("music_selection", {"enabled": False, "segments": []})
+    if not isinstance(music_selection, dict):
+        raise RenderError("Render plan music selection is invalid")
+    if music_selection.get("enabled"):
+        segments = music_selection.get("segments")
+        if not isinstance(segments, list) or not 1 <= len(segments) <= 3:
+            raise RenderError("Autonomous render must contain one to three music segments")
+        previous_end = 0.0
+        for segment in segments:
+            if not isinstance(segment, dict):
+                raise RenderError("Render plan contains an invalid music segment")
+            relative = PurePosixPath(str(segment.get("relative_path", "")).replace("\\", "/"))
+            if (
+                relative.is_absolute()
+                or not relative.parts
+                or any(part in ("", ".", "..") for part in relative.parts)
+                or relative.parts[0].endswith(":")
+            ):
+                raise RenderError("Music selection contains an unsafe relative path")
+            try:
+                start = float(segment["start_seconds"])
+                end = float(segment["end_seconds"])
+                source_offset = float(segment.get("source_offset_seconds", 0))
+                volume = float(segment.get("volume", 0.16))
+            except (KeyError, TypeError, ValueError) as exc:
+                raise RenderError("Music segment contains invalid timing or volume") from exc
+            if (
+                not math.isfinite(start) or not math.isfinite(end)
+                or not math.isfinite(source_offset) or not math.isfinite(volume)
+                or start < 0 or end <= start or source_offset < 0
+                or start < previous_end - 0.01
+                or end > target + 0.5
+                or volume < 0.01 or volume > 0.35
+                or not segment.get("rights_verified")
+                or not str(segment.get("license_name", "")).strip()
+                or int(segment.get("file_size", 0)) <= 0
+                or int(segment.get("mtime_ns", -1)) < 0
+            ):
+                raise RenderError("Music segment failed rights, timing, or level validation")
+            previous_end = end
+
     return {
         "id": render_id,
         "job_id": job_id,
@@ -275,6 +316,7 @@ def validate_render_payload(payload: dict[str, Any]) -> dict[str, Any]:
         "target_duration_seconds": target,
         "resolution": resolution,
         "platforms": list(platforms),
+        "music_selection": music_selection,
     }
 
 
@@ -307,6 +349,121 @@ def _run(command: list[str], timeout: int = 900) -> None:
         raise RenderError("FFmpeg render timed out") from exc
 
 
+def resolve_music_segments(music_selection: dict[str, Any], music_dir: Path | None) -> list[tuple[Path, dict[str, Any]]]:
+    segments = music_selection.get("segments", [])
+    if not music_selection.get("enabled") or not segments:
+        return []
+    if music_dir is None:
+        raise RenderError("Autonomous plan selected music but the worker music directory is not configured")
+    try:
+        root = music_dir.expanduser().resolve(strict=True)
+    except OSError as exc:
+        raise RenderError("Music library mount is not available to the rendering worker") from exc
+    if not root.is_dir():
+        raise RenderError("Music library path is not a directory")
+
+    resolved_segments: list[tuple[Path, dict[str, Any]]] = []
+    for segment in segments:
+        relative = PurePosixPath(str(segment.get("relative_path", "")).replace("\\", "/"))
+        if (
+            relative.is_absolute()
+            or not relative.parts
+            or any(part in ("", ".", "..") for part in relative.parts)
+            or relative.parts[0].endswith(":")
+        ):
+            raise RenderError("Music selection contains an unsafe relative path")
+        track = root.joinpath(*relative.parts)
+        if track.is_symlink():
+            raise RenderError("Music selection cannot use a symbolic-link track")
+        try:
+            resolved = track.resolve(strict=True)
+            resolved.relative_to(root)
+            stat = resolved.stat()
+        except (OSError, ValueError) as exc:
+            raise RenderError("Selected music track is missing or outside the music library") from exc
+        if not resolved.is_file():
+            raise RenderError("Selected music track is not a regular file")
+        if stat.st_size != int(segment["file_size"]) or stat.st_mtime_ns != int(segment["mtime_ns"]):
+            raise RenderError("Selected music track changed after the catalog was synchronized")
+        resolved_segments.append((resolved, segment))
+    return resolved_segments
+
+
+def _mix_background_music(
+    video_path: Path,
+    segments: list[tuple[Path, dict[str, Any]]],
+    duration: float,
+    *,
+    ffmpeg: str,
+    ffprobe: str,
+    game_audio_present: bool,
+    duck_game_audio: bool = True,
+) -> None:
+    if not segments:
+        return
+    temporary = video_path.with_name(video_path.stem + ".music-mix.mp4")
+    temporary.unlink(missing_ok=True)
+    command = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(video_path)]
+    filters: list[str] = []
+    music_labels: list[str] = []
+    for index, (track_path, segment) in enumerate(segments, start=1):
+        command += ["-stream_loop", "-1", "-i", str(track_path)]
+        start = float(segment["start_seconds"])
+        end = float(segment["end_seconds"])
+        source_offset = float(segment.get("source_offset_seconds", 0))
+        segment_duration = end - start
+        volume = float(segment.get("volume", 0.16))
+        fade_in = min(float(segment.get("fade_in_seconds", 0.8)), segment_duration / 2)
+        fade_out = min(float(segment.get("fade_out_seconds", 1.0)), segment_duration / 2)
+        fade_out_start = max(0.0, segment_duration - fade_out)
+        delay_ms = max(0, int(round(start * 1000)))
+        label = f"music{index}"
+        filters.append(
+            f"[{index}:a:0]atrim=start={source_offset:.3f}:duration={segment_duration:.3f},"
+            f"asetpts=PTS-STARTPTS,volume={volume:.3f},"
+            f"afade=t=in:st=0:d={fade_in:.3f},"
+            f"afade=t=out:st={fade_out_start:.3f}:d={fade_out:.3f},"
+            f"adelay={delay_ms}|{delay_ms},apad=pad_dur={duration:.3f},"
+            f"atrim=duration={duration:.3f}[{label}]"
+        )
+        music_labels.append(f"[{label}]")
+
+    if len(music_labels) == 1:
+        filters.append(f"{music_labels[0]}anull[bgm]")
+    else:
+        filters.append(
+            "".join(music_labels)
+            + f"amix=inputs={len(music_labels)}:duration=longest:normalize=0[bgm]"
+        )
+
+    if game_audio_present and duck_game_audio:
+        filters.append(
+            "[0:a:0]asplit=2[game][sidechain];"
+            "[bgm][sidechain]sidechaincompress=threshold=0.025:ratio=4:attack=20:release=400[ducked];"
+            "[game][ducked]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[aout]"
+        )
+    elif game_audio_present:
+        filters.append(
+            "[0:a:0]volume=1.0[game];"
+            "[game][bgm]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[aout]"
+        )
+    else:
+        filters.append("[bgm]alimiter=limit=0.95[aout]")
+
+    command += [
+        "-filter_complex", ";".join(filters),
+        "-map", "0:v:0", "-map", "[aout]",
+        "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
+        "-t", f"{duration:.3f}", "-movflags", "+faststart",
+        "-f", "mp4", str(temporary),
+    ]
+    _run(command, timeout=900)
+    if not temporary.is_file() or temporary.stat().st_size < 1024:
+        temporary.unlink(missing_ok=True)
+        raise RenderError("FFmpeg did not produce a valid music-mixed export")
+    os.replace(temporary, video_path)
+
+
 def _video_filter(width: int, height: int, visual_effect: str = "clean",
                   overlay_filters: list[str] | None = None) -> str:
     # Keep the complete gameplay frame visible; grade and overlays never crop it.
@@ -330,6 +487,7 @@ def build_render_file(
     payload: dict[str, Any], scratch_dir: Path, *, ffmpeg: str = "ffmpeg",
     ffprobe: str = "ffprobe", prefer_nvenc: bool = False,
     progress: Callable[[int, str], None] | None = None,
+    music_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Render approved cuts with HUD-safe grading, overlays and transitions."""
     validated = validate_render_payload(payload)
@@ -440,6 +598,22 @@ def build_render_file(
 
     if not output.is_file():
         raise RenderError("FFmpeg did not produce the final export")
+
+    music_tracks = resolve_music_segments(validated["music_selection"], music_dir)
+    music_applied = bool(music_tracks)
+    if music_applied:
+        reporter(82, "Mixing selected licensed music with gameplay audio")
+        _mix_background_music(
+            output,
+            music_tracks,
+            expected_duration,
+            ffmpeg=ffmpeg,
+            ffprobe=ffprobe,
+            game_audio_present=has_audio,
+            duck_game_audio=bool(validated["music_selection"].get("duck_game_audio", True)),
+        )
+        has_audio = True
+
     size_bytes = output.stat().st_size
     if size_bytes < 1024 or size_bytes > MAX_RENDER_BYTES:
         raise RenderError("Final export size is outside the permitted 1 KiB–2 GiB range")
