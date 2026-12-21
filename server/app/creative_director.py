@@ -366,7 +366,7 @@ def generate_edit_plan(
         "constraints": [
             "Use only supplied candidate IDs and timestamp ranges.",
             "Use timestamps relative to the original recording.",
-            "Keep the complete sequence within the selected target runtime and at least 60 percent of that runtime.",
+            "Keep the complete sequence within the selected target runtime and at least 80 percent of that runtime.",
             "Keep every individual cut between 4 and 18 seconds; prefer tight 8 to 14 second selections around the evidence peak.",
             "Do not create a clip from scene-change evidence alone if it has no candidate.",
             "Do not state that an OCR label proves an event happened.",
