@@ -92,8 +92,8 @@ class WorkerRendererTests(unittest.TestCase):
             has_audio=True,
         )
 
-        self.assertIn("[1:v]settb=AVTB,setpts=PTS-STARTPTS[v1]", graph)
-        self.assertIn("[2:v]settb=AVTB,setpts=PTS-STARTPTS[v2]", graph)
+        self.assertIn("[1:v]fps=30,settb=AVTB,setpts=PTS-STARTPTS,format=yuv420p[v1]", graph)
+        self.assertIn("[2:v]fps=30,settb=AVTB,setpts=PTS-STARTPTS,format=yuv420p[v2]", graph)
         self.assertIn("[v0][v1]xfade=", graph)
         self.assertIn("[vx1][v2]xfade=", graph)
         self.assertIn("[1:a]asetpts=PTS-STARTPTS[a1]", graph)
