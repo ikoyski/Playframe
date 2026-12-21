@@ -567,7 +567,9 @@
             renderMarkup = '<div class="render-bar"><div class="render-note"><strong>Render completed · ' + esc(manifest.resolution || "") + '</strong>' +
               esc(manifest.output_file || "Output saved to shared storage") + ' · ' +
               esc(Number(manifest.duration_seconds || 0).toFixed(1)) + ' sec · ' +
-              esc(Number(manifest.size_bytes || 0).toLocaleString()) + ' bytes</div><span class="render-state">Verified export</span></div>';
+              esc(Number(manifest.size_bytes || 0).toLocaleString()) + ' bytes</div>' +
+              '<span class="render-state">Verified export</span>' +
+              '<button class="render-button" type="button" data-queue-render="' + esc(job.id) + '" data-force-render="true">Re-render approved plan</button></div>';
           } else if (latestRender && ["queued", "rendering", "publishing"].includes(latestRender.status)) {
             renderMarkup = '<div class="render-bar"><div class="render-note"><strong>' + esc(latestRender.message || "Render in progress") + '</strong>' +
               esc(latestRender.progress || 0) + '% · ' + esc(latestRender.status) + '</div><span class="render-state">Worker processing</span></div>';
@@ -745,18 +747,23 @@
       const renderButton = event.target.closest("button[data-queue-render]");
       if (renderButton && !renderButton.disabled) {
         const jobId = renderButton.getAttribute("data-queue-render");
+        const forceRender = renderButton.getAttribute("data-force-render") === "true";
         const status = $("creative-status-" + jobId);
         renderButton.disabled = true;
         renderButton.textContent = "Queueing…";
         try {
-          const response = await fetch("/api/jobs/" + encodeURIComponent(jobId) + "/render", {
+          const renderUrl = "/api/jobs/" + encodeURIComponent(jobId) + "/render" +
+            (forceRender ? "?force=true" : "");
+          const response = await fetch(renderUrl, {
             method:"POST",
             headers:{"Content-Type":"application/json"}
           });
           const data = await response.json();
           if (response.status === 401) { window.location.replace("/login"); return; }
           if (!response.ok) throw new Error(data.detail || "Unable to queue final render");
-          if (status) status.textContent = "Render queued for SAM-LAPTOP-renderer";
+          if (status) status.textContent = forceRender
+            ? "Re-render queued for SAM-LAPTOP-renderer"
+            : "Render queued for SAM-LAPTOP-renderer";
           await refresh();
         } catch (error) {
           if (status) status.textContent = error.message || "Render queue request failed";
