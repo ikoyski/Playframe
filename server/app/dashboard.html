@@ -760,6 +760,7 @@
           $(elementId).textContent = data.counts[key] || 0;
         }
         window.dashboardJobs = data.recent_jobs || [];
+        window.dashboardCounts = data.counts || {};
         renderWorkers(data.workers || []);
         renderSystemState(data.recent_jobs || [], data.counts || {});
         renderJobs(data.recent_jobs || []);
@@ -1040,10 +1041,7 @@
       const hasActiveJobs = jobs.some(job =>
         activeStatuses.includes(String(job.status || "").toLowerCase())
       );
-      const hasActiveRenders = jobs.some(job =>
-        Array.isArray(job.renders) && job.renders.length > 0 &&
-        renderStatuses.includes(String(job.renders[0].status || "").toLowerCase())
-      );
+      const hasActiveRenders = Number((window.dashboardCounts || {}).render_queue || 0) > 0;
       const videos = Array.from($("creative-plans").querySelectorAll("video"));
       const videoPlaying = videos.some(video => !video.paused);
       if ((hasActiveJobs || hasActiveRenders) && !videoPlaying) refresh();
