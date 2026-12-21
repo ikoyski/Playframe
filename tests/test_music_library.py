@@ -125,6 +125,9 @@ class MusicCatalogTests(unittest.TestCase):
         with main.connect_db() as db:
             catalog = main.read_music_catalog(db)
         self.assertEqual(catalog["preview_ready"], 1)
+        audio_response = main.get_music_preview(track["track_id"])
+        self.assertEqual(audio_response.media_type, "audio/mpeg")
+        self.assertEqual(audio_response.headers["content-disposition"], "inline")
 
     def test_preview_upload_rejects_checksum_mismatch(self):
         track = self.track_payload()
