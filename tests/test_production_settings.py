@@ -29,6 +29,26 @@ class ProductionSettingsTests(unittest.TestCase):
         self.assertEqual(settings["music_library_folder"], "/mnt/shared-pve/gameplay-channel/music")
         self.assertEqual(settings["music_selection_count"], 3)
 
+    def test_empty_storage_paths_migrate_from_server_environment_defaults(self):
+        with main.connect_db() as db:
+            db.execute(
+                "UPDATE settings SET value_json=? WHERE key='raw_folder'",
+                ('""',),
+            )
+            db.execute(
+                "UPDATE settings SET value_json=? WHERE key='output_folder'",
+                ('""',),
+            )
+
+        main.initialize_database()
+        with main.connect_db() as db:
+            settings = main.read_settings(db)
+
+        self.assertEqual(settings["raw_folder"], main.RAW_FOLDER)
+        self.assertEqual(settings["output_folder"], main.OUTPUT_FOLDER)
+        self.assertTrue(settings["raw_folder"].strip())
+        self.assertTrue(settings["output_folder"].strip())
+
     def test_migrates_old_music_placeholder_but_preserves_custom_path(self):
         with main.connect_db() as db:
             db.execute(
