@@ -39,10 +39,13 @@
 - [x] Strict JSON Schema response and server-side validation.
 - [x] Reject unknown candidate IDs, duplicate candidates, and source cut points outside detected candidate windows.
 - [x] Persist draft plans and provider model/token/cost usage in SQLite.
-- [x] AI-selected highlight count, sequence and clip duration within validated candidate bounds.
+- [x] Configurable 45- or 60-second target runtime; validate complete plan runtime at 80–100% of target.
+- [x] Constrain each selected source cut to 4–18 seconds and prompt for concise 8–14 second edits.
+- [x] Generate low-resolution source-cut preview proxies locally on the laptop worker; upload only the short proxy to the authenticated control plane.
+- [x] Require every proposed cut to have a ready preview and explicit per-cut human acknowledgement before approval.
+- [x] Persist approved/rejected review state; regenerating a plan resets approval and invalidates stale previews.
 - [ ] Add bounded retry/fallback behavior and configurable spend limits.
-- [ ] Add operator approval/editing of the generated plan before rendering.
-- [x] Keep rendering and publishing disabled until the separate rendering milestone.
+- [x] Keep rendering and publishing disabled; approval does not queue or start a render.
 
 ## Milestone 5 — Automated editing and rendering
 
