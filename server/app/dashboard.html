@@ -80,6 +80,11 @@
     .content-grid{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(300px,.82fr);gap:18px}
     .panel{border:1px solid var(--line);background:rgba(25,28,23,.76);min-width:0}
     .panel-head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;padding:18px 20px;border-bottom:1px solid var(--line)}
+    .panel-head-actions{display:flex;align-items:center;gap:9px;flex:0 0 auto}
+    .section-toggle{min-height:29px;padding:5px 9px;border:1px solid var(--line);background:transparent;color:var(--muted);font:9px var(--mono);letter-spacing:.08em;text-transform:uppercase;white-space:nowrap;transition:border-color .18s ease,color .18s ease,background .18s ease}
+    .section-toggle:hover{border-color:var(--acid);color:var(--acid);background:rgba(217,255,96,.035)}
+    .section-toggle:focus-visible{outline:2px solid var(--acid);outline-offset:2px}
+    .collapsible-body[hidden]{display:none!important}
     .panel-kicker{margin:0 0 6px;color:var(--dim);font:9px var(--mono);letter-spacing:.16em;text-transform:uppercase}
     h2{margin:0;font-size:16px;letter-spacing:-.025em;font-weight:760}
     .panel-description{margin:6px 0 0;color:var(--muted);font-size:11px;line-height:1.45}
@@ -298,9 +303,12 @@
       <section class="panel analysis-panel">
         <div class="panel-head">
           <div><p class="panel-kicker">Local intelligence / candidate review</p><h2>Highlight candidates</h2><p class="panel-description">Timestamped suggestions from OCR, scene changes and audio activity. Candidates require review before editing.</p></div>
-          <span class="count-tag" id="candidate-count">0 CANDIDATES</span>
+          <div class="panel-head-actions">
+            <span class="count-tag" id="candidate-count">0 CANDIDATES</span>
+            <button class="section-toggle" type="button" data-section-toggle="candidates" aria-controls="candidate-timeline" aria-expanded="true">Hide ▴</button>
+          </div>
         </div>
-        <div class="candidate-grid" id="candidate-timeline">
+        <div class="candidate-grid collapsible-body" id="candidate-timeline">
           <div class="candidate-empty">Analysis results will appear here after the worker completes its local pass.</div>
         </div>
       </section>
@@ -308,9 +316,12 @@
       <section class="panel creative-panel">
         <div class="panel-head">
           <div><p class="panel-kicker">Creative direction / human review</p><h2>Edit plan drafts</h2><p class="panel-description">OpenRouter receives candidate metadata only. Review each source cut and its planned visual treatment before approval. The laptop renders captions, transitions and audio treatment locally; original recordings remain untouched.</p></div>
-          <span class="count-tag" id="creative-plan-count">0 DRAFTS</span>
+          <div class="panel-head-actions">
+            <span class="count-tag" id="creative-plan-count">0 DRAFTS</span>
+            <button class="section-toggle" type="button" data-section-toggle="drafts" aria-controls="creative-plans" aria-expanded="true">Hide ▴</button>
+          </div>
         </div>
-        <div class="creative-plan-list" id="creative-plans">
+        <div class="creative-plan-list collapsible-body" id="creative-plans">
           <div class="creative-empty"><strong>No creative plans yet</strong>Generate a draft from an analyzed recording when its candidate timeline is ready.</div>
         </div>
       </section>
@@ -352,6 +363,8 @@
   <script>
     const $ = id => document.getElementById(id);
     const reviewedCuts = new Set();
+    const sectionCollapseOverrides = {candidates:null,drafts:null};
+    let currentWorkflowStep = null;
     const esc = value => String(value ?? "").replace(/[&<>"']/g, ch => ({
       "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"
     }[ch]));
@@ -711,6 +724,66 @@
       }).join("");
     }
 
+    function updateCollapsibleSection(key, collapsed) {
+      const sections = {
+        candidates: {body:"candidate-timeline",button:"[data-section-toggle='candidates']"},
+        drafts: {body:"creative-plans",button:"[data-section-toggle='drafts']"}
+      };
+      const section = sections[key];
+      if (!section) return;
+      const body = $(section.body);
+      const button = document.querySelector(section.button);
+      if (!body || !button) return;
+      body.hidden = collapsed;
+      button.setAttribute("aria-expanded", String(!collapsed));
+      button.textContent = collapsed ? "Show ▾" : "Hide ▴";
+      button.setAttribute("aria-label", (collapsed ? "Show " : "Hide ") +
+        (key === "candidates" ? "highlight candidates" : "edit plan drafts"));
+    }
+
+    function syncWorkflowPanels(jobs) {
+      const latestJob = Array.isArray(jobs) && jobs.length ? jobs[0] : null;
+      const currentPlan = latestJob && latestJob.creative_plan && latestJob.creative_plan.plan;
+      const latestRender = latestJob && Array.isArray(latestJob.renders) && latestJob.renders.length
+        ? latestJob.renders[0]
+        : null;
+      const renderStatus = String(latestRender && latestRender.status || "").toLowerCase();
+      const isRenderStep = !!latestJob && (
+        latestJob.creative_plan_approval === "approved" ||
+        ["queued","rendering","publishing","completed"].includes(renderStatus)
+      );
+      const nextStep = isRenderStep ? "render" : currentPlan ? "draft" : "analysis";
+
+      if (nextStep !== currentWorkflowStep) {
+        currentWorkflowStep = nextStep;
+        sectionCollapseOverrides.candidates = null;
+        sectionCollapseOverrides.drafts = null;
+      }
+
+      const defaults = {
+        candidates: nextStep !== "analysis",
+        drafts: nextStep === "render"
+      };
+      for (const key of ["candidates","drafts"]) {
+        const collapsed = sectionCollapseOverrides[key] === null
+          ? defaults[key]
+          : sectionCollapseOverrides[key];
+        updateCollapsibleSection(key, collapsed);
+      }
+    }
+
+    document.addEventListener("click", event => {
+      const button = event.target.closest("button[data-section-toggle]");
+      if (!button) return;
+      const key = button.getAttribute("data-section-toggle");
+      if (!(key in sectionCollapseOverrides)) return;
+      const body = $(key === "candidates" ? "candidate-timeline" : "creative-plans");
+      if (!body) return;
+      const collapsed = !body.hidden;
+      sectionCollapseOverrides[key] = collapsed;
+      updateCollapsibleSection(key, collapsed);
+    });
+
     function renderIntegrations(settings) {
       const openrouter = settings.openrouter_configured ? "Configured" : "Not configured";
       const jarvis = settings.jarvis_webhook_configured ? "Configured" : "Not configured";
@@ -742,6 +815,7 @@
         renderCandidates(data.recent_jobs || []);
         const settings = data.settings || {};
         renderCreativePlans(data.recent_jobs || [], settings);
+        syncWorkflowPanels(data.recent_jobs || []);
         $("raw-folder").value = settings.raw_folder || "";
         $("output-folder").value = settings.output_folder || "";
         $("quality").value = settings.render_quality || "1080x1920";
