@@ -224,6 +224,24 @@ class ApprovedRenderingApiTests(unittest.TestCase):
         self.assertEqual(completed["output_manifest"]["sha256"], "b" * 64)
         self.assertEqual(completed["progress"], 100)
 
+    def test_repeated_approval_keeps_original_approval_timestamp(self):
+        with main.connect_db() as db:
+            before = db.execute(
+                "SELECT creative_plan_approved_at FROM jobs WHERE id=?", (self.job_id,)
+            ).fetchone()["creative_plan_approved_at"]
+        main.update_job_creative_plan_approval(
+            self.job_id,
+            main.CreativePlanApprovalRequest(
+                decision="approved",
+                reviewed_candidate_ids=["H001", "H002", "H003"],
+            ),
+        )
+        with main.connect_db() as db:
+            after = db.execute(
+                "SELECT creative_plan_approved_at FROM jobs WHERE id=?", (self.job_id,)
+            ).fetchone()["creative_plan_approved_at"]
+        self.assertEqual(after, before)
+
     def test_render_claim_is_staled_when_approval_or_plan_changes(self):
         queued = main.request_job_render(self.job_id)["render"]
         with main.connect_db() as db:
