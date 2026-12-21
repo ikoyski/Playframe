@@ -345,6 +345,10 @@
           <div class="settings-column">
             <div class="field"><label for="quality">Export resolution</label><select id="quality"><option value="1080x1920">1080 × 1920 / Full HD</option><option value="720x1280">720 × 1280 / HD</option></select></div>
             <div class="field"><label for="duration">Target edit runtime</label><select id="duration"><option value="45">45 seconds</option><option value="60">60 seconds</option></select><p class="field-note">The AI will keep the complete sequence within this runtime. Individual cuts are constrained to short source moments.</p></div>
+            <div class="field"><label for="production-mode">Production mode</label><select id="production-mode"><option value="assisted">Assisted · review before rendering</option><option value="autonomous">Fully autonomous · automatic planning and rendering</option></select><p class="field-note">Autonomous mode will not bypass the server rendering safety lock. Machine decisions are recorded separately from human review.</p></div>
+            <div class="field"><label><input type="checkbox" id="music-enabled" checked> Add background music in both modes</label></div>
+            <div class="field"><label for="music-library-folder">Licensed music library folder</label><input type="text" id="music-library-folder" autocomplete="off" value="/media/music"><p class="field-note">Only tracks with verified usage rights will be eligible. No bundled or assumed royalty-free tracks.</p></div>
+            <div class="field"><label for="music-selection-count">Assisted mode track selections</label><select id="music-selection-count"><option value="2">Choose up to 2 tracks</option><option value="3" selected>Choose up to 3 tracks</option></select><p class="field-note">Selected tracks will be assigned to sections of the same video. Autonomous mode chooses and arranges tracks automatically.</p></div>
             <div class="integration-list" id="integrations">
               <div class="integration-row"><span>OpenRouter creative director</span><span class="integration-state">Checking</span></div>
               <div class="integration-row"><span>Jarvis notifications</span><span class="integration-state">Checking</span></div>
@@ -845,6 +849,10 @@
         $("output-folder").value = settings.output_folder || "";
         $("quality").value = settings.render_quality || "1080x1920";
         $("duration").value = settings.target_duration || "60";
+        $("production-mode").value = settings.production_mode || "assisted";
+        $("music-enabled").checked = settings.music_enabled !== false;
+        $("music-library-folder").value = settings.music_library_folder || "/media/music";
+        $("music-selection-count").value = String(settings.music_selection_count || 3);
         const profiles = settings.output_profiles || ["tiktok","youtube_shorts"];
         $("profile-tiktok").checked = profiles.includes("tiktok");
         $("profile-youtube").checked = profiles.includes("youtube_shorts");
@@ -877,7 +885,11 @@
             output_folder:$("output-folder").value,
             render_quality:$("quality").value,
             target_duration:$("duration").value,
-            output_profiles:profiles
+            output_profiles:profiles,
+            production_mode:$("production-mode").value,
+            music_enabled:$("music-enabled").checked,
+            music_library_folder:$("music-library-folder").value,
+            music_selection_count:Number($("music-selection-count").value)
           })
         });
         const data = await response.json();
