@@ -56,11 +56,16 @@ The included Dockerfile is a Linux worker image. Mount the host's SMB raw folder
 Example Compose mounts (retain the existing service name, environment and other mounts):
 
 ```yaml
+environment:
+  SAVAGE_MUSIC_DIR: /media/music
 volumes:
   - /mnt/shared-pve/gameplay-channel/raw:/media/raw:ro
+  - /mnt/shared-pve/gameplay-channel/music:/media/music:ro
   - /home/ikoyski/savage-editor/scratch:/scratch
   - /mnt/shared-pve/gameplay-channel/output:/media/output
 ```
+
+The music source folder is read-only. The worker scans supported audio files and matching `<filename>.<extension>.json` sidecars, creates 20-second MP3 previews in scratch, and uploads only those previews to the control plane for authenticated dashboard playback. See [the music library guide](../docs/music-library.md) for the sidecar schema and rights eligibility rules. The dashboard setting stores the host path `/mnt/shared-pve/gameplay-channel/music`; inside the worker container, the same folder must be mounted at `/media/music`.
 
 Set `SAVAGE_MIN_FREE_BYTES` to adjust the default 512 MiB scratch reserve when needed. The final-render queue is controlled separately by `SAVAGE_RENDERING_ENABLED` on the server and remains disabled by default.
 
