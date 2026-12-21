@@ -613,6 +613,22 @@ class Worker:
             promoted_file = final_file
             staging_dir.rmdir()
 
+            # Copy the verified MP4 into the server's persistent media volume so
+            # Jarvis can play it without depending on the laptop/share being online.
+            with final_file.open("rb") as media_handle:
+                self.request(
+                    "POST",
+                    f"/api/renders/{render_id}/media",
+                    data=media_handle,
+                    headers={
+                        "X-Worker-ID": self.worker_id,
+                        "Content-Type": "video/mp4",
+                        "Content-Length": str(copied_size),
+                        "X-Content-SHA256": copied_sha256,
+                    },
+                    timeout=1800,
+                )
+
             self.request(
                 "POST",
                 f"/api/renders/{render_id}/finalize",
