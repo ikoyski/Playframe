@@ -576,6 +576,7 @@ class Worker:
                 ffprobe=os.getenv("FFPROBE", "ffprobe"),
                 prefer_nvenc=bool(self.capabilities().get("nvenc_available")),
                 progress=report_progress,
+                music_dir=self.music_dir,
             )
 
             if staging_dir.exists():
@@ -701,6 +702,20 @@ class Worker:
             sum(1 for track in tracks if track.get("rights_verified")),
         )
 
+    def advance_autonomous_workflow(self) -> None:
+        try:
+            result = self.request(
+                "POST",
+                "/api/autonomous/advance",
+                json={"worker_id": self.worker_id},
+                timeout=180,
+            ).json()
+            status = str(result.get("status", "unknown"))
+            if status not in {"idle", "disabled"}:
+                LOG.info("Autonomous workflow: %s", result.get("message") or status)
+        except requests.RequestException as exc:
+            LOG.warning("Could not advance autonomous workflow: %s", exc)
+
     def run(self) -> None:
         if not self.token:
             raise RuntimeError("SAVAGE_WORKER_TOKEN is required")
@@ -716,6 +731,7 @@ class Worker:
                 self.process_one_preview()
                 self.process_one_job()
                 self.process_one_preview()
+                self.advance_autonomous_workflow()
             except requests.RequestException as exc:
                 LOG.warning("Control plane unavailable: %s", exc)
             time.sleep(self.scan_interval)
