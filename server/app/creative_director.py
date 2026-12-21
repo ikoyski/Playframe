@@ -268,7 +268,7 @@ def validate_edit_plan(
         raise CreativeDirectorError("Select at least one publishing target in Production settings")
 
     total_duration = round(sum(item["duration_seconds"] for item in validated_clips), 2)
-    minimum_total = round(target_duration_seconds * 0.6, 2)
+    minimum_total = round(target_duration_seconds * 0.8, 2)
     if total_duration < minimum_total or total_duration > target_duration_seconds + 0.5:
         raise CreativeDirectorError(
             f"Planned runtime must be between {minimum_total:g} and {target_duration_seconds:g} seconds"
@@ -344,7 +344,7 @@ def generate_edit_plan(
         "Select the strongest 3 to 6 distinct candidates when enough evidence exists. Prioritize meaningful MLBB multi-kill events when supported, "
         "then corroborated kill-feed cues, audio/scene evidence and narrative flow. Avoid repetitive events and weak filler. "
         "For each clip, choose a tight source range strictly inside that candidate's source window, centered on the evidence peak; "
-        "each clip must be 4 to 18 seconds. The complete sequence must total at least 60 percent of the requested runtime and must never exceed it. "
+        "each clip must be 4 to 18 seconds. The complete sequence must total at least 80 percent of the requested runtime and must never exceed it. "
         f"The requested total runtime is {target_duration_seconds} seconds. "
         "Prefer 8 to 14 second cuts, using longer holds only when the supplied window supports a sustained moment. "
         "Arrange selected clips in a compelling sequence, not necessarily source order. "
