@@ -196,6 +196,7 @@ def initialize_database() -> None:
             "creative_plan_json": "TEXT",
             "creative_plan_updated_at": "TEXT",
             "creative_plan_approval": "TEXT NOT NULL DEFAULT 'pending'",
+            "creative_plan_reviewed_json": "TEXT NOT NULL DEFAULT '[]'",
             "creative_plan_approved_at": "TEXT",
         }
         for column, definition in migrations.items():
@@ -320,6 +321,15 @@ def serialize_job(row: sqlite3.Row) -> dict[str, Any]:
             result["creative_plan"] = None
     else:
         result["creative_plan"] = None
+    raw_reviewed = result.pop("creative_plan_reviewed_json", None)
+    if raw_reviewed:
+        try:
+            reviewed = json.loads(raw_reviewed)
+            result["creative_plan_reviewed_candidate_ids"] = reviewed if isinstance(reviewed, list) else []
+        except (TypeError, json.JSONDecodeError):
+            result["creative_plan_reviewed_candidate_ids"] = []
+    else:
+        result["creative_plan_reviewed_candidate_ids"] = []
     return result
 
 
@@ -718,8 +728,8 @@ def create_job_creative_plan(job_id: str) -> dict[str, Any]:
             """
             UPDATE jobs
                SET creative_plan_json=?, creative_plan_updated_at=?,
-                   creative_plan_approval='pending', creative_plan_approved_at=NULL,
-                   updated_at=?
+                   creative_plan_approval='pending', creative_plan_reviewed_json='[]',
+                   creative_plan_approved_at=NULL, updated_at=?
              WHERE id=? AND status='analyzed'
             """,
             (
@@ -761,14 +771,21 @@ def update_job_creative_plan_approval(
         if not candidate_ids or len(candidate_ids) != len(clips):
             raise HTTPException(status_code=409, detail="The saved plan has no valid clip sequence")
 
+        candidate_id_set = set(candidate_ids)
+        reviewed_ids = payload.reviewed_candidate_ids
+        if len(reviewed_ids) != len(set(reviewed_ids)) or not set(reviewed_ids).issubset(candidate_id_set):
+            raise HTTPException(
+                status_code=422,
+                detail="Review acknowledgement contains duplicate or unknown candidate IDs",
+            )
+
         if payload.decision == "approved":
             if job["creative_plan_approval"] == "rejected":
                 raise HTTPException(
                     status_code=409,
                     detail="This plan was rejected; generate a revised draft before approving it",
                 )
-            reviewed = payload.reviewed_candidate_ids
-            if len(reviewed) != len(candidate_ids) or set(reviewed) != set(candidate_ids):
+            if len(reviewed_ids) != len(candidate_ids) or set(reviewed_ids) != candidate_id_set:
                 raise HTTPException(
                     status_code=422,
                     detail="Review every proposed clip and confirm each candidate before approval",
@@ -798,10 +815,17 @@ def update_job_creative_plan_approval(
         db.execute(
             """
             UPDATE jobs
-               SET creative_plan_approval=?, creative_plan_approved_at=?, updated_at=?
+               SET creative_plan_approval=?, creative_plan_reviewed_json=?,
+                   creative_plan_approved_at=?, updated_at=?
              WHERE id=? AND status='analyzed'
             """,
-            (approval, approved_at, now, job_id),
+            (
+                approval,
+                json.dumps([candidate_id for candidate_id in candidate_ids if candidate_id in set(reviewed_ids)]),
+                approved_at,
+                now,
+                job_id,
+            ),
         )
         updated = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
         return {"job": serialize_job(updated)}
