@@ -718,8 +718,11 @@ def dashboard_data() -> dict[str, Any]:
         counts = {
             key: value for key, value in job_counts.items() if key != "completed"
         }
-        counts["render_queue"] = sum(
-            render_counts.get(status, 0) for status in ("queued", "rendering", "publishing")
+        counts["render_queued"] = render_counts.get("queued", 0)
+        counts["rendering"] = render_counts.get("rendering", 0)
+        counts["publishing"] = render_counts.get("publishing", 0)
+        counts["render_queue"] = (
+            counts["render_queued"] + counts["rendering"] + counts["publishing"]
         )
         counts["rendered"] = render_counts.get("completed", 0)
         counts["failed"] = job_counts.get("failed", 0) + render_counts.get("failed", 0)
