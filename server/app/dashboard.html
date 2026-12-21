@@ -443,12 +443,29 @@
         const usage = record && record.usage ? record.usage : {};
         const previews = Array.isArray(job.previews) ? job.previews : [];
         const approval = job.creative_plan_approval || "pending";
+        const clips = plan && Array.isArray(plan.clips) ? plan.clips : [];
+        const targetDuration = Number(settings.target_duration || "60");
+        const clipDurations = clips.map(clip => {
+          const declared = Number(clip.duration_seconds);
+          return Number.isFinite(declared) && declared > 0
+            ? declared
+            : Number(clip.source_end_seconds) - Number(clip.source_start_seconds);
+        });
+        const plannedRuntime = clipDurations.reduce((sum, duration) => sum + duration, 0);
+        const planCurrent = !!plan
+          && Number(plan.target_duration_seconds) === targetDuration
+          && clips.length > 0
+          && clipDurations.every(duration => Number.isFinite(duration) && duration >= 4 && duration <= 18)
+          && plannedRuntime >= targetDuration * 0.8
+          && plannedRuntime <= targetDuration + 0.5;
         const planButton = configured
           ? (plan ? "Regenerate draft" : "Generate edit plan")
           : "OpenRouter not configured";
-        const stateLabel = approval === "approved"
-          ? "Approved / render disabled"
-          : approval === "rejected" ? "Changes requested" : "Draft / review required";
+        const stateLabel = plan && !planCurrent
+          ? "Regenerate / older policy"
+          : approval === "approved"
+            ? "Approved / render disabled"
+            : approval === "rejected" ? "Changes requested" : "Draft / review required";
         const status = plan ? '<span class="creative-state">' + esc(stateLabel) + '</span>' : "";
         const statusText = configured
           ? (plan ? "Saved " + formatDate(record.generated_at) : "No draft saved")
@@ -470,7 +487,6 @@
             (plan.target_duration_seconds || 60) + " sec target",
             usageParts.join(" / ")
           ].filter(Boolean);
-          const clips = Array.isArray(plan.clips) ? plan.clips : [];
           const clipMarkup = clips.map(clip => {
             const preview = previews.find(item => item.candidate_id === clip.candidate_id) || null;
             const previewReady = !!(preview && preview.status === "ready");
@@ -486,9 +502,11 @@
                 : preview && preview.status === "failed"
                   ? "Preview failed · " + (preview.error || "retry available")
                   : "Generate a short source preview on the laptop";
-            const previewMarkup = previewReady
-              ? '<video class="preview-video" controls preload="metadata" src="/api/previews/' + esc(preview.id) + '/file"></video>'
-              : '<div class="preview-controls"><button class="preview-button" type="button" data-request-preview data-preview-job="' + esc(job.id) + '" data-preview-candidate="' + esc(clip.candidate_id) + '">' + (preview && preview.status === "queued" || preview && preview.status === "building" ? "Check preview" : preview && preview.status === "failed" ? "Retry preview" : "Generate source preview") + '</button><span class="preview-status" id="preview-status-' + esc(job.id) + '-' + esc(clip.candidate_id) + '">' + esc(previewLabel) + '</span></div>';
+            const previewMarkup = !planCurrent
+              ? '<div class="preview-controls"><span class="preview-status">Regenerate this older draft before generating source previews.</span></div>'
+              : previewReady
+                ? '<video class="preview-video" controls preload="metadata" src="/api/previews/' + esc(preview.id) + '/file"></video>'
+                : '<div class="preview-controls"><button class="preview-button" type="button" data-request-preview data-preview-job="' + esc(job.id) + '" data-preview-candidate="' + esc(clip.candidate_id) + '">' + (preview && preview.status === "queued" || preview && preview.status === "building" ? "Check preview" : preview && preview.status === "failed" ? "Retry preview" : "Generate source preview") + '</button><span class="preview-status" id="preview-status-' + esc(job.id) + '-' + esc(clip.candidate_id) + '">' + esc(previewLabel) + '</span></div>';
             return '<article class="creative-clip">' +
               '<div class="creative-clip-top"><span>' + esc("CUT " + clip.order + " · " + clip.candidate_id) + '</span><span>' +
               esc(formatTimecode(clip.source_start_seconds) + "–" + formatTimecode(clip.source_end_seconds)) + '</span></div>' +
@@ -499,12 +517,12 @@
               '<div class="creative-clip-detail"><strong>Caption / sound</strong><br>' + esc(clip.caption_overlay) + ' · ' + esc(clip.sound_design) + '</div>' +
               '<div class="creative-clip-detail"><strong>Transition</strong><br>' + esc(clip.transition) + '</div>' +
               previewMarkup +
-              '<label class="review-check"><input type="checkbox" data-reviewed-job="' + esc(job.id) + '" data-reviewed-version="' + esc(reviewVersion) + '" data-reviewed-candidate="' + esc(clip.candidate_id) + '"' + (previewReady && approval === "pending" ? "" : " disabled") + (checked ? " checked" : "") + '> I reviewed this exact source cut</label>' +
+              '<label class="review-check"><input type="checkbox" data-reviewed-job="' + esc(job.id) + '" data-reviewed-version="' + esc(reviewVersion) + '" data-reviewed-candidate="' + esc(clip.candidate_id) + '"' + (planCurrent && previewReady && approval === "pending" ? "" : " disabled") + (checked ? " checked" : "") + '> I reviewed this exact source cut</label>' +
               '</article>';
           }).join("");
           const hashtags = Array.isArray(plan.hashtags) ? plan.hashtags.join(" ") : "";
           const notes = Array.isArray(plan.review_notes) ? plan.review_notes : [];
-          const allPreviewsReady = clips.length > 0 && clips.every(clip =>
+          const allPreviewsReady = planCurrent && clips.length > 0 && clips.every(clip =>
             previews.some(item => item.candidate_id === clip.candidate_id && item.status === "ready")
           );
           const persistedReviewed = Array.isArray(job.creative_plan_reviewed_candidate_ids)
@@ -515,7 +533,9 @@
             || reviewedCuts.has(job.id + ":" + String(job.creative_plan_updated_at || record.generated_at || "") + ":" + clip.candidate_id)
           );
           let approvalMarkup = "";
-          if (approval === "approved") {
+          if (!planCurrent) {
+            approvalMarkup = '<div class="approval-bar"><div class="approval-note"><strong>This saved draft predates the current short-form rules.</strong> It must be regenerated using the 45- or 60-second target before previews or approval are available.</div></div>';
+          } else if (approval === "approved") {
             approvalMarkup = '<div class="approval-bar"><div class="approval-note"><strong>Approved for the future render milestone.</strong> This records human approval only. Rendering and publishing remain disabled; no job has been queued.</div></div>';
           } else if (approval === "rejected") {
             approvalMarkup = '<div class="approval-bar"><div class="approval-note"><strong>Changes requested.</strong> Regenerate the draft to submit a revised sequence for review.</div></div>';
