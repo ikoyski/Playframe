@@ -1,0 +1,297 @@
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "server"))
+
+from fastapi import HTTPException
+from app import main
+
+
+def approved_plan_record():
+    return {
+        "schema_version": 1,
+        "generated_at": "2026-12-21T00:00:00+00:00",
+        "model": "test/model",
+        "usage": {},
+        "plan": {
+            "target_duration_seconds": 60,
+            "plan_title": "Verified render plan",
+            "target_platforms": ["tiktok", "youtube_shorts"],
+            "output_resolution": "720x1280",
+            "total_source_duration_seconds": 48,
+            "clips": [
+                {"candidate_id": "H001", "order": 1, "source_start_seconds": 100, "source_end_seconds": 118},
+                {"candidate_id": "H002", "order": 2, "source_start_seconds": 208, "source_end_seconds": 226},
+                {"candidate_id": "H003", "order": 3, "source_start_seconds": 310, "source_end_seconds": 322},
+            ],
+            "approval_required": True,
+            "rendering_enabled": False,
+        },
+    }
+
+
+def analysis_report():
+    return {
+        "schema_version": 1,
+        "candidates": [
+            {"candidate_id": "H001", "start_seconds": 98, "end_seconds": 122},
+            {"candidate_id": "H002", "start_seconds": 206, "end_seconds": 230},
+            {"candidate_id": "H003", "start_seconds": 308, "end_seconds": 326},
+        ],
+    }
+
+
+class ApprovedRenderingApiTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.original_db = main.DB_PATH
+        self.original_preview = main.PREVIEW_ROOT
+        self.original_enabled = main.RENDERING_ENABLED
+        main.DB_PATH = Path(self.temp_dir.name) / "savageeditor.db"
+        main.PREVIEW_ROOT = Path(self.temp_dir.name) / "previews"
+        main.RENDERING_ENABLED = True
+        main.initialize_database()
+        self.worker_id = "render-worker"
+        main.worker_heartbeat(
+            main.WorkerHeartbeat(
+                worker_id=self.worker_id,
+                name="Render Worker",
+                hostname="render-host",
+                capabilities={},
+                scan_count=1,
+            )
+        )
+        registered = main.register_job(
+            main.JobRegistration(
+                source_path="mlbb/gameplay.mp4",
+                size_bytes=2048,
+                modified_ns=123456789,
+                game_profile="auto",
+            )
+        )
+        self.job_id = registered["job"]["id"]
+        self.prepare_analyzed_job()
+        self.install_approved_plan()
+
+    def tearDown(self):
+        main.DB_PATH = self.original_db
+        main.PREVIEW_ROOT = self.original_preview
+        main.RENDERING_ENABLED = self.original_enabled
+        self.temp_dir.cleanup()
+
+    def prepare_analyzed_job(self):
+        main.claim_next_job(self.worker_id)
+        main.update_job_progress(
+            self.job_id,
+            main.JobProgressUpdate(
+                worker_id=self.worker_id,
+                status="staged",
+                progress=100,
+                message="Local source verified",
+                staged_path=f"jobs/{self.job_id}/gameplay.mp4",
+                source_sha256="a" * 64,
+            ),
+        )
+        main.claim_next_job(self.worker_id)
+        main.update_job_progress(
+            self.job_id,
+            main.JobProgressUpdate(
+                worker_id=self.worker_id,
+                status="analyzed",
+                progress=100,
+                message="Analysis complete",
+                analysis_report=analysis_report(),
+            ),
+        )
+
+    def install_approved_plan(self):
+        self.plan_record = approved_plan_record()
+        self.plan_updated_at = main.utc_now()
+        with main.connect_db() as db:
+            db.execute(
+                """
+                UPDATE jobs
+                   SET creative_plan_json=?, creative_plan_updated_at=?,
+                       creative_plan_approval='pending', creative_plan_reviewed_json='[]',
+                       creative_plan_approved_at=NULL
+                 WHERE id=?
+                """,
+                (
+                    json.dumps(self.plan_record, separators=(",", ":")),
+                    self.plan_updated_at,
+                    self.job_id,
+                ),
+            )
+            for index, candidate_id in enumerate(("H001", "H002", "H003")):
+                db.execute(
+                    """
+                    INSERT INTO preview_requests(
+                        id, job_id, candidate_id, source_start_seconds, source_end_seconds,
+                        plan_updated_at, status, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, 'ready', ?, ?)
+                    """,
+                    (
+                        f"{index + 1:032x}",
+                        self.job_id,
+                        candidate_id,
+                        100.0,
+                        110.0,
+                        self.plan_updated_at,
+                        main.utc_now(),
+                        main.utc_now(),
+                    ),
+                )
+        main.update_job_creative_plan_approval(
+            self.job_id,
+            main.CreativePlanApprovalRequest(
+                decision="approved",
+                reviewed_candidate_ids=["H001", "H002", "H003"],
+            ),
+        )
+
+    def test_rendering_is_disabled_by_default_and_api_enforces_server_gate(self):
+        main.RENDERING_ENABLED = False
+        with self.assertRaises(HTTPException) as raised:
+            main.request_job_render(self.job_id)
+        self.assertEqual(raised.exception.status_code, 503)
+
+    def test_only_current_approved_reviewed_plan_can_be_queued(self):
+        with main.connect_db() as db:
+            db.execute(
+                "UPDATE jobs SET creative_plan_approval='pending', creative_plan_approved_at=NULL WHERE id=?",
+                (self.job_id,),
+            )
+        with self.assertRaises(HTTPException) as unapproved:
+            main.request_job_render(self.job_id)
+        self.assertEqual(unapproved.exception.status_code, 409)
+
+        with main.connect_db() as db:
+            db.execute(
+                "UPDATE jobs SET creative_plan_approval='approved', creative_plan_approved_at=? WHERE id=?",
+                (main.utc_now(), self.job_id),
+            )
+            db.execute(
+                "UPDATE preview_requests SET status='stale' WHERE job_id=?",
+                (self.job_id,),
+            )
+        with self.assertRaises(HTTPException) as no_preview:
+            main.request_job_render(self.job_id)
+        self.assertEqual(no_preview.exception.status_code, 409)
+
+    def test_queue_claim_prepare_and_finalize_require_current_approval(self):
+        queued = main.request_job_render(self.job_id)["render"]
+        self.assertEqual(queued["status"], "queued")
+        self.assertEqual(queued["job_id"], self.job_id)
+
+        claimed = main.claim_next_render(main.WorkerRenderClaimRequest(worker_id=self.worker_id))
+        self.assertEqual(claimed["status"], "rendering")
+        self.assertEqual(claimed["plan"]["target_duration_seconds"], 60)
+        self.assertEqual(claimed["staged_path"], f"jobs/{self.job_id}/gameplay.mp4")
+
+        progress = main.update_render_progress(
+            claimed["id"],
+            main.WorkerRenderProgressRequest(
+                worker_id=self.worker_id, progress=65, message="Rendered approved cuts"
+            ),
+        )
+        self.assertEqual(progress["progress"], 65)
+
+        manifest = {
+            "output_file": f"{self.job_id}/{claimed['id']}/savageeditor.mp4",
+            "size_bytes": 4096,
+            "sha256": "b" * 64,
+            "duration_seconds": 48.0,
+            "width": 720,
+            "height": 1280,
+            "codec": "h264",
+            "platforms": ["tiktok", "youtube_shorts"],
+        }
+        prepared = main.prepare_render_output(
+            claimed["id"],
+            main.WorkerRenderPreparedRequest(worker_id=self.worker_id, manifest=manifest),
+        )
+        self.assertEqual(prepared["status"], "publishing")
+
+        completed = main.finalize_render_output(
+            claimed["id"], main.WorkerRenderFinalizeRequest(worker_id=self.worker_id)
+        )["render"]
+        self.assertEqual(completed["status"], "completed")
+        self.assertEqual(completed["output_manifest"]["sha256"], "b" * 64)
+        self.assertEqual(completed["progress"], 100)
+
+    def test_render_claim_is_staled_when_approval_or_plan_changes(self):
+        queued = main.request_job_render(self.job_id)["render"]
+        with main.connect_db() as db:
+            db.execute(
+                "UPDATE jobs SET creative_plan_approval='rejected', creative_plan_approved_at=NULL WHERE id=?",
+                (self.job_id,),
+            )
+        claimed = main.claim_next_render(main.WorkerRenderClaimRequest(worker_id=self.worker_id))
+        self.assertIsNone(claimed)
+        with main.connect_db() as db:
+            status = db.execute(
+                "SELECT status FROM render_requests WHERE id=?", (queued["id"],)
+            ).fetchone()["status"]
+        self.assertEqual(status, "stale")
+
+    def test_worker_cannot_prepare_output_outside_render_directory(self):
+        queued = main.request_job_render(self.job_id)["render"]
+        claimed = main.claim_next_render(main.WorkerRenderClaimRequest(worker_id=self.worker_id))
+        bad_manifest = {
+            "output_file": f"../outside/{queued['id']}.mp4",
+            "size_bytes": 4096,
+            "sha256": "b" * 64,
+            "duration_seconds": 48.0,
+            "width": 720,
+            "height": 1280,
+            "codec": "h264",
+            "platforms": ["tiktok", "youtube_shorts"],
+        }
+        with self.assertRaises(HTTPException) as raised:
+            main.prepare_render_output(
+                claimed["id"],
+                main.WorkerRenderPreparedRequest(worker_id=self.worker_id, manifest=bad_manifest),
+            )
+        self.assertEqual(raised.exception.status_code, 422)
+
+    def test_prepared_output_is_rejected_if_plan_is_regenerated_before_finalization(self):
+        queued = main.request_job_render(self.job_id)["render"]
+        claimed = main.claim_next_render(main.WorkerRenderClaimRequest(worker_id=self.worker_id))
+        manifest = {
+            "output_file": f"{self.job_id}/{claimed['id']}/savageeditor.mp4",
+            "size_bytes": 4096,
+            "sha256": "b" * 64,
+            "duration_seconds": 48.0,
+            "width": 720,
+            "height": 1280,
+            "codec": "h264",
+            "platforms": ["tiktok", "youtube_shorts"],
+        }
+        main.prepare_render_output(
+            claimed["id"],
+            main.WorkerRenderPreparedRequest(worker_id=self.worker_id, manifest=manifest),
+        )
+        with main.connect_db() as db:
+            db.execute(
+                "UPDATE jobs SET creative_plan_updated_at=? WHERE id=?",
+                (main.utc_now(), self.job_id),
+            )
+        with self.assertRaises(HTTPException) as raised:
+            main.finalize_render_output(
+                queued["id"], main.WorkerRenderFinalizeRequest(worker_id=self.worker_id)
+            )
+        self.assertEqual(raised.exception.status_code, 409)
+        with main.connect_db() as db:
+            status = db.execute(
+                "SELECT status FROM render_requests WHERE id=?", (queued["id"],)
+            ).fetchone()["status"]
+        self.assertEqual(status, "stale")
+
+
+if __name__ == "__main__":
+    unittest.main()
