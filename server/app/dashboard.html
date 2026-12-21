@@ -64,7 +64,9 @@
     .stage.is-waiting{box-shadow:inset 0 2px 0 var(--line)}
     .stage.is-active{overflow:hidden;background:rgba(217,255,96,.035);box-shadow:inset 0 2px 0 var(--acid),0 0 18px rgba(217,255,96,.1)}
     .stage.is-active .stage-index,.stage.is-active .stage-name{color:var(--acid)}
-    .metrics{display:grid;grid-template-columns:repeat(7,1fr);margin:27px 0 34px;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+    .stage.is-waiting-delivery{box-shadow:inset 0 2px 0 var(--orange);background:rgba(255,159,84,.025)}
+    .stage.is-waiting-delivery .stage-index,.stage.is-waiting-delivery .stage-name{color:var(--orange)}
+    .metrics{display:grid;grid-template-columns:repeat(8,1fr);margin:27px 0 34px;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
     .metric{position:relative;padding:19px 22px 17px 0;border-right:1px solid var(--line-soft)}
     .metric:not(:first-child){padding-left:22px}
     .metric:last-child{border-right:0}
@@ -211,7 +213,7 @@
     .integration-state.ready{color:var(--green)}
     .footnote{display:flex;justify-content:space-between;gap:20px;margin-top:22px;padding-top:15px;border-top:1px solid var(--line);color:var(--dim);font:9px var(--mono);letter-spacing:.06em}
     .footnote strong{color:var(--muted);font-weight:500}
-    @media(max-width:900px){.shell{padding:0 22px 32px}.content-grid{grid-template-columns:1fr}.intro{align-items:flex-start;flex-direction:column}.phase-box{width:100%}}
+    @media(max-width:900px){.shell{padding:0 22px 32px}.content-grid{grid-template-columns:1fr}.intro{align-items:flex-start;flex-direction:column}.phase-box{width:100%}.metrics{grid-template-columns:repeat(4,1fr)}}
     @media(max-width:620px){.shell{padding:0 15px 26px}.topbar{height:66px}.system-indicator{font-size:8px;padding:7px}.top-actions{gap:6px}.quiet-button{padding:8px;font-size:9px}.intro{padding:34px 0 23px}h1{font-size:40px}.pipeline{grid-template-columns:1fr 1fr}.stage:nth-child(2){border-right:0}.stage:nth-child(-n+2){border-bottom:1px solid var(--line)}.metrics{grid-template-columns:1fr 1fr}.metric{padding:15px 12px 14px 0}.metric:not(:first-child){padding-left:12px}.metric:nth-child(2n){border-right:0}.metric:nth-child(n+3){border-top:1px solid var(--line-soft)}.metric-value{font-size:29px}.settings-body{grid-template-columns:1fr}.settings-column{border-right:0;border-bottom:1px solid var(--line)}.settings-column:last-child{border-bottom:0}.creative-clip-grid,.creative-plan-footer{grid-template-columns:1fr}.creative-job-head{align-items:flex-start;flex-direction:column}.creative-actions{justify-content:flex-start}.footnote{flex-direction:column;gap:7px}}
     @media(prefers-reduced-motion:reduce){*,*:before,*:after{transition:none!important;scroll-behavior:auto!important;animation:none!important}}
   </style>
@@ -248,7 +250,7 @@
         <div class="stage"><div class="stage-top"><span class="stage-index">01</span><span>INPUT</span></div><span class="stage-name">Raw footage</span><span class="stage-note">Original recordings stay untouched</span></div>
         <div class="stage"><div class="stage-top"><span class="stage-index">02</span><span>CONTROL</span></div><span class="stage-name">Intake queue</span><span class="stage-note">Validated and registered</span></div>
         <div class="stage is-waiting" id="execution-stage" aria-live="polite"><div class="stage-top"><span class="stage-index">03</span><span>ANALYSIS / EXECUTION</span></div><span class="stage-name">Gameplay analysis</span><span class="stage-note" id="execution-note">Checking worker connection…</span></div>
-        <div class="stage"><div class="stage-top"><span class="stage-index">04</span><span>DELIVERY</span></div><span class="stage-name">Short-form exports</span><span class="stage-note">TikTok / YouTube Shorts</span></div>
+        <div class="stage" id="delivery-stage"><div class="stage-top"><span class="stage-index">04</span><span>DELIVERY</span></div><span class="stage-name">Short-form exports</span><span class="stage-note" id="delivery-note">TikTok / YouTube Shorts</span></div>
       </section>
 
       <section class="metrics" aria-label="Job summary">
@@ -258,6 +260,7 @@
         <div class="metric" data-tone="orange"><span class="metric-label">Analyzing</span><strong class="metric-value" id="analyzing">—</strong><span class="metric-note">Extracting gameplay evidence</span></div>
         <div class="metric"><span class="metric-label">Analyzed</span><strong class="metric-value" id="analyzed">—</strong><span class="metric-note">Candidate timeline saved</span></div>
         <div class="metric"><span class="metric-label">Completed</span><strong class="metric-value" id="completed">—</strong><span class="metric-note">Verified final outputs</span></div>
+        <div class="metric" data-tone="orange"><span class="metric-label">Render queue</span><strong class="metric-value" id="render-queue">0</strong><span class="metric-note">Queued / rendering / publishing</span></div>
         <div class="metric" data-tone="red"><span class="metric-label">Failed</span><strong class="metric-value" id="failed">—</strong><span class="metric-note">Jobs needing attention</span></div>
       </section>
 
@@ -385,17 +388,45 @@
       const waitingStatuses = ["queued","staged"];
       const activeJobs = jobs.filter(job => activeStatuses.includes(String(job.status || "").toLowerCase()));
       const waitingJobs = jobs.filter(job => waitingStatuses.includes(String(job.status || "").toLowerCase()));
+      const renderRecords = jobs.map(job => ({
+        job,
+        render: Array.isArray(job.renders) && job.renders.length ? job.renders[0] : null
+      })).filter(item => item.render);
+      const queuedRenders = renderRecords.filter(item => String(item.render.status || "").toLowerCase() === "queued");
+      const activeRenders = renderRecords.filter(item => ["rendering","publishing"].includes(String(item.render.status || "").toLowerCase()));
+      const pendingRenders = [...queuedRenders, ...activeRenders];
+      const latestRender = activeRenders[0] || queuedRenders[0] || null;
       const box = $("phase-box");
       const label = $("phase-label");
       const title = $("phase-title");
       const description = $("phase-description");
       const executionStage = $("execution-stage");
+      const deliveryStage = $("delivery-stage");
 
-      box.classList.toggle("is-active", activeJobs.length > 0);
-      box.classList.toggle("is-waiting", activeJobs.length === 0 && waitingJobs.length > 0);
+      $("render-queue").textContent = String(pendingRenders.length);
+      box.classList.toggle("is-active", activeRenders.length > 0 || (queuedRenders.length === 0 && activeJobs.length > 0));
+      box.classList.toggle("is-waiting", activeRenders.length === 0 && (queuedRenders.length > 0 || (activeJobs.length === 0 && waitingJobs.length > 0)));
       executionStage.classList.toggle("is-active", activeJobs.length > 0);
+      deliveryStage.classList.toggle("is-active", activeRenders.length > 0);
+      deliveryStage.classList.toggle("is-waiting-delivery", activeRenders.length === 0 && queuedRenders.length > 0);
 
-      if (activeJobs.length) {
+      if (activeRenders.length || queuedRenders.length) {
+        const publishingCount = activeRenders.filter(item => String(item.render.status || "").toLowerCase() === "publishing").length;
+        const renderingCount = activeRenders.filter(item => String(item.render.status || "").toLowerCase() === "rendering").length;
+        const queuedCount = queuedRenders.length;
+        const currentRender = latestRender.render;
+        const progress = Math.max(0, Math.min(100, Math.round(Number(currentRender.progress) || 0)));
+        const activity = [
+          queuedCount ? queuedCount + " queued" : "",
+          renderingCount ? renderingCount + " rendering" : "",
+          publishingCount ? publishingCount + " publishing" : ""
+        ].filter(Boolean).join(" · ");
+        label.textContent = "Current state";
+        title.textContent = publishingCount > 0 ? "04 / PUBLISHING EXPORT" :
+          renderingCount > 0 ? "04 / FINAL RENDER" : "04 / RENDER QUEUED";
+        const progressText = activeRenders.length ? " · " + progress + "% complete" : "";
+        description.textContent = activity + progressText + " · " + (currentRender.message || "SAM-LAPTOP render worker");
+      } else if (activeJobs.length) {
         const stagingCount = activeJobs.filter(job => String(job.status).toLowerCase() === "staging").length;
         const analyzingCount = activeJobs.filter(job => String(job.status).toLowerCase() === "analyzing").length;
         label.textContent = "Current state";
@@ -980,12 +1011,18 @@
     refresh();
     window.setInterval(() => {
       const activeStatuses = ["queued","staging","staged","analyzing"];
-      const hasActiveJobs = (window.dashboardJobs || []).some(job =>
+      const renderStatuses = ["queued","rendering","publishing"];
+      const jobs = window.dashboardJobs || [];
+      const hasActiveJobs = jobs.some(job =>
         activeStatuses.includes(String(job.status || "").toLowerCase())
+      );
+      const hasActiveRenders = jobs.some(job =>
+        Array.isArray(job.renders) && job.renders.length > 0 &&
+        renderStatuses.includes(String(job.renders[0].status || "").toLowerCase())
       );
       const videos = Array.from($("creative-plans").querySelectorAll("video"));
       const videoPlaying = videos.some(video => !video.paused);
-      if (hasActiveJobs && !videoPlaying) refresh();
+      if ((hasActiveJobs || hasActiveRenders) && !videoPlaying) refresh();
     }, 4000);
     window.setInterval(() => {
       const videos = Array.from($("creative-plans").querySelectorAll("video"));
