@@ -607,6 +607,13 @@ def generate_edit_plan(
             note for note in validated_plan["review_notes"]
             if not any(phrase in note.casefold() for phrase in stale_phrases)
         ]
+        plan_title = validated_plan["plan_title"]
+        if "draft" in plan_title.casefold():
+            title_parts = [
+                part for part in plan_title.split()
+                if part.strip("—–-:,.").casefold() != "draft"
+            ]
+            validated_plan["plan_title"] = " ".join(title_parts) or "Autonomous gameplay highlights"
         closing_card = validated_plan["closing_card"]
         if any(phrase in closing_card.casefold() for phrase in ("draft", "human", "review", "no copyrighted music")):
             validated_plan["closing_card"] = "GAMEPLAY HIGHLIGHTS"
