@@ -404,8 +404,8 @@
       const deliveryStage = $("delivery-stage");
 
       $("render-queue").textContent = String(pendingRenders.length);
-      box.classList.toggle("is-active", activeRenders.length > 0 || activeJobs.length > 0);
-      box.classList.toggle("is-waiting", activeRenders.length === 0 && (queuedRenders.length > 0 || waitingJobs.length > 0));
+      box.classList.toggle("is-active", activeRenders.length > 0 || (queuedRenders.length === 0 && activeJobs.length > 0));
+      box.classList.toggle("is-waiting", activeRenders.length === 0 && (queuedRenders.length > 0 || (activeJobs.length === 0 && waitingJobs.length > 0)));
       executionStage.classList.toggle("is-active", activeJobs.length > 0);
       deliveryStage.classList.toggle("is-active", activeRenders.length > 0);
       deliveryStage.classList.toggle("is-waiting-delivery", activeRenders.length === 0 && queuedRenders.length > 0);
@@ -1017,9 +1017,8 @@
         activeStatuses.includes(String(job.status || "").toLowerCase())
       );
       const hasActiveRenders = jobs.some(job =>
-        Array.isArray(job.renders) && job.renders.some(render =>
-          renderStatuses.includes(String(render.status || "").toLowerCase())
-        )
+        Array.isArray(job.renders) && job.renders.length > 0 &&
+        renderStatuses.includes(String(job.renders[0].status || "").toLowerCase())
       );
       const videos = Array.from($("creative-plans").querySelectorAll("video"));
       const videoPlaying = videos.some(video => !video.paused);
