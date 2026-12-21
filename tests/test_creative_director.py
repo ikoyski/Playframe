@@ -177,6 +177,17 @@ class CreativeDirectorValidationTests(unittest.TestCase):
         self.assertFalse(plan["rendering_enabled"])
         self.assertEqual(plan["hashtags"], ["#MobileLegends", "#MLBB"])
 
+    def test_empty_caption_overlay_is_allowed_to_suppress_the_caption(self):
+        raw = sample_raw_plan()
+        raw["clips"][0]["caption_overlay"] = ""
+        plan = validate_edit_plan(
+            raw,
+            sample_report(),
+            ["tiktok"],
+            "1080x1920",
+        )
+        self.assertEqual(plan["clips"][0]["caption_overlay"], "")
+
     def test_plan_rejects_unsupported_visual_or_transition_effect(self):
         raw = sample_raw_plan()
         raw["clips"][0]["visual_effect"] = "crop_zoom"

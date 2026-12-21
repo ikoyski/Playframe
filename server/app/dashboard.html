@@ -150,6 +150,14 @@
     .preview-button:hover,.approval-button:hover{border-color:var(--acid)}
     .preview-status{color:var(--muted);font:9px var(--mono)}
     .preview-video{display:block;width:100%;max-height:280px;margin-top:10px;background:#090a08;border:1px solid var(--line-soft)}
+    .caption-editor{margin-top:12px;padding:10px;border:1px solid var(--line-soft);background:rgba(255,255,255,.018)}
+    .caption-editor label{margin-bottom:6px;color:var(--muted)}
+    .caption-editor-row{display:flex;align-items:center;gap:8px}
+    .caption-editor-row input[type=text]{flex:1;min-width:0}
+    .caption-save-button{min-height:37px;padding:0 11px;border:1px solid var(--line);background:transparent;color:var(--text);font:9px var(--mono);text-transform:uppercase;white-space:nowrap}
+    .caption-save-button:hover{border-color:var(--acid);color:var(--acid)}
+    .caption-save-button:disabled{opacity:.45;cursor:not-allowed}
+    .caption-note{display:block;margin-top:6px;color:var(--dim);font-size:9px;line-height:1.45}
     .review-check{display:flex;align-items:center;gap:8px;margin-top:10px;color:var(--muted);font-size:10px}
     .review-check input{accent-color:var(--acid)}
     .approval-bar{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-top:16px;padding:13px;border:1px solid var(--line-soft);background:rgba(255,255,255,.02)}
@@ -434,10 +442,7 @@
 
 
     function renderCreativePlans(jobs, settings) {
-      const eligible = jobs.filter(job => {
-        const report = job.analysis_report || {};
-        return job.status === "analyzed" && Array.isArray(report.candidates) && report.candidates.length > 0;
-      });
+      const eligible = jobs.filter(job => job.status === "analyzed");
       $("creative-plan-count").textContent = eligible.filter(job => !!job.creative_plan).length + " DRAFTS";
       if (!eligible.length) {
         $("creative-plans").innerHTML = '<div class="creative-empty"><strong>No analyzed recordings available</strong>Complete local gameplay analysis before requesting an edit plan.</div>';
@@ -468,6 +473,8 @@
           && clipDurations.every(duration => Number.isFinite(duration) && duration >= 4 && duration <= 18)
           && plannedRuntime >= targetDuration * 0.8
           && plannedRuntime <= targetDuration + 0.5;
+        const candidatesAvailable = Array.isArray((job.analysis_report || {}).candidates)
+          && job.analysis_report.candidates.length > 0;
         const planButton = configured
           ? (plan ? "Regenerate draft" : "Generate edit plan")
           : "OpenRouter not configured";
@@ -480,7 +487,9 @@
         const statusText = configured
           ? (plan ? "Saved " + formatDate(record.generated_at) : "No draft saved")
           : "Configure OpenRouter to generate a draft";
-        let body = '<div class="creative-empty"><strong>Ready for creative direction</strong>The AI will select up to six distinct candidates and propose a sequence targeting ' + esc(settings.target_duration || "60") + ' seconds. Nothing will render automatically.</div>';
+        let body = candidatesAvailable
+          ? '<div class="creative-empty"><strong>Ready for creative direction</strong>The AI will select up to six distinct candidates and propose a sequence targeting ' + esc(settings.target_duration || "60") + ' seconds. Nothing will render automatically.</div>'
+          : '<div class="creative-empty"><strong>No highlight candidates detected</strong>Regenerate highlights to run local gameplay analysis again before requesting an edit plan.</div>';
 
         if (plan) {
           const platforms = (plan.target_platforms || []).map(value =>
@@ -492,6 +501,7 @@
           const metadata = [
             record.model || "OpenRouter model",
             formatDate(record.generated_at),
+            record.edited_at ? "Edited " + formatDate(record.edited_at) : "",
             platforms,
             plan.output_resolution || "Output resolution",
             (plan.target_duration_seconds || 60) + " sec target",
@@ -524,10 +534,13 @@
               '<p class="creative-clip-hook">' + esc(clip.hook) + '</p>' +
               '<div class="creative-clip-detail"><strong>Why this moment</strong><br>' + esc(clip.rationale) + '</div>' +
               '<div class="creative-clip-detail"><strong>Pacing</strong><br>' + esc(clip.pacing) + '</div>' +
-              '<div class="creative-clip-detail"><strong>Caption / sound</strong><br>' + esc(clip.caption_overlay) + ' · ' + esc(clip.sound_design) + '</div>' +
+              '<div class="creative-clip-detail"><strong>Sound design</strong><br>' + esc(clip.sound_design) + '</div>' +
               '<div class="creative-clip-detail"><strong>Visual treatment</strong><br>' + esc(clip.visual_effect || "clean") + '</div>' +
               '<div class="creative-clip-detail"><strong>Transition</strong><br>' + esc(clip.transition) + ' · ' + esc(clip.transition_effect || "cut") + '</div>' +
               previewMarkup +
+              (planCurrent
+                ? '<div class="caption-editor"><label for="caption-' + esc(job.id) + '-' + esc(clip.candidate_id) + '">Caption overlay</label><div class="caption-editor-row"><input id="caption-' + esc(job.id) + '-' + esc(clip.candidate_id) + '" type="text" maxlength="180" data-caption-input data-caption-job="' + esc(job.id) + '" data-caption-candidate="' + esc(clip.candidate_id) + '" data-caption-version="' + esc(reviewVersion) + '" value="' + esc(clip.caption_overlay || "") + '" aria-label="Caption overlay for ' + esc(clip.candidate_id) + '"><button class="caption-save-button" type="button" data-save-caption data-caption-job="' + esc(job.id) + '" data-caption-candidate="' + esc(clip.candidate_id) + '" data-caption-version="' + esc(reviewVersion) + '">Save caption</button></div><span class="caption-note">Leave blank to omit the caption. Saving requires plan reapproval but keeps this source-cut review.</span></div>'
+                : '') +
               '<label class="review-check"><input type="checkbox" data-reviewed-job="' + esc(job.id) + '" data-reviewed-version="' + esc(reviewVersion) + '" data-reviewed-candidate="' + esc(clip.candidate_id) + '"' + (planCurrent && previewReady && approval === "pending" ? "" : " disabled") + (checked ? " checked" : "") + '> I reviewed this exact source cut</label>' +
               '</article>';
           }).join("");
@@ -601,7 +614,10 @@
           '<div class="creative-job-head"><div><div class="creative-job-title">' + esc(plan ? plan.plan_title : source) + '</div>' +
           '<div class="creative-job-source">' + esc(source) + ' · ' + esc(statusText) + '</div></div>' +
           '<div class="creative-actions">' + status +
-          '<button class="creative-button" type="button" data-create-plan="' + esc(job.id) + '"' + (configured ? "" : " disabled") + '>' + esc(planButton) + ' →</button>' +
+          (job.staged_path && job.source_sha256
+            ? '<button class="creative-button" type="button" data-regenerate-highlights="' + esc(job.id) + '">Regenerate highlights ↻</button>'
+            : '') +
+          '<button class="creative-button" type="button" data-create-plan="' + esc(job.id) + '"' + (configured && candidatesAvailable ? "" : " disabled") + '>' + esc(planButton) + ' →</button>' +
           '<span class="creative-status" id="creative-status-' + esc(job.id) + '" role="status"></span></div></div>' +
           body +
           '</article>';
@@ -718,6 +734,70 @@
     }
 
     $("creative-plans").addEventListener("click", async event => {
+      const regenerateButton = event.target.closest("button[data-regenerate-highlights]");
+      if (regenerateButton && !regenerateButton.disabled) {
+        const jobId = regenerateButton.getAttribute("data-regenerate-highlights");
+        const status = $("creative-status-" + jobId);
+        const confirmed = window.confirm(
+          "Regenerate highlights from the original gameplay recording? This replaces the candidate analysis and clears the current draft, previews and approval. Completed exports will remain untouched."
+        );
+        if (!confirmed) return;
+        regenerateButton.disabled = true;
+        regenerateButton.textContent = "Queueing…";
+        if (status) status.textContent = "Queueing local analysis on the laptop worker";
+        try {
+          const response = await fetch("/api/jobs/" + encodeURIComponent(jobId) + "/analysis/regenerate", {
+            method:"POST",
+            headers:{"Content-Type":"application/json"}
+          });
+          const data = await response.json();
+          if (response.status === 401) { window.location.replace("/login"); return; }
+          if (!response.ok) throw new Error(data.detail || "Unable to regenerate highlights");
+          for (const key of Array.from(reviewedCuts)) {
+            if (key.startsWith(jobId + ":")) reviewedCuts.delete(key);
+          }
+          await refresh();
+        } catch (error) {
+          if (status) status.textContent = error.message || "Highlight regeneration failed";
+          regenerateButton.disabled = false;
+          regenerateButton.textContent = "Regenerate highlights ↻";
+        }
+        return;
+      }
+
+      const captionButton = event.target.closest("button[data-save-caption]");
+      if (captionButton && !captionButton.disabled) {
+        const jobId = captionButton.getAttribute("data-caption-job");
+        const candidateId = captionButton.getAttribute("data-caption-candidate");
+        const planVersion = captionButton.getAttribute("data-caption-version");
+        const input = $("caption-" + jobId + "-" + candidateId);
+        const status = $("creative-status-" + jobId);
+        captionButton.disabled = true;
+        captionButton.textContent = "Saving…";
+        try {
+          const response = await fetch("/api/jobs/" + encodeURIComponent(jobId) + "/creative-plan/captions", {
+            method:"POST",
+            headers:{"Content-Type":"application/json"},
+            body:JSON.stringify({
+              expected_plan_updated_at:planVersion,
+              captions:[{candidate_id:candidateId,caption_overlay:input ? input.value : ""}]
+            })
+          });
+          const data = await response.json();
+          if (response.status === 401) { window.location.replace("/login"); return; }
+          if (!response.ok) throw new Error(data.detail || "Unable to save caption");
+          if (status) status.textContent = data.captions_changed
+            ? "Caption saved · approval reset; source review retained"
+            : "Caption unchanged";
+          await refresh();
+        } catch (error) {
+          if (status) status.textContent = error.message || "Caption save failed";
+          captionButton.disabled = false;
+          captionButton.textContent = "Save caption";
+        }
+        return;
+      }
+
       const previewButton = event.target.closest("button[data-request-preview]");
       if (previewButton && !previewButton.disabled) {
         const jobId = previewButton.getAttribute("data-preview-job");

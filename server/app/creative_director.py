@@ -246,7 +246,7 @@ def validate_edit_plan(
             "duration_seconds": round(duration, 2),
             "rationale": _bounded_text(clip.get("rationale"), "rationale", 500),
             "pacing": _bounded_text(clip.get("pacing"), "pacing", 300),
-            "caption_overlay": _bounded_text(clip.get("caption_overlay"), "caption_overlay", 180),
+            "caption_overlay": _bounded_text(clip.get("caption_overlay"), "caption_overlay", 180, allow_empty=True),
             "sound_design": _bounded_text(clip.get("sound_design"), "sound_design", 300),
             "transition": _bounded_text(clip.get("transition"), "transition", 180),
             "transition_effect": transition_effect,

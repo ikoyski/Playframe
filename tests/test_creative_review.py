@@ -114,6 +114,7 @@ class CreativeReviewTests(unittest.TestCase):
                     {
                         "candidate_id": "H001",
                         "order": 1,
+                        "caption_overlay": "FIRST BLOOD",
                         "source_start_seconds": 108.0,
                         "source_end_seconds": 124.0,
                         "duration_seconds": 16.0,
@@ -378,6 +379,149 @@ class CreativeReviewTests(unittest.TestCase):
         for preview in previews:
             self.assertEqual(statuses[preview["id"]], "stale")
             self.assertFalse((main.PREVIEW_ROOT / f"{preview['id']}.mp4").exists())
+
+
+    def test_caption_edit_preserves_source_reviews_and_previews_but_resets_approval(self):
+        previews = self.make_all_previews_ready()
+        candidate_ids = ["H001", "H002", "H003"]
+        approved = main.update_job_creative_plan_approval(
+            self.job_id,
+            main.CreativePlanApprovalRequest(
+                decision="approved",
+                reviewed_candidate_ids=candidate_ids,
+            ),
+        )
+        self.assertEqual(approved["job"]["creative_plan_approval"], "approved")
+        old_version = approved["job"]["creative_plan_updated_at"]
+
+        edited = main.update_job_creative_plan_captions(
+            self.job_id,
+            main.CreativePlanCaptionsUpdate(
+                expected_plan_updated_at=old_version,
+                captions=[main.CreativePlanCaptionUpdate(
+                    candidate_id="H001",
+                    caption_overlay="",
+                )],
+            ),
+        )["job"]
+
+        self.assertEqual(edited["creative_plan_approval"], "pending")
+        self.assertIsNone(edited["creative_plan_approved_at"])
+        self.assertEqual(edited["creative_plan_reviewed_candidate_ids"], candidate_ids)
+        self.assertNotEqual(edited["creative_plan_updated_at"], old_version)
+        self.assertEqual(edited["creative_plan"]["plan"]["clips"][0]["caption_overlay"], "")
+        self.assertTrue(edited["creative_plan"].get("edited_at"))
+
+        with main.connect_db() as db:
+            current_previews = db.execute(
+                "SELECT id, candidate_id, status, plan_updated_at FROM preview_requests WHERE job_id=?",
+                (self.job_id,),
+            ).fetchall()
+        self.assertEqual({row["id"] for row in current_previews}, {item["id"] for item in previews})
+        self.assertTrue(all(row["status"] == "ready" for row in current_previews))
+        self.assertTrue(all(row["plan_updated_at"] == edited["creative_plan_updated_at"] for row in current_previews))
+
+        reapproved = main.update_job_creative_plan_approval(
+            self.job_id,
+            main.CreativePlanApprovalRequest(
+                decision="approved",
+                reviewed_candidate_ids=candidate_ids,
+            ),
+        )
+        self.assertEqual(reapproved["job"]["creative_plan_approval"], "approved")
+
+    def test_caption_edit_rejects_stale_plan_version(self):
+        with self.assertRaises(HTTPException) as raised:
+            main.update_job_creative_plan_captions(
+                self.job_id,
+                main.CreativePlanCaptionsUpdate(
+                    expected_plan_updated_at="stale-plan-version",
+                    captions=[main.CreativePlanCaptionUpdate(
+                        candidate_id="H001",
+                        caption_overlay="Updated caption",
+                    )],
+                ),
+            )
+        self.assertEqual(raised.exception.status_code, 409)
+
+    def test_regenerate_highlights_reuses_verified_stage_and_preserves_completed_export(self):
+        previews = self.make_all_previews_ready()
+        candidate_ids = ["H001", "H002", "H003"]
+        approved = main.update_job_creative_plan_approval(
+            self.job_id,
+            main.CreativePlanApprovalRequest(
+                decision="approved",
+                reviewed_candidate_ids=candidate_ids,
+            ),
+        )["job"]
+        old_plan_version = approved["creative_plan_updated_at"]
+        now = main.utc_now()
+        with main.connect_db() as db:
+            db.execute(
+                """
+                INSERT INTO render_requests(
+                    id, job_id, plan_updated_at, approved_at, plan_json,
+                    status, progress, message, created_at, updated_at, completed_at
+                ) VALUES (?, ?, ?, ?, ?, 'completed', 100, 'Verified export', ?, ?, ?)
+                """,
+                (
+                    "d" * 32, self.job_id, old_plan_version,
+                    approved["creative_plan_approved_at"],
+                    json.dumps(approved["creative_plan"]),
+                    now, now, now,
+                ),
+            )
+
+        queued = main.regenerate_job_highlights(self.job_id)
+        job = queued["job"]
+        self.assertTrue(queued["analysis_queued"])
+        self.assertEqual(job["status"], "staged")
+        self.assertEqual(job["progress"], 100)
+        self.assertEqual(job["claimed_by"], self.worker_id)
+        self.assertEqual(job["staged_path"], f"jobs/{self.job_id}/gameplay.mp4")
+        self.assertEqual(job["source_sha256"], "a" * 64)
+        self.assertIsNone(job["analysis_report"])
+        self.assertIsNone(job["creative_plan"])
+        self.assertEqual(job["creative_plan_approval"], "pending")
+        self.assertEqual(job["creative_plan_reviewed_candidate_ids"], [])
+
+        with main.connect_db() as db:
+            preview_rows = db.execute(
+                "SELECT id, status FROM preview_requests WHERE job_id=?",
+                (self.job_id,),
+            ).fetchall()
+            completed = db.execute(
+                "SELECT status FROM render_requests WHERE id=?",
+                ("d" * 32,),
+            ).fetchone()
+        self.assertTrue(all(row["status"] == "stale" for row in preview_rows))
+        self.assertEqual(completed["status"], "completed")
+        for preview in previews:
+            self.assertFalse((main.PREVIEW_ROOT / f"{preview['id']}.mp4").exists())
+
+        claimed = main.claim_next_job(self.worker_id)
+        self.assertEqual(claimed["id"], self.job_id)
+        self.assertEqual(claimed["status"], "analyzing")
+
+    def test_regenerate_highlights_refuses_while_render_is_active(self):
+        now = main.utc_now()
+        with main.connect_db() as db:
+            version = db.execute(
+                "SELECT creative_plan_updated_at FROM jobs WHERE id=?",
+                (self.job_id,),
+            ).fetchone()["creative_plan_updated_at"]
+            db.execute(
+                """
+                INSERT INTO render_requests(
+                    id, job_id, plan_updated_at, approved_at, plan_json,
+                    status, progress, message, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, 'queued', 0, 'Queued', ?, ?)
+                """,
+                ("e" * 32, self.job_id, version, now, "{}", now, now),
+            )
+        with self.assertRaises(HTTPException) as raised:
+            main.regenerate_job_highlights(self.job_id)
+        self.assertEqual(raised.exception.status_code, 409)
 
 
 if __name__ == "__main__":
