@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import hmac
 import json
 import logging
 import math
@@ -11,14 +10,13 @@ import sqlite3
 import threading
 import uuid
 from urllib.request import Request as UrlRequest, urlopen
-from urllib.parse import quote
 from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
 from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from .auth import AppAuthGate, SESSION_COOKIE_NAME, get_client_key, is_same_origin
 from .creative_director import CreativeDirectorError, PLAN_SCHEMA_VERSION, generate_edit_plan
 from pydantic import BaseModel, Field
@@ -26,9 +24,6 @@ from pydantic import BaseModel, Field
 APP_ROOT = Path(__file__).resolve().parent
 DB_PATH = Path(os.getenv("SAVAGE_DATABASE_PATH", "/data/savageeditor.db"))
 PREVIEW_ROOT = Path(os.getenv("SAVAGE_PREVIEW_DIR", str(DB_PATH.parent / "previews")))
-EXPORT_MEDIA_ROOT = Path(os.getenv("SAVAGE_EXPORT_MEDIA_DIR", str(DB_PATH.parent / "exports")))
-SAVAGE_PUBLIC_URL = os.getenv("SAVAGE_PUBLIC_URL", "https://util.pve.ikoyski.top:9449").strip().rstrip("/")
-EXPORT_MEDIA_LINK_TTL_SECONDS = 365 * 24 * 60 * 60
 MAX_PREVIEW_BYTES = 16 * 1024 * 1024
 WORKER_TOKEN = os.getenv("SAVAGE_WORKER_TOKEN", "")
 RAW_FOLDER = os.getenv(
@@ -110,7 +105,7 @@ async def application_auth_middleware(request: Request, call_next):
         and path_parts[0] == "api"
         and path_parts[1] == "renders"
         and path_parts[2]
-        and path_parts[3] in {"progress", "prepared", "media", "finalize", "fail"}
+        and path_parts[3] in {"progress", "prepared", "finalize", "fail"}
     )
     is_worker_music_preview_upload = (
         method == "POST"
@@ -123,16 +118,6 @@ async def application_auth_middleware(request: Request, call_next):
     if (method, path) in WORKER_ONLY_ENDPOINTS or is_worker_progress or is_worker_preview_update or is_worker_render_update or is_worker_music_preview_upload:
         return await call_next(request)
     if (method, path) == ("GET", "/api/health"):
-        return await call_next(request)
-    if (
-        method == "GET"
-        and len(path_parts) == 5
-        and path_parts[0:2] == ["api", "exports"]
-        and re.fullmatch(r"[0-9a-f]{24}", path_parts[2] or "") is not None
-        and re.fullmatch(r"[0-9a-f]{32}", path_parts[3] or "") is not None
-        and path_parts[4] == "play"
-    ):
-        # Export URLs are time-limited and HMAC-signed; they do not use browser sessions.
         return await call_next(request)
     if (method, path) == ("GET", "/login"):
         return await call_next(request)
@@ -392,9 +377,6 @@ def enqueue_jarvis_notification(
     job_id: str,
     render_id: str | None = None,
     output_file: str | None = None,
-    filename: str | None = None,
-    play_url: str | None = None,
-    location_url: str | None = None,
 ) -> bool:
     if not jarvis_webhook_configured():
         return False
@@ -411,12 +393,6 @@ def enqueue_jarvis_notification(
         payload["render_id"] = render_id[:64]
     if output_file:
         payload["output_file"] = output_file[:512]
-    if filename:
-        payload["filename"] = filename[:255]
-    if play_url:
-        payload["play_url"] = play_url[:2048]
-    if location_url:
-        payload["location_url"] = location_url[:2048]
 
     now = utc_now()
     with connect_db() as db:
@@ -2625,10 +2601,6 @@ def finalize_render_output(render_id: str, payload: WorkerRenderFinalizeRequest)
     if result is None:
         raise HTTPException(status_code=500, detail="Render output could not be finalized")
     manifest = json.loads(row["output_manifest_json"] or "{}")
-    output_file = str(manifest.get("output_file") or "")
-    filename = PurePosixPath(output_file).name if output_file else ""
-    with connect_db() as db:
-        output_folder = str(read_settings(db).get("output_folder") or OUTPUT_FOLDER)
     enqueue_jarvis_notification(
         event_id=(
             f"savageeditor:{row['job_id']}:{render_id}:completed:"
@@ -2639,10 +2611,7 @@ def finalize_render_output(render_id: str, payload: WorkerRenderFinalizeRequest)
         text="Sir, a new rendered video has been exported.",
         job_id=row["job_id"],
         render_id=render_id,
-        output_file=output_file or None,
-        filename=filename or None,
-        play_url=_export_media_play_url(row["job_id"], render_id),
-        location_url=_output_location_url(output_folder, output_file) if output_file else None,
+        output_file=manifest.get("output_file"),
     )
     return result
 
@@ -2709,213 +2678,6 @@ def report_render_progress(render_id: str, payload: WorkerRenderProgressRequest)
 @app.post("/api/renders/{render_id}/prepared", dependencies=[Depends(require_worker)])
 def report_render_prepared(render_id: str, payload: WorkerRenderPreparedRequest) -> dict[str, Any]:
     return prepare_render_output(render_id, payload)
-
-
-def _export_media_signature(job_id: str, render_id: str, expires: int) -> str:
-    message = f"savage-export:{job_id}:{render_id}:{expires}".encode("utf-8")
-    return hmac.new(auth_gate.session_secret, message, hashlib.sha256).hexdigest()
-
-
-def _export_media_play_url(job_id: str, render_id: str) -> str:
-    if not SAVAGE_PUBLIC_URL.startswith(("https://", "http://")):
-        raise ValueError("SAVAGE_PUBLIC_URL must be an HTTP(S) URL")
-    expires = int(datetime.now(timezone.utc).timestamp()) + EXPORT_MEDIA_LINK_TTL_SECONDS
-    signature = _export_media_signature(job_id, render_id, expires)
-    return (
-        f"{SAVAGE_PUBLIC_URL}/api/exports/{job_id}/{render_id}/play"
-        f"?expires={expires}&signature={signature}"
-    )
-
-
-def _output_location_url(output_folder: str, relative_output: str) -> str | None:
-    normalized = str(output_folder or "").strip().replace("\\", "/").rstrip("/")
-    relative = PurePosixPath(relative_output.replace("\\", "/"))
-    if relative.is_absolute() or any(part in {"", ".", ".."} for part in relative.parts):
-        return None
-    # Open the containing render folder, not the MP4 directly.
-    relative_directory_parts = list(relative.parts[:-1])
-    if normalized.startswith("//"):
-        parts = [part for part in normalized[2:].split("/") if part]
-        if len(parts) < 2:
-            return None
-        host, *share_parts = parts
-        base = "/".join(quote(part, safe="") for part in [*share_parts, *relative_directory_parts])
-        return f"file://{host}/{base}/"
-    if re.match(r"^[A-Za-z]:/", normalized):
-        root = [normalized[:2], *normalized[3:].split("/")]
-        path = "/".join(quote(part, safe="") for part in [*root, *relative_directory_parts] if part)
-        return f"file:///{path}/"
-    if normalized.startswith("/"):
-        root = [part for part in normalized.split("/") if part]
-        path = "/".join(quote(part, safe="") for part in [*root, *relative_directory_parts])
-        return f"file:///{path}/"
-    if normalized.lower().startswith("smb://"):
-        suffix = "/".join(quote(part, safe="") for part in relative_directory_parts)
-        return normalized + ("/" + suffix if suffix else "") + "/"
-    return None
-
-
-@app.post("/api/renders/{render_id}/media", dependencies=[Depends(require_worker)])
-async def upload_render_media(
-    render_id: str,
-    request: Request,
-    worker_id: str = Header(alias="X-Worker-ID"),
-):
-    if not re.fullmatch(r"[0-9a-f]{32}", render_id):
-        raise HTTPException(status_code=404, detail="Render not found")
-    now = utc_now()
-    with connect_db() as db:
-        row = db.execute("SELECT * FROM render_requests WHERE id=?", (render_id,)).fetchone()
-        if (
-            not row or row["status"] != "publishing" or row["claimed_by"] != worker_id
-            or not row["lease_expires_at"] or row["lease_expires_at"] <= now
-            or not row["output_manifest_json"]
-        ):
-            raise HTTPException(status_code=409, detail="Render is not awaiting media upload from this worker")
-        try:
-            manifest = json.loads(row["output_manifest_json"])
-        except (TypeError, json.JSONDecodeError) as exc:
-            raise HTTPException(status_code=409, detail="Render manifest is unreadable") from exc
-        expected_size = int(manifest.get("size_bytes", 0))
-        expected_digest = str(manifest.get("sha256", "")).lower()
-        relative = PurePosixPath(str(manifest.get("output_file", "")).replace("\\", "/"))
-        if (
-            len(relative.parts) != 3 or relative.parts[0] != row["job_id"]
-            or relative.parts[1] != render_id or relative.is_absolute()
-            or any(part in {"", ".", ".."} for part in relative.parts)
-            or relative.suffix.lower() != ".mp4"
-            or not 1024 <= expected_size <= MAX_RENDER_BYTES
-            or not re.fullmatch(r"[0-9a-f]{64}", expected_digest)
-        ):
-            raise HTTPException(status_code=409, detail="Render manifest cannot be used for media storage")
-
-    supplied_size = request.headers.get("content-length")
-    supplied_digest = request.headers.get("x-content-sha256", "").lower()
-    if supplied_size:
-        try:
-            if int(supplied_size) != expected_size:
-                raise HTTPException(status_code=422, detail="Uploaded media size does not match the render manifest")
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail="Invalid Content-Length header") from exc
-    if supplied_digest != expected_digest:
-        raise HTTPException(status_code=422, detail="Uploaded media checksum header does not match the render manifest")
-    content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
-    if content_type != "video/mp4":
-        raise HTTPException(status_code=415, detail="Rendered media must use video/mp4")
-
-    destination_dir = EXPORT_MEDIA_ROOT / row["job_id"] / render_id
-    destination_dir.mkdir(parents=True, exist_ok=True)
-    destination = destination_dir / relative.name
-    temporary = destination_dir / f".{relative.name}.{uuid.uuid4().hex}.tmp"
-    digest = hashlib.sha256()
-    written = 0
-    try:
-        with temporary.open("wb") as handle:
-            async for chunk in request.stream():
-                if not chunk:
-                    continue
-                written += len(chunk)
-                if written > expected_size or written > MAX_RENDER_BYTES:
-                    raise HTTPException(status_code=413, detail="Rendered media exceeded its verified size")
-                digest.update(chunk)
-                handle.write(chunk)
-            handle.flush()
-            os.fsync(handle.fileno())
-        if written != expected_size or digest.hexdigest() != expected_digest:
-            raise HTTPException(status_code=422, detail="Uploaded media failed size or SHA-256 verification")
-        os.replace(temporary, destination)
-    except Exception:
-        temporary.unlink(missing_ok=True)
-        raise
-    return {"status": "stored", "size_bytes": written, "sha256": expected_digest}
-
-
-def _iter_export_file(path: Path, start: int, length: int, chunk_size: int = 1024 * 1024):
-    with path.open("rb") as handle:
-        handle.seek(start)
-        remaining = length
-        while remaining > 0:
-            chunk = handle.read(min(chunk_size, remaining))
-            if not chunk:
-                break
-            remaining -= len(chunk)
-            yield chunk
-
-
-@app.get("/api/exports/{job_id}/{render_id}/play")
-def play_export(
-    job_id: str,
-    render_id: str,
-    request: Request,
-    expires: int,
-    signature: str,
-):
-    now = int(datetime.now(timezone.utc).timestamp())
-    if (
-        not re.fullmatch(r"[0-9a-f]{24}", job_id)
-        or not re.fullmatch(r"[0-9a-f]{32}", render_id)
-        or expires < now
-        or expires > now + EXPORT_MEDIA_LINK_TTL_SECONDS + 60
-        or not hmac.compare_digest(signature, _export_media_signature(job_id, render_id, expires))
-    ):
-        raise HTTPException(status_code=403, detail="Export playback link is invalid or expired")
-    with connect_db() as db:
-        row = db.execute(
-            "SELECT status, job_id, output_manifest_json FROM render_requests WHERE id=? AND job_id=?",
-            (render_id, job_id),
-        ).fetchone()
-    if not row or row["status"] != "completed" or not row["output_manifest_json"]:
-        raise HTTPException(status_code=404, detail="Completed export not found")
-    try:
-        manifest = json.loads(row["output_manifest_json"])
-        relative = PurePosixPath(str(manifest.get("output_file", "")).replace("\\", "/"))
-    except (TypeError, json.JSONDecodeError):
-        raise HTTPException(status_code=404, detail="Export manifest is unreadable")
-    if (
-        len(relative.parts) != 3 or relative.parts[0] != job_id or relative.parts[1] != render_id
-        or relative.is_absolute() or any(part in {"", ".", ".."} for part in relative.parts)
-        or relative.suffix.lower() != ".mp4"
-    ):
-        raise HTTPException(status_code=404, detail="Export media path is invalid")
-    media_root = EXPORT_MEDIA_ROOT.resolve()
-    path = (media_root / job_id / render_id / relative.name).resolve()
-    if not path.is_relative_to(media_root) or not path.is_file():
-        raise HTTPException(status_code=404, detail="Playable export is unavailable")
-    size = path.stat().st_size
-    if size != int(manifest.get("size_bytes", 0)):
-        raise HTTPException(status_code=409, detail="Stored export no longer matches its verified size")
-
-    headers = {
-        "Accept-Ranges": "bytes",
-        "Cache-Control": "private, no-store",
-        "Content-Disposition": f'inline; filename="{relative.name}"',
-    }
-    range_header = request.headers.get("range")
-    start, end, status_code = 0, size - 1, 200
-    if range_header:
-        match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header.strip())
-        if not match or (not match.group(1) and not match.group(2)):
-            return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
-        if match.group(1):
-            start = int(match.group(1))
-            end = int(match.group(2)) if match.group(2) else size - 1
-        else:
-            suffix_length = int(match.group(2))
-            start = max(0, size - suffix_length)
-            end = size - 1
-        if start >= size or end < start:
-            return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
-        end = min(end, size - 1)
-        status_code = 206
-        headers["Content-Range"] = f"bytes {start}-{end}/{size}"
-    length = end - start + 1
-    headers["Content-Length"] = str(length)
-    return StreamingResponse(
-        _iter_export_file(path, start, length),
-        status_code=status_code,
-        media_type="video/mp4",
-        headers=headers,
-    )
 
 
 @app.post("/api/renders/{render_id}/finalize", dependencies=[Depends(require_worker)])
