@@ -162,7 +162,7 @@ class CreativeReviewTests(unittest.TestCase):
     def test_preview_upload_requires_current_worker_lease_and_mp4(self):
         preview = self.request_preview()
         with self.assertRaises(HTTPException) as unclaimed:
-            main.save_preview_bytes(preview["id"], self.worker_id, b"not an mp4 payload")
+            main.save_preview_bytes(preview["id"], self.worker_id, b"\\x00\\x00\\x00\\x18ftypisom\\x00\\x00\\x00\\x00")
         self.assertEqual(unclaimed.exception.status_code, 409)
 
         main.claim_next_preview(main.WorkerPreviewClaimRequest(worker_id=self.worker_id))
