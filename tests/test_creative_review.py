@@ -166,12 +166,11 @@ class CreativeReviewTests(unittest.TestCase):
         self.assertEqual(result["status"], "ready")
 
     def make_all_previews_ready(self):
-        previews = [
-            self.request_preview(candidate_id)
-            for candidate_id in ["H001", "H002", "H003"]
-        ]
-        for preview in previews:
+        previews = []
+        for candidate_id in ["H001", "H002", "H003"]:
+            preview = self.request_preview(candidate_id)
             self.make_preview_ready(preview)
+            previews.append(preview)
         return previews
 
     def test_preview_request_uses_exact_plan_cut_bounds(self):
@@ -200,6 +199,15 @@ class CreativeReviewTests(unittest.TestCase):
             self.request_preview("H001")
         self.assertEqual(outdated.exception.status_code, 409)
         self.assertIn("regenerate", outdated.exception.detail)
+        with self.assertRaises(HTTPException) as outdated_approval:
+            main.update_job_creative_plan_approval(
+                self.job_id,
+                main.CreativePlanApprovalRequest(
+                    decision="approved",
+                    reviewed_candidate_ids=["H001", "H002", "H003"],
+                ),
+            )
+        self.assertEqual(outdated_approval.exception.status_code, 409)
 
     def test_worker_claims_and_completes_preview(self):
         preview = self.request_preview()
