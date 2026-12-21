@@ -44,6 +44,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "render_quality": "1080x1920",
     "max_parallel_jobs": 1,
     "output_profiles": ["tiktok", "youtube_shorts"],
+    "production_mode": "assisted",
+    "music_enabled": True,
+    "music_library_folder": "/media/music",
+    "music_selection_count": 3,
 }
 
 app = FastAPI(
@@ -302,6 +306,10 @@ class SettingsUpdate(BaseModel):
     render_quality: str | None = None
     max_parallel_jobs: int | None = Field(default=None, ge=1, le=1)
     output_profiles: list[str] | None = None
+    production_mode: Literal["assisted", "autonomous"] | None = None
+    music_enabled: bool | None = None
+    music_library_folder: str | None = Field(default=None, max_length=1024)
+    music_selection_count: int | None = Field(default=None, ge=1, le=3)
 
 
 class CreativePlanApprovalRequest(BaseModel):
@@ -1853,6 +1861,11 @@ def update_settings(payload: SettingsUpdate) -> dict[str, Any]:
         valid = {"tiktok", "youtube_shorts"}
         if not values["output_profiles"] or not set(values["output_profiles"]).issubset(valid):
             raise HTTPException(status_code=422, detail="Choose TikTok and/or YouTube Shorts")
+    if "music_library_folder" in values:
+        folder = values["music_library_folder"].strip()
+        if not folder:
+            raise HTTPException(status_code=422, detail="Music library folder cannot be empty")
+        values["music_library_folder"] = folder
     with connect_db() as db:
         for key, value in values.items():
             db.execute(
