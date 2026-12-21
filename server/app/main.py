@@ -1633,8 +1633,8 @@ def advance_autonomous_workflow(payload: AutonomousAdvanceRequest) -> dict[str, 
             enqueue_jarvis_notification(
                 event_id=f"savageeditor:{job_id}:autonomous-failed:{failed_attempt}",
                 status="failed",
-                title="SavageEditor needs attention",
-                text="SavageEditor could not automatically prepare this recording. Check the dashboard for the failure details.",
+                title="Preparation failed",
+                text="Sir, I couldn't prepare that recording. The dashboard has the details.",
                 job_id=job_id,
             )
         if isinstance(exc, HTTPException):
@@ -1662,8 +1662,8 @@ def advance_autonomous_workflow(payload: AutonomousAdvanceRequest) -> dict[str, 
             enqueue_jarvis_notification(
                 event_id=f"savageeditor:{job_id}:autonomous-failed:{failed_attempt}",
                 status="failed",
-                title="SavageEditor needs attention",
-                text="SavageEditor could not automatically prepare this recording. Check the dashboard for the failure details.",
+                title="Preparation failed",
+                text="Sir, I couldn't prepare that recording. The dashboard has the details.",
                 job_id=job_id,
             )
         return {"status": "failed", "job_id": job_id, "error": detail[:500]}
@@ -2607,8 +2607,8 @@ def finalize_render_output(render_id: str, payload: WorkerRenderFinalizeRequest)
             f"{hashlib.sha256(now.encode('utf-8')).hexdigest()[:12]}"
         ),
         status="completed",
-        title="SavageEditor export ready",
-        text="Your SavageEditor export is ready.",
+        title="Export ready",
+        text="Sir, your export is ready.",
         job_id=row["job_id"],
         render_id=render_id,
         output_file=manifest.get("output_file"),
@@ -2647,8 +2647,8 @@ def fail_render_request(render_id: str, payload: WorkerRenderFailureRequest) -> 
             f"{hashlib.sha256(now.encode('utf-8')).hexdigest()[:12]}"
         ),
         status="failed",
-        title="SavageEditor render failed",
-        text="SavageEditor could not complete an export. Check the dashboard for the failure details.",
+        title="Export failed",
+        text="Sir, the export failed. The dashboard has the details.",
         job_id=row["job_id"],
         render_id=render_id,
     )
