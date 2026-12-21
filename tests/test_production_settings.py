@@ -83,10 +83,29 @@ class ProductionSettingsTests(unittest.TestCase):
         self.assertEqual(result["music_library_folder"], "/mnt/shared-pve/gameplay-channel/music")
         self.assertEqual(result["music_selection_count"], 2)
 
-    def test_music_library_folder_cannot_be_blank(self):
-        with self.assertRaises(HTTPException) as raised:
-            main.update_settings(main.SettingsUpdate(music_library_folder="   "))
-        self.assertEqual(raised.exception.status_code, 422)
+    def test_storage_paths_cannot_be_blank(self):
+        for field in ("raw_folder", "output_folder", "music_library_folder"):
+            with self.subTest(field=field):
+                with self.assertRaises(HTTPException) as raised:
+                    main.update_settings(main.SettingsUpdate(**{field: "   "}))
+                self.assertEqual(raised.exception.status_code, 422)
+
+    def test_storage_paths_persist_after_update(self):
+        raw = r"//shared-pve.local/shared/gameplay-channel/raw"
+        output = r"//shared-pve.local/shared/gameplay-channel/output"
+        result = main.update_settings(main.SettingsUpdate(
+            raw_folder=raw,
+            output_folder=output,
+            target_duration="60",
+        ))
+        self.assertEqual(result["raw_folder"], raw)
+        self.assertEqual(result["output_folder"], output)
+        self.assertEqual(result["target_duration"], "60")
+        with main.connect_db() as db:
+            stored = main.read_settings(db)
+        self.assertEqual(stored["raw_folder"], raw)
+        self.assertEqual(stored["output_folder"], output)
+        self.assertEqual(stored["target_duration"], "60")
 
     def test_music_selection_count_is_limited_to_one_through_three(self):
         with self.assertRaises(ValueError):
