@@ -29,6 +29,9 @@ PLAN_JSON_SCHEMA: dict[str, Any] = {
         "creative_direction": {"type": "string"},
         "clips": {
             "type": "array",
+            "description": "A non-empty sequence of distinct gameplay clips within the requested clip-count bounds.",
+            "minItems": 1,
+            "maxItems": MAX_PLAN_CLIPS,
             "items": {
                 "type": "object",
                 "additionalProperties": False,
@@ -174,6 +177,8 @@ def validate_edit_plan(
     target_platforms: list[str],
     output_resolution: str,
     target_duration_seconds: int = 60,
+    minimum_clip_count: int = 1,
+    maximum_clip_count: int = MAX_PLAN_CLIPS,
 ) -> dict[str, Any]:
     """Reject model output that references unknown candidates or invents source timecodes."""
     if not isinstance(raw_plan, dict):
@@ -189,8 +194,15 @@ def validate_edit_plan(
     }
 
     clips = raw_plan.get("clips")
-    if not isinstance(clips, list) or not 1 <= len(clips) <= MAX_PLAN_CLIPS:
-        raise CreativeDirectorError(f"Creative plan must contain between 1 and {MAX_PLAN_CLIPS} clips")
+    if not isinstance(clips, list):
+        raise CreativeDirectorError(
+            f"Creative plan clips must be an array containing {minimum_clip_count} to {maximum_clip_count} clips"
+        )
+    if not minimum_clip_count <= len(clips) <= maximum_clip_count:
+        raise CreativeDirectorError(
+            f"Creative plan must contain between {minimum_clip_count} and {maximum_clip_count} clips; "
+            f"received {len(clips)}"
+        )
 
     validated_clips: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
@@ -479,6 +491,12 @@ def generate_edit_plan(
     if target_duration_seconds not in {45, 60}:
         target_duration_seconds = 60
 
+    minimum_clip_count = min(3, evidence["candidate_count"])
+    maximum_clip_count = min(MAX_PLAN_CLIPS, evidence["candidate_count"])
+    response_schema = json.loads(json.dumps(PLAN_JSON_SCHEMA))
+    response_schema["properties"]["clips"]["minItems"] = minimum_clip_count
+    response_schema["properties"]["clips"]["maxItems"] = maximum_clip_count
+
     autonomous_mode = settings.get("production_mode") == "autonomous"
     workflow_instructions = (
         "This run uses fully autonomous production. Do not describe the plan as a human-editor draft, "
@@ -496,7 +514,8 @@ def generate_edit_plan(
         "Create a concise, coherent edit plan using only the supplied candidate evidence. "
         "Do not invent gameplay actions, outcomes, dialogue, or visual details that are not present in the evidence. "
         "OCR labels can be wrong and confidence scores are heuristic; express uncertainty in rationale when appropriate. "
-        "Select the strongest 3 to 6 distinct candidates when enough evidence exists. Prioritize meaningful MLBB multi-kill events when supported, "
+        f"Select between {minimum_clip_count} and {maximum_clip_count} distinct candidates. Never return an empty clips array or more clips than requested. "
+        "Prioritize meaningful MLBB multi-kill events when supported, "
         "then corroborated kill-feed cues, audio/scene evidence and narrative flow. Avoid repetitive events and weak filler. "
         "For each clip, choose a tight source range strictly inside that candidate's source window, centered on the evidence peak; "
         "each clip must be 4 to 18 seconds. The complete sequence must total at least 80 percent of the requested runtime and must never exceed it. "
@@ -523,6 +542,7 @@ def generate_edit_plan(
         },
         "constraints": [
             "Use only supplied candidate IDs and timestamp ranges.",
+            f"Return between {minimum_clip_count} and {maximum_clip_count} distinct clips in the clips array.",
             "Use timestamps relative to the original recording.",
             "Keep the complete sequence within the selected target runtime and at least 80 percent of that runtime.",
             "Keep every individual cut between 4 and 18 seconds; prefer tight 8 to 14 second selections around the evidence peak.",
@@ -536,62 +556,103 @@ def generate_edit_plan(
             ]),
         ],
     }
-    request_body = {
-        "model": model or "openrouter/auto",
-        "temperature": 0.2,
-        "max_tokens": 6000,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
-        ],
-        "response_format": {
-            "type": "json_schema",
-            "json_schema": {
-                "name": "savage_editor_edit_plan",
-                "strict": True,
-                "schema": PLAN_JSON_SCHEMA,
-            },
-        },
-        "provider": {"require_parameters": True},
-        "plugins": [{"id": "response-healing"}],
-    }
-    request = Request(
-        OPENROUTER_CHAT_URL,
-        data=json.dumps(request_body).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-            "HTTP-Referer": "https://util.pve.ikoyski.top:9449",
-            "X-OpenRouter-Title": "SavageEditor",
-        },
-        method="POST",
-    )
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
+    ]
     request_opener = opener or urlopen
-    try:
-        with request_opener(request, timeout=90) as response:
-            response_payload = json.loads(response.read().decode("utf-8"))
-    except HTTPError as exc:
-        detail = exc.read(1200).decode("utf-8", errors="replace")
-        raise CreativeDirectorError(
-            f"OpenRouter returned HTTP {exc.code}: {detail[:900]}"
-        ) from exc
-    except (URLError, TimeoutError, OSError) as exc:
-        raise CreativeDirectorError(f"OpenRouter request failed: {type(exc).__name__}") from exc
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise CreativeDirectorError("OpenRouter returned an unreadable response") from exc
+    response_payload: dict[str, Any] | None = None
+    validated_plan: dict[str, Any] | None = None
+    usage_totals: dict[str, int | float] = {}
 
-    content = _extract_message_content(response_payload)
-    first_choice = response_payload["choices"][0]
-    finish_reason = first_choice.get("finish_reason") if isinstance(first_choice, dict) else None
-    raw_plan = _parse_json_object(content, finish_reason=finish_reason)
+    for attempt in range(2):
+        request_body = {
+            "model": model or "openrouter/auto",
+            "temperature": 0.2,
+            "max_tokens": 6000,
+            "messages": messages,
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "savage_editor_edit_plan",
+                    "strict": True,
+                    "schema": response_schema,
+                },
+            },
+            "provider": {"require_parameters": True},
+            "plugins": [{"id": "response-healing"}],
+        }
+        request = Request(
+            OPENROUTER_CHAT_URL,
+            data=json.dumps(request_body).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+                "HTTP-Referer": "https://util.pve.ikoyski.top:9449",
+                "X-OpenRouter-Title": "SavageEditor",
+            },
+            method="POST",
+        )
+        try:
+            with request_opener(request, timeout=90) as response:
+                response_payload = json.loads(response.read().decode("utf-8"))
+        except HTTPError as exc:
+            detail = exc.read(1200).decode("utf-8", errors="replace")
+            raise CreativeDirectorError(
+                f"OpenRouter returned HTTP {exc.code}: {detail[:900]}"
+            ) from exc
+        except (URLError, TimeoutError, OSError) as exc:
+            raise CreativeDirectorError(f"OpenRouter request failed: {type(exc).__name__}") from exc
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise CreativeDirectorError("OpenRouter returned an unreadable response") from exc
 
-    validated_plan = validate_edit_plan(
-        raw_plan,
-        analysis_report,
-        target_platforms,
-        output_resolution,
-        target_duration_seconds,
-    )
+        content = _extract_message_content(response_payload)
+        first_choice = response_payload["choices"][0]
+        finish_reason = first_choice.get("finish_reason") if isinstance(first_choice, dict) else None
+        raw_plan = _parse_json_object(content, finish_reason=finish_reason)
+
+        usage = response_payload.get("usage", {})
+        if isinstance(usage, dict):
+            for key in ("prompt_tokens", "completion_tokens", "total_tokens", "cost"):
+                value = usage.get(key)
+                if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value)):
+                    usage_totals[key] = usage_totals.get(key, 0) + value
+
+        try:
+            validated_plan = validate_edit_plan(
+                raw_plan,
+                analysis_report,
+                target_platforms,
+                output_resolution,
+                target_duration_seconds,
+                minimum_clip_count,
+                maximum_clip_count,
+            )
+            break
+        except CreativeDirectorError as exc:
+            clips = raw_plan.get("clips") if isinstance(raw_plan, dict) else None
+            count_is_invalid = (
+                not isinstance(clips, list)
+                or not minimum_clip_count <= len(clips) <= maximum_clip_count
+            )
+            if attempt != 0 or not count_is_invalid:
+                raise
+            messages = messages + [
+                {"role": "assistant", "content": content},
+                {
+                    "role": "user",
+                    "content": (
+                        "Correct the previous JSON edit plan. Its clips array violated the required count: "
+                        f"{exc}. Return a complete corrected JSON object with between {minimum_clip_count} "
+                        f"and {maximum_clip_count} distinct clips. Use only the supplied candidate IDs and "
+                        "their source windows. Do not omit the clips array, return an empty array, or exceed "
+                        "the maximum. Preserve the other valid plan details where possible."
+                    ),
+                },
+            ]
+
+    if response_payload is None or validated_plan is None:
+        raise CreativeDirectorError("OpenRouter did not return a valid creative plan after the corrective attempt")
     if autonomous_mode:
         prune_weak_audio_only_clips(validated_plan)
         validated_plan["approval_mode"] = "autonomous_machine"
@@ -622,18 +683,15 @@ def generate_edit_plan(
         validated_plan["human_approval_required"] = True
         validated_plan["approval_required"] = True
         validated_plan["approval_status"] = "pending_human_review"
-    usage = response_payload.get("usage", {})
     usage_summary: dict[str, Any] = {}
-    if isinstance(usage, dict):
-        for source_key, target_key in (
-            ("prompt_tokens", "prompt_tokens"),
-            ("completion_tokens", "completion_tokens"),
-            ("total_tokens", "total_tokens"),
-            ("cost", "cost_usd"),
-        ):
-            value = usage.get(source_key)
-            if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value)):
-                usage_summary[target_key] = value
+    for source_key, target_key in (
+        ("prompt_tokens", "prompt_tokens"),
+        ("completion_tokens", "completion_tokens"),
+        ("total_tokens", "total_tokens"),
+        ("cost", "cost_usd"),
+    ):
+        if source_key in usage_totals:
+            usage_summary[target_key] = usage_totals[source_key]
 
     return {
         "schema_version": PLAN_SCHEMA_VERSION,
