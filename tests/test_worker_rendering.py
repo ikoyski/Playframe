@@ -113,6 +113,20 @@ class WorkerRendererTests(unittest.TestCase):
         self.assertTrue(any("concat" in command for command in ffmpeg_calls))
         self.assertTrue(progress)
 
+    def test_worker_does_not_claim_render_without_shared_output_mount(self):
+        from savage_worker import agent
+
+        worker = agent.Worker.__new__(agent.Worker)
+        worker.output_dir = self.scratch / "output"
+        worker.output_dir.mkdir()
+        calls = []
+        worker.request = lambda *args, **kwargs: calls.append((args, kwargs))
+
+        with patch.object(agent.os.path, "ismount", return_value=False):
+            worker.process_one_render()
+
+        self.assertEqual(calls, [])
+
     def test_nvenc_failure_falls_back_to_cpu_encoder(self):
         seen = []
         def fake_run(command, **kwargs):
