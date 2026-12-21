@@ -608,6 +608,14 @@
         const usage = record && record.usage ? record.usage : {};
         const previews = Array.isArray(job.previews) ? job.previews : [];
         const approval = job.creative_plan_approval || "pending";
+        const machineDecision = job.creative_plan_machine_decision || null;
+        const machineApproved = !!(machineDecision && machineDecision.decision === "approved"
+          && job.autonomous_status !== "failed");
+        const autoMode = settings.production_mode === "autonomous";
+        const autonomousStatus = String(job.autonomous_status || "idle").replaceAll("_", " ");
+        const musicSegments = plan && plan.music_selection && Array.isArray(plan.music_selection.segments)
+          ? plan.music_selection.segments
+          : [];
         const clips = plan && Array.isArray(plan.clips) ? plan.clips : [];
         const targetDuration = Number(settings.target_duration || "60");
         const clipDurations = clips.map(clip => {
@@ -626,20 +634,34 @@
           && plannedRuntime <= targetDuration + 0.5;
         const candidatesAvailable = Array.isArray((job.analysis_report || {}).candidates)
           && job.analysis_report.candidates.length > 0;
-        const planButton = configured
-          ? (plan ? "Regenerate draft" : "Generate edit plan")
-          : "OpenRouter not configured";
+        const planButton = autoMode
+          ? "Managed by Autonomous mode"
+          : configured
+            ? (plan ? "Regenerate draft" : "Generate edit plan")
+            : "OpenRouter not configured";
         const stateLabel = plan && !planCurrent
           ? "Regenerate / older policy"
-          : approval === "approved"
-            ? (settings.rendering_enabled ? "Approved / render enabled" : "Approved / render disabled")
-            : approval === "rejected" ? "Changes requested" : "Draft / review required";
+          : machineApproved
+            ? (job.autonomous_status === "completed" ? "Autonomous / export verified"
+              : job.autonomous_status === "rendering" ? "Autonomous / rendering"
+              : job.autonomous_status === "render_queued" ? "Autonomous / queued"
+              : settings.rendering_enabled ? "Machine approved / render enabled" : "Machine approved / render locked")
+            : approval === "approved"
+              ? (settings.rendering_enabled ? "Human approved / render enabled" : "Human approved / render locked")
+              : approval === "rejected" ? "Changes requested" : "Draft / review required";
         const status = plan ? '<span class="creative-state">' + esc(stateLabel) + '</span>' : "";
-        const statusText = configured
-          ? (plan ? "Saved " + formatDate(record.generated_at) : "No draft saved")
-          : "Configure OpenRouter to generate a draft";
+        const statusText = autoMode
+          ? (plan ? "Autonomous · " + esc(autonomousStatus) + " · saved " + formatDate(record.generated_at)
+              : "Waiting for automatic plan generation")
+          : configured
+            ? (plan ? "Saved " + formatDate(record.generated_at) : "No draft saved")
+            : "Configure OpenRouter to generate a draft";
         let body = candidatesAvailable
-          ? '<div class="creative-empty"><strong>Ready for creative direction</strong>The AI will select up to six distinct candidates and propose a sequence targeting ' + esc(settings.target_duration || "60") + ' seconds. Nothing will render automatically.</div>'
+          ? '<div class="creative-empty"><strong>' + (autoMode ? "Autonomous planning enabled" : "Ready for creative direction") + '</strong>' +
+            (autoMode
+              ? 'The laptop worker will generate and validate a plan automatically. Machine approval is recorded separately from human review.'
+              : 'The AI will select up to six distinct candidates and propose a sequence targeting ' + esc(settings.target_duration || "60") + ' seconds. Nothing will render automatically.') +
+            '</div>'
           : '<div class="creative-empty"><strong>No highlight candidates detected</strong>Regenerate highlights to run local gameplay analysis again before requesting an edit plan.</div>';
 
         if (plan) {
@@ -692,7 +714,8 @@
               (planCurrent
                 ? '<div class="caption-editor"><label for="caption-' + esc(job.id) + '-' + esc(clip.candidate_id) + '">Caption overlay</label><div class="caption-editor-row"><input id="caption-' + esc(job.id) + '-' + esc(clip.candidate_id) + '" type="text" maxlength="180" data-caption-input data-caption-job="' + esc(job.id) + '" data-caption-candidate="' + esc(clip.candidate_id) + '" data-caption-version="' + esc(reviewVersion) + '" value="' + esc(clip.caption_overlay || "") + '" aria-label="Caption overlay for ' + esc(clip.candidate_id) + '"><button class="caption-save-button" type="button" data-save-caption data-caption-job="' + esc(job.id) + '" data-caption-candidate="' + esc(clip.candidate_id) + '" data-caption-version="' + esc(reviewVersion) + '">Save caption</button></div><span class="caption-note">Leave blank to omit the caption. Saving requires plan reapproval but keeps this source-cut review.</span></div>'
                 : '') +
-              '<label class="review-check"><input type="checkbox" data-reviewed-job="' + esc(job.id) + '" data-reviewed-version="' + esc(reviewVersion) + '" data-reviewed-candidate="' + esc(clip.candidate_id) + '"' + (planCurrent && previewReady && approval === "pending" ? "" : " disabled") + (checked ? " checked" : "") + '> I reviewed this exact source cut</label>' +
+              (machineApproved ? '' :
+                '<label class="review-check"><input type="checkbox" data-reviewed-job="' + esc(job.id) + '" data-reviewed-version="' + esc(reviewVersion) + '" data-reviewed-candidate="' + esc(clip.candidate_id) + '"' + (planCurrent && previewReady && approval === "pending" ? "" : " disabled") + (checked ? " checked" : "") + '> I reviewed this exact source cut</label>') +
               '</article>';
           }).join("");
           const hashtags = Array.isArray(plan.hashtags) ? plan.hashtags.join(" ") : "";
@@ -708,7 +731,17 @@
             || reviewedCuts.has(job.id + ":" + String(job.creative_plan_updated_at || record.generated_at || "") + ":" + clip.candidate_id)
           );
           let approvalMarkup = "";
-          if (!planCurrent) {
+          if (machineApproved) {
+            const selectedMusic = musicSegments.map(item => esc(item.title || item.relative_path)).join(" · ");
+            approvalMarkup = '<div class="approval-bar"><div class="approval-note"><strong>Autonomous machine approval recorded.</strong> ' +
+              'Human review was not represented or fabricated. The validated plan is tied to its machine decision and current source-analysis version.' +
+              (selectedMusic ? '<br><strong>Automatic music placement:</strong> ' + selectedMusic : '') +
+              (job.autonomous_status === "approved_waiting_render" && !settings.rendering_enabled
+                ? '<br><strong>Waiting on server safety lock.</strong> The plan will queue automatically when final rendering is enabled.'
+                : '') +
+              (job.autonomous_error ? '<br><strong>Autonomous error:</strong> ' + esc(job.autonomous_error) : '') +
+              '</div></div>';
+          } else if (!planCurrent) {
             approvalMarkup = '<div class="approval-bar"><div class="approval-note"><strong>This saved draft predates the current creative-effects rules.</strong> Regenerate it to review the visual treatments and transitions before previews or approval are available.</div></div>';
           } else if (approval === "approved") {
             approvalMarkup = '<div class="approval-bar"><div class="approval-note"><strong>Human review recorded.</strong> This approval is tied to this exact plan version and its reviewed previews.</div></div>';
@@ -722,10 +755,12 @@
           const renders = Array.isArray(job.renders) ? job.renders : [];
           const latestRender = renders.length ? renders[0] : null;
           let renderMarkup = "";
-          if (!planCurrent || approval !== "approved") {
+          if (!planCurrent || (!machineApproved && approval !== "approved")) {
             renderMarkup = '<div class="render-bar"><div class="render-note"><strong>Final rendering</strong>A current approved plan with all reviewed previews is required before a render can be queued.</div><span class="render-state">Awaiting approval</span></div>';
           } else if (!settings.rendering_enabled) {
-            renderMarkup = '<div class="render-bar"><div class="render-note"><strong>Final rendering is disabled</strong>The server safety switch SAVAGE_RENDERING_ENABLED is off. Approval is saved, but the worker cannot claim or render this plan.</div><span class="render-state">Disabled by server</span></div>';
+            renderMarkup = '<div class="render-bar"><div class="render-note"><strong>Final rendering is disabled</strong>The server safety switch SAVAGE_RENDERING_ENABLED is off. ' +
+              (machineApproved ? 'The machine-approved plan is saved and will queue automatically when the safety lock is enabled.' : 'Human approval is saved, but the worker cannot claim or render this plan.') +
+              '</div><span class="render-state">Disabled by server</span></div>';
           } else if (latestRender && latestRender.status === "completed") {
             const manifest = latestRender.output_manifest || {};
             renderMarkup = '<div class="render-bar"><div class="render-note"><strong>Render completed · ' + esc(manifest.resolution || "") + '</strong>' +
@@ -768,7 +803,7 @@
           (job.staged_path && job.source_sha256
             ? '<button class="creative-button" type="button" data-regenerate-highlights="' + esc(job.id) + '">Regenerate highlights ↻</button>'
             : '') +
-          '<button class="creative-button" type="button" data-create-plan="' + esc(job.id) + '"' + (configured && candidatesAvailable ? "" : " disabled") + '>' + esc(planButton) + ' →</button>' +
+          '<button class="creative-button" type="button" data-create-plan="' + esc(job.id) + '"' + (configured && candidatesAvailable && !autoMode ? "" : " disabled") + '>' + esc(planButton) + ' →</button>' +
           '<span class="creative-status" id="creative-status-' + esc(job.id) + '" role="status"></span></div></div>' +
           body +
           '</article>';
@@ -801,6 +836,7 @@
       const renderStatus = String(latestRender && latestRender.status || "").toLowerCase();
       const isRenderStep = !!latestJob && (
         latestJob.creative_plan_approval === "approved" ||
+        !!(latestJob.creative_plan_machine_decision && latestJob.creative_plan_machine_decision.decision === "approved") ||
         ["queued","rendering","publishing","completed"].includes(renderStatus)
       );
       const nextStep = isRenderStep ? "render" : currentPlan ? "draft" : "analysis";
