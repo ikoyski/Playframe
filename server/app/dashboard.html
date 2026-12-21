@@ -609,7 +609,7 @@
         const previews = Array.isArray(job.previews) ? job.previews : [];
         const approval = job.creative_plan_approval || "pending";
         const machineDecision = job.creative_plan_machine_decision || null;
-        const machineApproved = !!(machineDecision && machineDecision.decision === "approved"
+        const machineApproved = !!(autoMode && machineDecision && machineDecision.decision === "approved"
           && machineDecision.plan_updated_at === job.creative_plan_updated_at);
         const autoMode = settings.production_mode === "autonomous";
         const autonomousStatus = String(job.autonomous_status || "idle").replaceAll("_", " ");
