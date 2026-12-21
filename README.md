@@ -37,7 +37,7 @@ See [docs/architecture.md](docs/architecture.md) and [docs/roadmap.md](docs/road
 GitHub Actions builds and publishes two images to Docker Hub:
 
 - `ikoyski/savage-editor-server` — util-pve control plane and dashboard.
-- `ikoyski/savage-editor-worker` — laptop-side scanner and future rendering worker.
+- `ikoyski/savage-editor-worker` — laptop-side scanner, analyzer, preview worker and approval-gated renderer.
 
 Each successful push to `main` publishes `latest`, `main`, and `sha-<short-commit>` tags. Pull requests build both images for validation without publishing them.
 
