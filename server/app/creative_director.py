@@ -15,6 +15,8 @@ MAX_PLAN_CLIPS = 6
 MIN_CLIP_SECONDS = 4.0
 MAX_CLIP_SECONDS = 18.0
 LOW_CONFIDENCE_AUDIO_ONLY_THRESHOLD = 0.55
+CREATIVE_PLAN_COMPLETION_TOKENS = 12000
+CREATIVE_PLAN_RETRY_COMPLETION_TOKENS = 18000
 
 
 class CreativeDirectorError(RuntimeError):
@@ -25,8 +27,8 @@ PLAN_JSON_SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
     "properties": {
-        "plan_title": {"type": "string"},
-        "creative_direction": {"type": "string"},
+        "plan_title": {"type": "string", "maxLength": 100},
+        "creative_direction": {"type": "string", "maxLength": 450},
         "clips": {
             "type": "array",
             "description": "A non-empty sequence of distinct gameplay clips within the requested clip-count bounds.",
@@ -38,15 +40,15 @@ PLAN_JSON_SCHEMA: dict[str, Any] = {
                 "properties": {
                     "candidate_id": {"type": "string"},
                     "order": {"type": "integer"},
-                    "clip_title": {"type": "string"},
-                    "hook": {"type": "string"},
+                    "clip_title": {"type": "string", "maxLength": 80},
+                    "hook": {"type": "string", "maxLength": 120},
                     "source_start_seconds": {"type": "number"},
                     "source_end_seconds": {"type": "number"},
-                    "rationale": {"type": "string"},
-                    "pacing": {"type": "string"},
-                    "caption_overlay": {"type": "string"},
-                    "sound_design": {"type": "string"},
-                    "transition": {"type": "string"},
+                    "rationale": {"type": "string", "maxLength": 240},
+                    "pacing": {"type": "string", "maxLength": 140},
+                    "caption_overlay": {"type": "string", "maxLength": 80},
+                    "sound_design": {"type": "string", "maxLength": 160},
+                    "transition": {"type": "string", "maxLength": 100},
                     "transition_effect": {"type": "string", "enum": ["cut", "crossfade", "flash", "wipe", "dip_to_black"]},
                     "visual_effect": {"type": "string", "enum": ["clean", "punch", "cinematic"]},
                 },
@@ -67,15 +69,17 @@ PLAN_JSON_SCHEMA: dict[str, Any] = {
                 ],
             },
         },
-        "closing_card": {"type": "string"},
-        "post_caption": {"type": "string"},
+        "closing_card": {"type": "string", "maxLength": 120},
+        "post_caption": {"type": "string", "maxLength": 320},
         "hashtags": {
             "type": "array",
-            "items": {"type": "string"},
+            "maxItems": 8,
+            "items": {"type": "string", "maxLength": 40},
         },
         "review_notes": {
             "type": "array",
-            "items": {"type": "string"},
+            "maxItems": 6,
+            "items": {"type": "string", "maxLength": 180},
         },
     },
     "required": [
@@ -522,7 +526,9 @@ def generate_edit_plan(
         f"The requested total runtime is {target_duration_seconds} seconds. "
         "Prefer 8 to 14 second cuts, using longer holds only when the supplied window supports a sustained moment. "
         "Arrange selected clips in a compelling sequence, not necessarily source order. "
-        "Write a strong opening hook and short readable overlays. For each clip, select visual_effect "
+        "Write a strong opening hook and short readable overlays. Keep each clip rationale to one short sentence, "
+        "pacing and sound-design notes to one short phrase, and avoid repeating information across fields. "
+        "For each clip, select visual_effect "
         "from clean, punch, cinematic and transition_effect from cut, crossfade, flash, wipe, dip_to_black. "
         "Use clean when evidence is uncertain; use punch sparingly for strong action; never crop gameplay or obscure the HUD. "
         "Sound-design text is a production note only; preserve source audio and do not request copyrighted music. "
@@ -549,6 +555,7 @@ def generate_edit_plan(
             "Do not create a clip from scene-change evidence alone if it has no candidate.",
             "Do not state that an OCR label proves an event happened.",
             "Keep overlays short and avoid covering the gameplay HUD.",
+            "Keep all descriptive fields concise; do not add commentary outside the JSON object.",
             "Use only the supported visual_effect and transition_effect enum values in the schema.",
             "This request contains metadata only, not video, frames, images, or audio.",
             *([] if not autonomous_mode else [
@@ -566,10 +573,15 @@ def generate_edit_plan(
     usage_totals: dict[str, int | float] = {}
 
     for attempt in range(2):
+        completion_token_budget = (
+            CREATIVE_PLAN_COMPLETION_TOKENS
+            if attempt == 0
+            else CREATIVE_PLAN_RETRY_COMPLETION_TOKENS
+        )
         request_body = {
             "model": model or "openrouter/auto",
             "temperature": 0.2,
-            "max_tokens": 6000,
+            "max_tokens": completion_token_budget,
             "messages": messages,
             "response_format": {
                 "type": "json_schema",
@@ -582,6 +594,9 @@ def generate_edit_plan(
             "provider": {"require_parameters": True},
             "plugins": [{"id": "response-healing"}],
         }
+        if str(model or "").casefold().startswith("deepseek/deepseek-v4.1-flash"):
+            # This is a structured extraction task, not a long reasoning task.
+            request_body["reasoning_effort"] = "low"
         request = Request(
             OPENROUTER_CHAT_URL,
             data=json.dumps(request_body).encode("utf-8"),
@@ -606,10 +621,9 @@ def generate_edit_plan(
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise CreativeDirectorError("OpenRouter returned an unreadable response") from exc
 
-        content = _extract_message_content(response_payload)
-        first_choice = response_payload["choices"][0]
+        first_choice = response_payload["choices"][0] if isinstance(response_payload.get("choices"), list) and response_payload["choices"] else {}
         finish_reason = first_choice.get("finish_reason") if isinstance(first_choice, dict) else None
-        raw_plan = _parse_json_object(content, finish_reason=finish_reason)
+        truncated = str(finish_reason or "").strip().casefold() in {"length", "max_tokens"}
 
         usage = response_payload.get("usage", {})
         if isinstance(usage, dict):
@@ -617,6 +631,32 @@ def generate_edit_plan(
                 value = usage.get(key)
                 if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value)):
                     usage_totals[key] = usage_totals.get(key, 0) + value
+
+        try:
+            content = _extract_message_content(response_payload)
+            # A length finish can still contain a complete valid object. Accept it
+            # only if the entire object parses and then passes every strict validator.
+            raw_plan = _parse_json_object(content, finish_reason=None if truncated else finish_reason)
+        except CreativeDirectorError as exc:
+            if not truncated:
+                raise
+            if attempt == 0:
+                messages.append({
+                    "role": "user",
+                    "content": (
+                        "The previous response hit its completion-token limit before a complete plan was returned. "
+                        f"Retry with a concise complete JSON object containing {minimum_clip_count} to "
+                        f"{maximum_clip_count} distinct clips. Keep each rationale to one short sentence, "
+                        "pacing and sound-design notes to short phrases, and do not include extra commentary. "
+                        "Use only the supplied candidate IDs, source windows, and schema fields. "
+                        "The next response has a larger output allowance."
+                    ),
+                })
+                continue
+            raise CreativeDirectorError(
+                "OpenRouter truncated the creative plan again after the larger "
+                f"{completion_token_budget}-token retry budget: {exc}"
+            ) from exc
 
         try:
             validated_plan = validate_edit_plan(
