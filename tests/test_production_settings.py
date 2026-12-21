@@ -26,8 +26,30 @@ class ProductionSettingsTests(unittest.TestCase):
             settings = main.read_settings(db)
         self.assertEqual(settings["production_mode"], "assisted")
         self.assertTrue(settings["music_enabled"])
-        self.assertEqual(settings["music_library_folder"], "/media/music")
+        self.assertEqual(settings["music_library_folder"], "/mnt/shared-pve/gameplay-channel/music")
         self.assertEqual(settings["music_selection_count"], 3)
+
+    def test_migrates_old_music_placeholder_but_preserves_custom_path(self):
+        with main.connect_db() as db:
+            db.execute(
+                "UPDATE settings SET value_json=? WHERE key='music_library_folder'",
+                ('"/media/music"',),
+            )
+        main.initialize_database()
+        with main.connect_db() as db:
+            settings = main.read_settings(db)
+        self.assertEqual(
+            settings["music_library_folder"],
+            "/mnt/shared-pve/gameplay-channel/music",
+        )
+
+        main.update_settings(main.SettingsUpdate(
+            music_library_folder="/custom/music/location",
+        ))
+        main.initialize_database()
+        with main.connect_db() as db:
+            settings = main.read_settings(db)
+        self.assertEqual(settings["music_library_folder"], "/custom/music/location")
 
     def test_production_and_music_settings_persist(self):
         result = main.update_settings(main.SettingsUpdate(
