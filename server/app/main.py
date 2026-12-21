@@ -1087,7 +1087,25 @@ def dashboard_data() -> dict[str, Any]:
             counts["render_queued"] + counts["rendering"] + counts["publishing"]
         )
         counts["rendered"] = render_counts.get("completed", 0)
-        counts["failed"] = job_counts.get("failed", 0) + render_counts.get("failed", 0)
+        autonomous_failed_jobs = db.execute(
+            """
+            SELECT COUNT(*) AS count
+              FROM jobs
+             WHERE autonomous_status='failed'
+               AND status!='failed'
+               AND NOT EXISTS (
+                   SELECT 1 FROM render_requests
+                    WHERE render_requests.job_id=jobs.id
+                      AND render_requests.status='failed'
+               )
+            """
+        ).fetchone()["count"]
+        counts["autonomous_failed"] = int(autonomous_failed_jobs)
+        counts["failed"] = (
+            job_counts.get("failed", 0)
+            + render_counts.get("failed", 0)
+            + counts["autonomous_failed"]
+        )
         workers = [
             dict(row)
             for row in db.execute(
