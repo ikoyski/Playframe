@@ -309,6 +309,16 @@ class CreativePlanApprovalRequest(BaseModel):
     reviewed_candidate_ids: list[str] = Field(default_factory=list, max_length=6)
 
 
+class CreativePlanCaptionUpdate(BaseModel):
+    candidate_id: str = Field(min_length=1, max_length=24)
+    caption_overlay: str = Field(max_length=180)
+
+
+class CreativePlanCaptionsUpdate(BaseModel):
+    expected_plan_updated_at: str = Field(min_length=1, max_length=64)
+    captions: list[CreativePlanCaptionUpdate] = Field(min_length=1, max_length=6)
+
+
 class PreviewRequestPayload(BaseModel):
     candidate_id: str = Field(min_length=1, max_length=24)
 
@@ -755,6 +765,68 @@ def get_settings() -> dict[str, Any]:
 
 
 
+@app.post("/api/jobs/{job_id}/analysis/regenerate")
+def regenerate_job_highlights(job_id: str) -> dict[str, Any]:
+    """Queue a fresh local analysis using the same worker-owned verified SSD copy."""
+    now = utc_now()
+    with connect_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        job = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if not job:
+            raise HTTPException(status_code=404, detail="Job not found")
+        if job["status"] != "analyzed":
+            raise HTTPException(status_code=409, detail="Highlights can only be regenerated for an analyzed recording")
+        if not job["claimed_by"] or not job["staged_path"] or not job["source_sha256"]:
+            raise HTTPException(status_code=409, detail="The worker-owned verified local source copy is unavailable")
+
+        active_render = db.execute(
+            "SELECT id FROM render_requests WHERE job_id=? AND status IN ('queued','rendering','publishing') LIMIT 1",
+            (job_id,),
+        ).fetchone()
+        if active_render:
+            raise HTTPException(status_code=409, detail="Wait for the active render to finish before regenerating highlights")
+
+        old_previews = db.execute(
+            "SELECT id FROM preview_requests WHERE job_id=?",
+            (job_id,),
+        ).fetchall()
+        db.execute(
+            """
+            UPDATE preview_requests
+               SET status='stale', claimed_by=NULL, lease_expires_at=NULL,
+                   error='Highlight analysis was regenerated', updated_at=?
+             WHERE job_id=? AND status!='stale'
+            """,
+            (now, job_id),
+        )
+        db.execute(
+            """
+            UPDATE render_requests
+               SET status='stale', lease_expires_at=NULL,
+                   message='Highlight analysis was regenerated', updated_at=?
+             WHERE job_id=? AND status IN ('failed','queued')
+            """,
+            (now, job_id),
+        )
+        db.execute(
+            """
+            UPDATE jobs
+               SET status='staged', progress=100,
+                   message='Highlight regeneration queued; reusing the verified local source copy',
+                   analysis_json=NULL, analysis_updated_at=NULL,
+                   creative_plan_json=NULL, creative_plan_updated_at=NULL,
+                   creative_plan_approval='pending', creative_plan_reviewed_json='[]',
+                   creative_plan_approved_at=NULL, lease_expires_at=NULL, updated_at=?
+             WHERE id=? AND status='analyzed'
+            """,
+            (now, job_id),
+        )
+        for preview in old_previews:
+            (PREVIEW_ROOT / f"{preview['id']}.mp4").unlink(missing_ok=True)
+        updated = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        return {"job": serialize_job(updated), "analysis_queued": True}
+
+
 @app.post("/api/jobs/{job_id}/creative-plan")
 def create_job_creative_plan(job_id: str) -> dict[str, Any]:
     api_key = os.getenv("OPENROUTER_API_KEY", "")
@@ -964,6 +1036,97 @@ def update_job_creative_plan_approval(
         )
         updated = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
         return {"job": serialize_job(updated)}
+
+
+@app.post("/api/jobs/{job_id}/creative-plan/captions")
+def update_job_creative_plan_captions(
+    job_id: str, payload: CreativePlanCaptionsUpdate
+) -> dict[str, Any]:
+    """Update only caption overlays; preserve source-cut acknowledgements and previews."""
+    now = utc_now()
+    with connect_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        job = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if not job:
+            raise HTTPException(status_code=404, detail="Job not found")
+        if job["status"] != "analyzed" or not job["creative_plan_json"]:
+            raise HTTPException(status_code=409, detail="Only a saved draft on an analyzed job can be edited")
+        if job["creative_plan_updated_at"] != payload.expected_plan_updated_at:
+            raise HTTPException(status_code=409, detail="This draft changed; refresh before saving captions")
+
+        active_render = db.execute(
+            "SELECT id FROM render_requests WHERE job_id=? AND status IN ('queued','rendering','publishing') LIMIT 1",
+            (job_id,),
+        ).fetchone()
+        if active_render:
+            raise HTTPException(status_code=409, detail="Wait for the active render to finish before editing captions")
+
+        try:
+            record = json.loads(job["creative_plan_json"])
+            plan = record.get("plan", {})
+            clips = plan.get("clips", [])
+        except (TypeError, json.JSONDecodeError, AttributeError):
+            raise HTTPException(status_code=409, detail="The saved creative plan is unreadable")
+        if not isinstance(clips, list) or not clips:
+            raise HTTPException(status_code=409, detail="The saved creative plan has no editable clips")
+
+        clip_by_id = {
+            str(clip.get("candidate_id")): clip
+            for clip in clips
+            if isinstance(clip, dict) and clip.get("candidate_id")
+        }
+        submitted_ids = [item.candidate_id for item in payload.captions]
+        if len(submitted_ids) != len(set(submitted_ids)):
+            raise HTTPException(status_code=422, detail="Caption updates contain duplicate candidate IDs")
+
+        changes: dict[str, str] = {}
+        for item in payload.captions:
+            clip = clip_by_id.get(item.candidate_id)
+            if clip is None:
+                raise HTTPException(status_code=404, detail=f"Candidate {item.candidate_id} is not part of the current draft")
+            caption = re.sub(r"[\x00-\x1f\x7f]", " ", item.caption_overlay)
+            caption = re.sub(r"\s+", " ", caption).strip()
+            if len(caption) > 180:
+                raise HTTPException(status_code=422, detail="Caption overlay must be 180 characters or fewer")
+            changes[item.candidate_id] = caption
+
+        changed = False
+        for candidate_id, caption in changes.items():
+            if str(clip_by_id[candidate_id].get("caption_overlay", "")) != caption:
+                clip_by_id[candidate_id]["caption_overlay"] = caption
+                changed = True
+        if not changed:
+            return {"job": serialize_job(job), "captions_changed": False}
+
+        old_version = job["creative_plan_updated_at"]
+        record["edited_at"] = now
+        new_version = now
+        db.execute(
+            """
+            UPDATE preview_requests
+               SET plan_updated_at=?, updated_at=?
+             WHERE job_id=? AND plan_updated_at=?
+            """,
+            (new_version, now, job_id, old_version),
+        )
+        db.execute(
+            """
+            UPDATE jobs
+               SET creative_plan_json=?, creative_plan_updated_at=?,
+                   creative_plan_approval='pending', creative_plan_approved_at=NULL,
+                   updated_at=?
+             WHERE id=? AND status='analyzed' AND creative_plan_updated_at=?
+            """,
+            (
+                json.dumps(record, ensure_ascii=False, separators=(",", ":")),
+                new_version,
+                now,
+                job_id,
+                old_version,
+            ),
+        )
+        updated = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        return {"job": serialize_job(updated), "captions_changed": True}
 
 
 @app.post("/api/jobs/{job_id}/previews")
