@@ -245,7 +245,7 @@ def initialize_database() -> None:
                 updated_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_music_tracks_active
-                ON music_tracks(active, eligible, title);
+                ON music_tracks(active, eligible);
             CREATE INDEX IF NOT EXISTS idx_jobs_status_created
                 ON jobs(status, created_at DESC);
             """
