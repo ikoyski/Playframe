@@ -26,7 +26,7 @@ class ProductionSettingsTests(unittest.TestCase):
             settings = main.read_settings(db)
         self.assertEqual(settings["production_mode"], "assisted")
         self.assertTrue(settings["music_enabled"])
-        self.assertEqual(settings["music_library_folder"], "/media/music")
+        self.assertEqual(settings["music_library_folder"], "/mnt/shared-pve/gameplay-channel/music")
         self.assertEqual(settings["music_selection_count"], 3)
 
     def test_production_and_music_settings_persist(self):
