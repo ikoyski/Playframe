@@ -476,7 +476,9 @@
             const previewReady = !!(preview && preview.status === "ready");
             const reviewVersion = String(job.creative_plan_updated_at || record.generated_at || "");
             const reviewKey = job.id + ":" + reviewVersion + ":" + clip.candidate_id;
-            const checked = approval === "approved" || reviewedCuts.has(reviewKey);
+            const persistedReview = Array.isArray(job.creative_plan_reviewed_candidate_ids)
+              && job.creative_plan_reviewed_candidate_ids.includes(clip.candidate_id);
+            const checked = approval === "approved" || persistedReview || reviewedCuts.has(reviewKey);
             const previewLabel = preview && preview.status === "building"
               ? "Preview is being prepared on the laptop"
               : preview && preview.status === "queued"
@@ -505,7 +507,13 @@
           const allPreviewsReady = clips.length > 0 && clips.every(clip =>
             previews.some(item => item.candidate_id === clip.candidate_id && item.status === "ready")
           );
-          const allReviewed = clips.length > 0 && clips.every(clip => reviewedCuts.has(job.id + ":" + clip.candidate_id));
+          const persistedReviewed = Array.isArray(job.creative_plan_reviewed_candidate_ids)
+            ? job.creative_plan_reviewed_candidate_ids
+            : [];
+          const allReviewed = clips.length > 0 && clips.every(clip =>
+            persistedReviewed.includes(clip.candidate_id)
+            || reviewedCuts.has(job.id + ":" + String(job.creative_plan_updated_at || record.generated_at || "") + ":" + clip.candidate_id)
+          );
           let approvalMarkup = "";
           if (approval === "approved") {
             approvalMarkup = '<div class="approval-bar"><div class="approval-note"><strong>Approved for the future render milestone.</strong> This records human approval only. Rendering and publishing remain disabled; no job has been queued.</div></div>';
