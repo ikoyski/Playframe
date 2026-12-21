@@ -157,6 +157,12 @@
     .approval-actions{display:flex;gap:8px;flex-wrap:wrap}
     .approval-button.primary{border-color:var(--acid);background:var(--acid);color:var(--acid-ink)}
     .approval-button:disabled{opacity:.45;cursor:not-allowed}
+    .render-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:10px;padding:13px;border:1px solid var(--line);background:rgba(217,255,96,.025)}
+    .render-note{max-width:640px;color:var(--muted);font-size:10px;line-height:1.55;overflow-wrap:anywhere}
+    .render-note strong{display:block;margin-bottom:4px;color:var(--text);font:9px var(--mono);letter-spacing:.08em;text-transform:uppercase}
+    .render-button{min-height:32px;padding:0 11px;border:1px solid var(--acid);background:var(--acid);color:var(--acid-ink);font-size:9px;font-weight:850;letter-spacing:.06em;text-transform:uppercase}
+    .render-button:disabled{opacity:.45;cursor:not-allowed}
+    .render-state{color:var(--dim);font:9px var(--mono);text-transform:uppercase}
     .creative-empty{padding:22px;text-align:center;color:var(--muted);font-size:11px;line-height:1.6}
     .creative-empty strong{display:block;margin-bottom:5px;color:var(--text)}
     .settings-panel{margin-top:18px}
@@ -464,7 +470,7 @@
         const stateLabel = plan && !planCurrent
           ? "Regenerate / older policy"
           : approval === "approved"
-            ? "Approved / render disabled"
+            ? (settings.rendering_enabled ? "Approved / render enabled" : "Approved / render disabled")
             : approval === "rejected" ? "Changes requested" : "Draft / review required";
         const status = plan ? '<span class="creative-state">' + esc(stateLabel) + '</span>' : "";
         const statusText = configured
@@ -536,7 +542,7 @@
           if (!planCurrent) {
             approvalMarkup = '<div class="approval-bar"><div class="approval-note"><strong>This saved draft predates the current short-form rules.</strong> It must be regenerated using the 45- or 60-second target before previews or approval are available.</div></div>';
           } else if (approval === "approved") {
-            approvalMarkup = '<div class="approval-bar"><div class="approval-note"><strong>Approved for the future render milestone.</strong> This records human approval only. Rendering and publishing remain disabled; no job has been queued.</div></div>';
+            approvalMarkup = '<div class="approval-bar"><div class="approval-note"><strong>Human review recorded.</strong> This approval is tied to this exact plan version and its reviewed previews.</div></div>';
           } else if (approval === "rejected") {
             approvalMarkup = '<div class="approval-bar"><div class="approval-note"><strong>Changes requested.</strong> Regenerate the draft to submit a revised sequence for review.</div></div>';
           } else {
@@ -544,6 +550,31 @@
               '<div class="approval-actions"><button class="approval-button primary" type="button" data-approve-plan="' + esc(job.id) + '"' + (allPreviewsReady && allReviewed ? "" : " disabled") + '>Approve for future rendering</button>' +
               '<button class="approval-button" type="button" data-reject-plan="' + esc(job.id) + '">Request changes</button></div></div>';
           }
+          const renders = Array.isArray(job.renders) ? job.renders : [];
+          const latestRender = renders.length ? renders[0] : null;
+          let renderMarkup = "";
+          if (!planCurrent || approval !== "approved") {
+            renderMarkup = '<div class="render-bar"><div class="render-note"><strong>Final rendering</strong>A current approved plan with all reviewed previews is required before a render can be queued.</div><span class="render-state">Awaiting approval</span></div>';
+          } else if (!settings.rendering_enabled) {
+            renderMarkup = '<div class="render-bar"><div class="render-note"><strong>Final rendering is disabled</strong>The server safety switch SAVAGE_RENDERING_ENABLED is off. Approval is saved, but the worker cannot claim or render this plan.</div><span class="render-state">Disabled by server</span></div>';
+          } else if (latestRender && latestRender.status === "completed") {
+            const manifest = latestRender.output_manifest || {};
+            renderMarkup = '<div class="render-bar"><div class="render-note"><strong>Render completed · ' + esc(manifest.resolution || "") + '</strong>' +
+              esc(manifest.output_file || "Output saved to shared storage") + ' · ' +
+              esc(Number(manifest.duration_seconds || 0).toFixed(1)) + ' sec · ' +
+              esc(Number(manifest.size_bytes || 0).toLocaleString()) + ' bytes</div><span class="render-state">Verified export</span></div>';
+          } else if (latestRender && ["queued", "rendering", "publishing"].includes(latestRender.status)) {
+            renderMarkup = '<div class="render-bar"><div class="render-note"><strong>' + esc(latestRender.message || "Render in progress") + '</strong>' +
+              esc(latestRender.progress || 0) + '% · ' + esc(latestRender.status) + '</div><span class="render-state">Worker processing</span></div>';
+          } else {
+            const retry = latestRender && latestRender.status === "failed";
+            const action = retry ? "Retry render" : "Queue final render";
+            const error = retry
+              ? '<div class="render-note"><strong>Previous render failed</strong>' + esc(latestRender.error || latestRender.message || "No failure detail available") + '</div>'
+              : '<div class="render-note"><strong>Approved plan ready</strong>Queue one deterministic 9:16 MP4. The worker rechecks the staged source checksum and the server rechecks this exact approval.</div>';
+            renderMarkup = '<div class="render-bar">' + error + '<button class="render-button" type="button" data-queue-render="' + esc(job.id) + '">' + action + '</button></div>';
+          }
+
           body = '<div class="creative-plan-body">' +
             '<div class="creative-plan-meta">' + metadata.map(item => '<span>' + esc(item) + '</span>').join("") + '</div>' +
             '<span class="creative-plan-label">Creative direction</span>' +
@@ -555,6 +586,7 @@
               '<div><span class="creative-plan-label">Review notes</span><p>' + esc(notes.join(" · ") || "Review the source footage before approving any cut.") + '</p><p>' + esc(plan.closing_card || "") + '</p></div>' +
             '</div>' +
             approvalMarkup +
+            renderMarkup +
           '</div>';
         }
 
@@ -572,9 +604,11 @@
     function renderIntegrations(settings) {
       const openrouter = settings.openrouter_configured ? "Configured" : "Not configured";
       const jarvis = settings.jarvis_webhook_configured ? "Configured" : "Not configured";
+      const rendering = settings.rendering_enabled ? "Enabled · approval required" : "Disabled · safety lock";
       $("integrations").innerHTML =
         '<div class="integration-row"><span>OpenRouter creative director</span><span class="integration-state ' + (settings.openrouter_configured ? "ready" : "") + '">' + openrouter + '</span></div>' +
-        '<div class="integration-row"><span>Jarvis notifications</span><span class="integration-state ' + (settings.jarvis_webhook_configured ? "ready" : "") + '">' + jarvis + '</span></div>';
+        '<div class="integration-row"><span>Jarvis notifications</span><span class="integration-state ' + (settings.jarvis_webhook_configured ? "ready" : "") + '">' + jarvis + '</span></div>' +
+        '<div class="integration-row"><span>Final rendering</span><span class="integration-state ' + (settings.rendering_enabled ? "ready" : "") + '">' + rendering + '</span></div>';
     }
 
     async function refresh() {
@@ -699,6 +733,30 @@
           if (status) status.textContent = error.message || "Preview request failed";
           previewButton.disabled = false;
           previewButton.textContent = "Retry preview";
+        }
+        return;
+      }
+
+      const renderButton = event.target.closest("button[data-queue-render]");
+      if (renderButton && !renderButton.disabled) {
+        const jobId = renderButton.getAttribute("data-queue-render");
+        const status = $("creative-status-" + jobId);
+        renderButton.disabled = true;
+        renderButton.textContent = "Queueing…";
+        try {
+          const response = await fetch("/api/jobs/" + encodeURIComponent(jobId) + "/render", {
+            method:"POST",
+            headers:{"Content-Type":"application/json"}
+          });
+          const data = await response.json();
+          if (response.status === 401) { window.location.replace("/login"); return; }
+          if (!response.ok) throw new Error(data.detail || "Unable to queue final render");
+          if (status) status.textContent = "Render queued for SAM-LAPTOP-renderer";
+          await refresh();
+        } catch (error) {
+          if (status) status.textContent = error.message || "Render queue request failed";
+          renderButton.disabled = false;
+          renderButton.textContent = "Retry render";
         }
         return;
       }
