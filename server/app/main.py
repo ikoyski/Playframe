@@ -1329,15 +1329,23 @@ def _autonomous_music_selection(
             for clip in plan.get("clips", []) if isinstance(clip, dict)
         ],
     ]).casefold()
+    target_platforms = plan.get("target_platforms", [])
     ranked = []
     for row in rows:
         metadata = json.loads(row["metadata_json"])
+        allowed_platforms = set(metadata.get("allowed_platforms", [])) if isinstance(metadata, dict) else set()
+        if not target_platforms or not set(target_platforms).issubset(allowed_platforms):
+            continue
         moods = metadata.get("mood", []) if isinstance(metadata, dict) else []
         score = sum(1 for mood in moods if isinstance(mood, str) and mood.casefold() in creative_text)
         tie_break = hashlib.sha256(f"{job_id}:{row['track_id']}".encode("utf-8")).hexdigest()
         ranked.append((score, tie_break, row, metadata))
     ranked.sort(key=lambda item: (-item[0], item[1]))
     selected = ranked[: min(3, len(ranked))]
+    if not selected:
+        return {"enabled": True, "segments": [], "selection_method": "autonomous_mood_match"}, (
+            "No rights-eligible music tracks cover all selected export platforms"
+        )
     try:
         total_duration = float(plan["total_source_duration_seconds"])
     except (KeyError, TypeError, ValueError):
@@ -1362,6 +1370,7 @@ def _autonomous_music_selection(
             "title": str(metadata.get("title") or Path(row["relative_path"]).stem)[:160],
             "artist": str(metadata.get("artist") or "Unknown artist")[:160],
             "license_name": str(metadata.get("license_name") or "")[:160],
+            "rights_holder": str(metadata.get("rights_holder") or "")[:160],
             "license_url": str(metadata.get("license_url") or "")[:500],
             "attribution": str(metadata.get("attribution") or "")[:500],
             "rights_verified": True,
