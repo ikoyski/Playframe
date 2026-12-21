@@ -61,6 +61,24 @@ class WorkerRendererTests(unittest.TestCase):
         }
         return subprocess.CompletedProcess(command, 0, stdout=json.dumps(payload), stderr="")
 
+    def write_licensed_sidecar(self, track):
+        sidecar = Path(str(track) + ".json")
+        sidecar.write_text(json.dumps({
+            "schema_version": 1,
+            "title": track.stem,
+            "artist": "Test Artist",
+            "rights": {
+                "verified": True,
+                "license_name": "Royalty-free test license",
+                "rights_holder": "Example Rights Holder",
+                "license_url": "https://example.com/license",
+                "attribution": "Music by Example Rights Holder",
+                "allowed_platforms": ["tiktok", "youtube_shorts"],
+                "commercial_use": True,
+            },
+        }), encoding="utf-8")
+        return sidecar
+
     def test_payload_validator_rejects_traversal_and_runtime_violations(self):
         unsafe = dict(self.payload, staged_path=f"jobs/{self.job_id}/../../outside.mp4")
         with self.assertRaisesRegex(renderer.RenderError, "unsafe staged render path"):
@@ -176,6 +194,7 @@ class WorkerRendererTests(unittest.TestCase):
         music_dir.mkdir()
         track = music_dir / "track-a.mp3"
         track.write_bytes(b"music bytes")
+        self.write_licensed_sidecar(track)
         stat = track.stat()
         selection = {
             "enabled": True,
@@ -186,18 +205,64 @@ class WorkerRendererTests(unittest.TestCase):
                 "mtime_ns": stat.st_mtime_ns,
                 "rights_verified": True,
                 "license_name": "Royalty-free test license",
+                "rights_holder": "Example Rights Holder",
+                "license_url": "https://example.com/license",
+                "attribution": "Music by Example Rights Holder",
+                "allowed_platforms": ["tiktok", "youtube_shorts"],
                 "start_seconds": 0,
                 "end_seconds": 24,
                 "source_offset_seconds": 0,
                 "volume": 0.16,
             }],
         }
-        resolved = renderer.resolve_music_segments(selection, music_dir)
+        resolved = renderer.resolve_music_segments(
+            selection, music_dir, required_platforms=["tiktok", "youtube_shorts"]
+        )
         self.assertEqual(resolved[0][0], track.resolve())
 
         track.write_bytes(b"changed music file")
         with self.assertRaisesRegex(renderer.RenderError, "changed after the catalog"):
             renderer.resolve_music_segments(selection, music_dir)
+
+    def test_music_resolver_rejects_changed_or_platform_ineligible_sidecar(self):
+        music_dir = self.scratch / "music-sidecar"
+        music_dir.mkdir()
+        track = music_dir / "track-a.mp3"
+        track.write_bytes(b"music bytes")
+        self.write_licensed_sidecar(track)
+        stat = track.stat()
+        segment = {
+            "track_id": "c" * 32,
+            "relative_path": track.name,
+            "file_size": stat.st_size,
+            "mtime_ns": stat.st_mtime_ns,
+            "rights_verified": True,
+            "license_name": "Royalty-free test license",
+            "rights_holder": "Example Rights Holder",
+            "license_url": "https://example.com/license",
+            "attribution": "Music by Example Rights Holder",
+            "allowed_platforms": ["tiktok", "youtube_shorts"],
+            "start_seconds": 0,
+            "end_seconds": 24,
+            "source_offset_seconds": 0,
+            "volume": 0.16,
+        }
+        selection = {"enabled": True, "segments": [segment]}
+        self.assertEqual(
+            len(renderer.resolve_music_segments(
+                selection, music_dir, required_platforms=["tiktok", "youtube_shorts"]
+            )),
+            1,
+        )
+
+        # The catalog snapshot still says eligible, but the current sidecar no longer does.
+        changed = json.loads(Path(str(track) + ".json").read_text(encoding="utf-8"))
+        changed["rights"]["verified"] = False
+        Path(str(track) + ".json").write_text(json.dumps(changed), encoding="utf-8")
+        with self.assertRaisesRegex(renderer.RenderError, "sidecar is missing, changed, or no longer eligible"):
+            renderer.resolve_music_segments(
+                selection, music_dir, required_platforms=["tiktok", "youtube_shorts"]
+            )
 
     def test_builds_export_with_three_timed_music_sections_and_game_audio_ducking(self):
         music_dir = self.scratch / "music"
@@ -206,6 +271,7 @@ class WorkerRendererTests(unittest.TestCase):
         for index, start, end in ((1, 0.0, 16.0), (2, 16.0, 32.0), (3, 32.0, 48.0)):
             track = music_dir / f"track-{index}.mp3"
             track.write_bytes(f"music track {index}".encode("utf-8") * 100)
+            self.write_licensed_sidecar(track)
             stat = track.stat()
             segments.append({
                 "track_id": str(index) * 32,
@@ -214,6 +280,10 @@ class WorkerRendererTests(unittest.TestCase):
                 "mtime_ns": stat.st_mtime_ns,
                 "title": f"Track {index}",
                 "license_name": "Royalty-free test license",
+                "rights_holder": "Example Rights Holder",
+                "license_url": "https://example.com/license",
+                "attribution": "Music by Example Rights Holder",
+                "allowed_platforms": ["tiktok", "youtube_shorts"],
                 "rights_verified": True,
                 "start_seconds": start,
                 "end_seconds": end,
