@@ -474,8 +474,9 @@
           const clipMarkup = clips.map(clip => {
             const preview = previews.find(item => item.candidate_id === clip.candidate_id) || null;
             const previewReady = !!(preview && preview.status === "ready");
-            const reviewKey = job.id + ":" + clip.candidate_id;
-            const checked = reviewedCuts.has(reviewKey);
+            const reviewVersion = String(job.creative_plan_updated_at || record.generated_at || "");
+            const reviewKey = job.id + ":" + reviewVersion + ":" + clip.candidate_id;
+            const checked = approval === "approved" || reviewedCuts.has(reviewKey);
             const previewLabel = preview && preview.status === "building"
               ? "Preview is being prepared on the laptop"
               : preview && preview.status === "queued"
@@ -496,7 +497,7 @@
               '<div class="creative-clip-detail"><strong>Caption / sound</strong><br>' + esc(clip.caption_overlay) + ' · ' + esc(clip.sound_design) + '</div>' +
               '<div class="creative-clip-detail"><strong>Transition</strong><br>' + esc(clip.transition) + '</div>' +
               previewMarkup +
-              '<label class="review-check"><input type="checkbox" data-reviewed-job="' + esc(job.id) + '" data-reviewed-candidate="' + esc(clip.candidate_id) + '"' + (previewReady ? "" : " disabled") + (checked ? " checked" : "") + '> I reviewed this exact source cut</label>' +
+              '<label class="review-check"><input type="checkbox" data-reviewed-job="' + esc(job.id) + '" data-reviewed-version="' + esc(reviewVersion) + '" data-reviewed-candidate="' + esc(clip.candidate_id) + '"' + (previewReady && approval !== "approved" ? "" : " disabled") + (checked ? " checked" : "") + '> I reviewed this exact source cut</label>' +
               '</article>';
           }).join("");
           const hashtags = Array.isArray(plan.hashtags) ? plan.hashtags.join(" ") : "";
@@ -559,6 +560,7 @@
         for (const key of ["queued","staging","staged","analyzing","analyzed","completed","failed"]) {
           $(key).textContent = data.counts[key] || 0;
         }
+        window.dashboardJobs = data.recent_jobs || [];
         renderWorkers(data.workers || []);
         renderJobs(data.recent_jobs || []);
         renderCandidates(data.recent_jobs || []);
@@ -616,7 +618,7 @@
     $("creative-plans").addEventListener("change", event => {
       const checkbox = event.target.closest("input[data-reviewed-job][data-reviewed-candidate]");
       if (!checkbox) return;
-      const key = checkbox.getAttribute("data-reviewed-job") + ":" + checkbox.getAttribute("data-reviewed-candidate");
+      const key = checkbox.getAttribute("data-reviewed-job") + ":" + checkbox.getAttribute("data-reviewed-version") + ":" + checkbox.getAttribute("data-reviewed-candidate");
       if (checkbox.checked) reviewedCuts.add(key);
       else reviewedCuts.delete(key);
       refresh();
@@ -677,9 +679,12 @@
       if (approvalButton && !approvalButton.disabled) {
         const jobId = approvalButton.getAttribute("data-approve-plan") || approvalButton.getAttribute("data-reject-plan");
         const decision = approvalButton.hasAttribute("data-approve-plan") ? "approved" : "rejected";
+        const currentJob = (window.dashboardJobs || []).find(job => job.id === jobId);
+        const reviewVersion = String(currentJob && currentJob.creative_plan_updated_at || "");
+        const reviewPrefix = jobId + ":" + reviewVersion + ":";
         const reviewedCandidateIds = Array.from(reviewedCuts)
-          .filter(key => key.startsWith(jobId + ":"))
-          .map(key => key.slice((jobId + ":").length));
+          .filter(key => key.startsWith(reviewPrefix))
+          .map(key => key.slice(reviewPrefix.length));
         approvalButton.disabled = true;
         try {
           const response = await fetch("/api/jobs/" + encodeURIComponent(jobId) + "/creative-plan/approval", {
