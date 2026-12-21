@@ -75,7 +75,7 @@ def sample_raw_plan():
                 "clip_title": "The Savage Moment",
                 "hook": "One fight. Everything changes.",
                 "source_start_seconds": 104.0,
-                "source_end_seconds": 127.0,
+                "source_end_seconds": 122.0,
                 "rationale": "The candidate has the strongest OCR and corroborating audio evidence.",
                 "pacing": "Start immediately before the peak and keep the payoff readable.",
                 "caption_overlay": "SAVAGE?",
@@ -88,7 +88,7 @@ def sample_raw_plan():
                 "clip_title": "Keep the Pressure",
                 "hook": "The fight is not over.",
                 "source_start_seconds": 256.0,
-                "source_end_seconds": 276.0,
+                "source_end_seconds": 274.0,
                 "rationale": "A separate audio-activity moment provides a follow-up beat.",
                 "pacing": "Use a tight build and avoid over-editing uncertain action.",
                 "caption_overlay": "STAY IN THE FIGHT",
@@ -139,7 +139,7 @@ class CreativeDirectorValidationTests(unittest.TestCase):
         self.assertEqual(plan["target_platforms"], ["tiktok", "youtube_shorts"])
         self.assertEqual(plan["output_resolution"], "1080x1920")
         self.assertEqual([clip["candidate_id"] for clip in plan["clips"]], ["H001", "H002"])
-        self.assertEqual(plan["total_source_duration_seconds"], 43.0)
+        self.assertEqual(plan["total_source_duration_seconds"], 36.0)
         self.assertTrue(plan["approval_required"])
         self.assertFalse(plan["rendering_enabled"])
         self.assertEqual(plan["hashtags"], ["#MobileLegends", "#MLBB"])
