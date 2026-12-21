@@ -20,7 +20,8 @@ def music_track_id(relative_path: str) -> str:
 def _clean_text(value: Any, fallback: str = "", maximum: int = 240) -> str:
     if not isinstance(value, str):
         return fallback
-    return " ".join(value.split()).strip()[:maximum]
+    cleaned = " ".join(value.split()).strip()[:maximum]
+    return cleaned or fallback
 
 
 def read_track_metadata(audio_path: Path) -> dict[str, Any]:
