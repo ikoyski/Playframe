@@ -299,7 +299,9 @@ class CreativeReviewTests(unittest.TestCase):
             old_plan = db.execute(
                 "SELECT creative_plan_updated_at FROM jobs WHERE id=?", (self.job_id,)
             ).fetchone()["creative_plan_updated_at"]
-            current_plan = "2026-12-21T03:00:00+00:00"
+            current_plan = main.utc_now()
+            old_render_time = main.utc_now()
+            current_render_time = main.utc_now()
             db.execute(
                 "UPDATE jobs SET creative_plan_updated_at=? WHERE id=?",
                 (current_plan, self.job_id),
@@ -313,9 +315,9 @@ class CreativeReviewTests(unittest.TestCase):
                 """,
                 (
                     "a" * 32, self.job_id, old_plan, main.utc_now(), "{}",
-                    "2026-12-21T03:01:00+00:00",
-                    "2026-12-21T03:01:00+00:00",
-                    "2026-12-21T03:01:00+00:00",
+                    old_render_time,
+                    old_render_time,
+                    old_render_time,
                 ),
             )
             db.execute(
@@ -327,9 +329,9 @@ class CreativeReviewTests(unittest.TestCase):
                 """,
                 (
                     "b" * 32, self.job_id, current_plan, main.utc_now(), "{}",
-                    "2026-12-21T03:02:00+00:00",
-                    "2026-12-21T03:02:00+00:00",
-                    "2026-12-21T03:02:00+00:00",
+                    current_render_time,
+                    current_render_time,
+                    current_render_time,
                 ),
             )
 
