@@ -294,6 +294,50 @@ class CreativeReviewTests(unittest.TestCase):
             )
         self.assertEqual(reapproval.exception.status_code, 409)
 
+    def test_dashboard_only_exposes_renders_for_the_current_plan_version(self):
+        with main.connect_db() as db:
+            old_plan = db.execute(
+                "SELECT creative_plan_updated_at FROM jobs WHERE id=?", (self.job_id,)
+            ).fetchone()["creative_plan_updated_at"]
+            current_plan = "2026-12-21T03:00:00+00:00"
+            db.execute(
+                "UPDATE jobs SET creative_plan_updated_at=? WHERE id=?",
+                (current_plan, self.job_id),
+            )
+            db.execute(
+                """
+                INSERT INTO render_requests(
+                    id, job_id, plan_updated_at, approved_at, plan_json,
+                    status, progress, message, created_at, updated_at, completed_at
+                ) VALUES (?, ?, ?, ?, ?, 'completed', 100, 'Old export', ?, ?, ?)
+                """,
+                (
+                    "a" * 32, self.job_id, old_plan, main.utc_now(), "{}",
+                    "2026-12-21T03:01:00+00:00",
+                    "2026-12-21T03:01:00+00:00",
+                    "2026-12-21T03:01:00+00:00",
+                ),
+            )
+            db.execute(
+                """
+                INSERT INTO render_requests(
+                    id, job_id, plan_updated_at, approved_at, plan_json,
+                    status, progress, message, created_at, updated_at, completed_at
+                ) VALUES (?, ?, ?, ?, ?, 'completed', 100, 'Current export', ?, ?, ?)
+                """,
+                (
+                    "b" * 32, self.job_id, current_plan, main.utc_now(), "{}",
+                    "2026-12-21T03:02:00+00:00",
+                    "2026-12-21T03:02:00+00:00",
+                    "2026-12-21T03:02:00+00:00",
+                ),
+            )
+
+        dashboard = main.dashboard_data()
+        job = next(item for item in dashboard["recent_jobs"] if item["id"] == self.job_id)
+        self.assertEqual([item["id"] for item in job["renders"]], ["b" * 32])
+        self.assertEqual(job["renders"][0]["plan_updated_at"], current_plan)
+
     def test_regenerating_plan_resets_approval_and_stales_old_previews(self):
         previews = self.make_all_previews_ready()
         main.update_job_creative_plan_approval(
