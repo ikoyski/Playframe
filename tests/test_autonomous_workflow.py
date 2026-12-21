@@ -180,7 +180,12 @@ class AutonomousWorkflowTests(unittest.TestCase):
         decision = json.loads(job["creative_plan_machine_decision_json"])
         self.assertEqual(decision["decision_by"], "savage-editor-autonomous-policy-v1")
         self.assertTrue(decision["checks"]["human_review_bypassed"])
+        self.assertTrue(decision["checks"]["evidence_quality_validated"])
         plan = json.loads(job["creative_plan_json"])["plan"]
+        self.assertEqual(plan["approval_mode"], "autonomous_machine")
+        self.assertFalse(plan["human_approval_required"])
+        self.assertFalse(plan["approval_required"])
+        self.assertEqual(plan["approval_status"], "machine_approved")
         self.assertEqual(len(plan["music_selection"]["segments"]), 3)
         self.assertEqual(render_count, 0)
 
