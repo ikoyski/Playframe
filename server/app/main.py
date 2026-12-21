@@ -31,6 +31,9 @@ OUTPUT_FOLDER = os.getenv(
 )
 OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "openrouter/auto")
 JOB_LEASE_SECONDS = max(60, min(int(os.getenv("SAVAGE_JOB_LEASE_SECONDS", "900")), 3600))
+RENDER_LEASE_SECONDS = max(300, min(int(os.getenv("SAVAGE_RENDER_LEASE_SECONDS", "1800")), 3600))
+RENDERING_ENABLED = os.getenv("SAVAGE_RENDERING_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
+MAX_RENDER_BYTES = 2 * 1024 * 1024 * 1024
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "raw_folder": RAW_FOLDER,
@@ -54,6 +57,7 @@ WORKER_ONLY_ENDPOINTS = {
     ("POST", "/api/jobs"),
     ("POST", "/api/jobs/claim"),
     ("POST", "/api/previews/claim"),
+    ("POST", "/api/renders/claim"),
 }
 
 
@@ -80,7 +84,15 @@ async def application_auth_middleware(request: Request, call_next):
         and path_parts[2]
         and path_parts[3] in {"complete", "fail"}
     )
-    if (method, path) in WORKER_ONLY_ENDPOINTS or is_worker_progress or is_worker_preview_update:
+    is_worker_render_update = (
+        method == "POST"
+        and len(path_parts) == 4
+        and path_parts[0] == "api"
+        and path_parts[1] == "renders"
+        and path_parts[2]
+        and path_parts[3] in {"progress", "prepared", "finalize", "fail"}
+    )
+    if (method, path) in WORKER_ONLY_ENDPOINTS or is_worker_progress or is_worker_preview_update or is_worker_render_update:
         return await call_next(request)
     if (method, path) == ("GET", "/api/health"):
         return await call_next(request)
@@ -178,6 +190,28 @@ def initialize_database() -> None:
 
             CREATE INDEX IF NOT EXISTS idx_preview_requests_queue
                 ON preview_requests(status, created_at);
+
+            CREATE TABLE IF NOT EXISTS render_requests (
+                id TEXT PRIMARY KEY,
+                job_id TEXT NOT NULL,
+                plan_updated_at TEXT NOT NULL,
+                approved_at TEXT NOT NULL,
+                plan_json TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'queued',
+                claimed_by TEXT,
+                lease_expires_at TEXT,
+                progress REAL NOT NULL DEFAULT 0,
+                message TEXT NOT NULL DEFAULT 'Queued after human approval',
+                output_manifest_json TEXT,
+                error TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                completed_at TEXT,
+                UNIQUE(job_id, plan_updated_at)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_render_requests_queue
+                ON render_requests(status, created_at);
             CREATE INDEX IF NOT EXISTS idx_jobs_status_created
                 ON jobs(status, created_at DESC);
             """
@@ -286,6 +320,30 @@ class WorkerPreviewFailureRequest(BaseModel):
     error: str = Field(min_length=1, max_length=500)
 
 
+class WorkerRenderClaimRequest(BaseModel):
+    worker_id: str = Field(min_length=1, max_length=128)
+
+
+class WorkerRenderProgressRequest(BaseModel):
+    worker_id: str = Field(min_length=1, max_length=128)
+    progress: float = Field(ge=0, le=95)
+    message: str = Field(min_length=1, max_length=500)
+
+
+class WorkerRenderPreparedRequest(BaseModel):
+    worker_id: str = Field(min_length=1, max_length=128)
+    manifest: dict[str, Any]
+
+
+class WorkerRenderFinalizeRequest(BaseModel):
+    worker_id: str = Field(min_length=1, max_length=128)
+
+
+class WorkerRenderFailureRequest(BaseModel):
+    worker_id: str = Field(min_length=1, max_length=128)
+    error: str = Field(min_length=1, max_length=500)
+
+
 class LoginRequest(BaseModel):
     password: str = Field(min_length=1, max_length=1024)
 
@@ -301,6 +359,20 @@ def safe_relative_path(raw_path: str) -> str:
     ):
         raise HTTPException(status_code=422, detail="source_path must be a safe path relative to the raw folder")
     return candidate.as_posix()
+
+
+def serialize_render(row: sqlite3.Row) -> dict[str, Any]:
+    result = dict(row)
+    raw_manifest = result.pop("output_manifest_json", None)
+    if raw_manifest:
+        try:
+            result["output_manifest"] = json.loads(raw_manifest)
+        except (TypeError, json.JSONDecodeError):
+            result["output_manifest"] = None
+    else:
+        result["output_manifest"] = None
+    result.pop("plan_json", None)
+    return result
 
 
 def serialize_job(row: sqlite3.Row) -> dict[str, Any]:
@@ -541,6 +613,7 @@ def read_settings(db: sqlite3.Connection) -> dict[str, Any]:
     result["openrouter_configured"] = bool(os.getenv("OPENROUTER_API_KEY"))
     result["openrouter_model"] = OPENROUTER_MODEL
     result["jarvis_webhook_configured"] = bool(os.getenv("JARVIS_WEBHOOK_URL"))
+    result["rendering_enabled"] = RENDERING_ENABLED
     return result
 
 
@@ -648,6 +721,13 @@ def dashboard_data() -> dict[str, Any]:
                     (job["id"], plan_updated_at or ""),
                 )
             ] if plan_updated_at else []
+            job["renders"] = [
+                serialize_render(row)
+                for row in db.execute(
+                    "SELECT * FROM render_requests WHERE job_id=? ORDER BY created_at DESC",
+                    (job["id"],),
+                )
+            ]
         return {
             "counts": counts,
             "workers": workers,
@@ -722,6 +802,14 @@ def create_job_creative_plan(job_id: str) -> dict[str, Any]:
         ).fetchall()
         db.execute(
             "UPDATE preview_requests SET status='stale', lease_expires_at=NULL, updated_at=? WHERE job_id=?",
+            (now, job_id),
+        )
+        db.execute(
+            """
+            UPDATE render_requests
+               SET status='stale', lease_expires_at=NULL, message='Creative plan was regenerated', updated_at=?
+             WHERE job_id=? AND status IN ('queued', 'rendering', 'publishing')
+            """,
             (now, job_id),
         )
         db.execute(
@@ -847,6 +935,16 @@ def update_job_creative_plan_approval(
             approval = "rejected"
             approved_at = None
 
+        if approval == "rejected":
+            db.execute(
+                """
+                UPDATE render_requests
+                   SET status='stale', lease_expires_at=NULL,
+                       message='Creative plan approval was withdrawn', updated_at=?
+                 WHERE job_id=? AND status IN ('queued', 'rendering', 'publishing')
+                """,
+                (now, job_id),
+            )
         db.execute(
             """
             UPDATE jobs
@@ -1100,6 +1198,413 @@ def report_preview_failure(
     preview_id: str, payload: WorkerPreviewFailureRequest
 ) -> dict[str, Any]:
     return fail_preview_request(preview_id, payload)
+
+
+def validate_approved_render_plan(
+    job: sqlite3.Row,
+    db: sqlite3.Connection,
+) -> tuple[dict[str, Any], dict[str, Any], list[str]]:
+    """Re-check every approval condition at queue time and immediately before claim."""
+    if job["status"] != "analyzed" or not job["creative_plan_json"]:
+        raise HTTPException(status_code=409, detail="Only an analyzed job with a saved edit plan can be rendered")
+    if job["creative_plan_approval"] != "approved" or not job["creative_plan_approved_at"]:
+        raise HTTPException(status_code=409, detail="The current edit plan has not been approved")
+    try:
+        record = json.loads(job["creative_plan_json"])
+        plan = record.get("plan")
+        analysis = json.loads(job["analysis_json"] or "{}")
+        reviewed_ids = json.loads(job["creative_plan_reviewed_json"] or "[]")
+    except (TypeError, json.JSONDecodeError, AttributeError) as exc:
+        raise HTTPException(status_code=409, detail="The approved edit plan or analysis is unreadable") from exc
+    if not isinstance(record, dict) or not isinstance(plan, dict):
+        raise HTTPException(status_code=409, detail="The approved edit plan is invalid")
+
+    settings = read_settings(db)
+    if not creative_plan_matches_runtime_policy(plan, settings):
+        raise HTTPException(status_code=409, detail="The approved plan no longer matches the selected runtime; regenerate and review it")
+    clips = plan.get("clips")
+    candidates = analysis.get("candidates") if isinstance(analysis, dict) else None
+    if not isinstance(clips, list) or not isinstance(candidates, list) or not clips:
+        raise HTTPException(status_code=409, detail="The approved plan has no valid source cuts")
+    candidate_by_id = {
+        item.get("candidate_id"): item
+        for item in candidates
+        if isinstance(item, dict) and isinstance(item.get("candidate_id"), str)
+    }
+    candidate_ids: list[str] = []
+    for clip in clips:
+        if not isinstance(clip, dict):
+            raise HTTPException(status_code=409, detail="The approved plan contains an invalid cut")
+        candidate_id = str(clip.get("candidate_id") or "")
+        if not candidate_id or candidate_id in candidate_ids:
+            raise HTTPException(status_code=409, detail="The approved plan contains missing or duplicate candidate IDs")
+        candidate = candidate_by_id.get(candidate_id)
+        if candidate is None:
+            raise HTTPException(status_code=409, detail=f"Approved cut {candidate_id} is not present in the saved analysis")
+        try:
+            start = float(clip["source_start_seconds"])
+            end = float(clip["source_end_seconds"])
+            candidate_start = float(candidate["start_seconds"])
+            candidate_end = float(candidate["end_seconds"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail=f"Approved cut {candidate_id} has invalid timecodes") from exc
+        if not all(math.isfinite(value) for value in (start, end, candidate_start, candidate_end)):
+            raise HTTPException(status_code=409, detail=f"Approved cut {candidate_id} has non-finite timecodes")
+        if start < candidate_start - 0.15 or end > candidate_end + 0.15 or end <= start:
+            raise HTTPException(status_code=409, detail=f"Approved cut {candidate_id} is outside its detected source window")
+        candidate_ids.append(candidate_id)
+
+    if not isinstance(reviewed_ids, list) or set(reviewed_ids) != set(candidate_ids) or len(reviewed_ids) != len(candidate_ids):
+        raise HTTPException(status_code=409, detail="Every cut must have a persisted reviewer acknowledgement")
+    ready_ids = {
+        row["candidate_id"]
+        for row in db.execute(
+            "SELECT candidate_id FROM preview_requests WHERE job_id=? AND plan_updated_at=? AND status='ready'",
+            (job["id"], job["creative_plan_updated_at"]),
+        ).fetchall()
+    }
+    if not set(candidate_ids).issubset(ready_ids):
+        raise HTTPException(status_code=409, detail="Every approved cut must have a ready source preview")
+    if not job["staged_path"] or not job["source_sha256"] or int(job["source_size"] or 0) <= 0:
+        raise HTTPException(status_code=409, detail="The verified local source staging record is missing")
+    if not isinstance(plan.get("target_platforms"), list) or not plan["target_platforms"]:
+        raise HTTPException(status_code=409, detail="The approved plan has no output platform")
+    if plan.get("output_resolution") not in {"1080x1920", "720x1280"}:
+        raise HTTPException(status_code=409, detail="The approved plan has an unsupported output resolution")
+    return record, plan, candidate_ids
+
+
+def serialize_render_claim(row: sqlite3.Row, plan_record: dict[str, Any]) -> dict[str, Any]:
+    result = dict(row)
+    result["plan"] = plan_record["plan"]
+    result.pop("plan_json", None)
+    result.pop("output_manifest_json", None)
+    return result
+
+
+def request_job_render(job_id: str) -> dict[str, Any]:
+    if not RENDERING_ENABLED:
+        raise HTTPException(status_code=503, detail="Final rendering is disabled by server configuration")
+    now = utc_now()
+    with connect_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        job = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if not job:
+            raise HTTPException(status_code=404, detail="Job not found")
+        record, _plan, _candidate_ids = validate_approved_render_plan(job, db)
+        existing = db.execute(
+            "SELECT * FROM render_requests WHERE job_id=? AND plan_updated_at=?",
+            (job_id, job["creative_plan_updated_at"]),
+        ).fetchone()
+        if existing:
+            if existing["status"] == "failed":
+                db.execute(
+                    """
+                    UPDATE render_requests
+                       SET status='queued', claimed_by=NULL, lease_expires_at=NULL,
+                           progress=0, message='Render retry queued after explicit operator request',
+                           output_manifest_json=NULL, error=NULL, updated_at=?, completed_at=NULL
+                     WHERE id=?
+                    """,
+                    (now, existing["id"]),
+                )
+            elif existing["status"] == "stale":
+                raise HTTPException(status_code=409, detail="This render request is stale; regenerate and approve a new plan")
+            result = db.execute("SELECT * FROM render_requests WHERE id=?", (existing["id"],)).fetchone()
+            return {"render": serialize_render(result)}
+        render_id = uuid.uuid4().hex
+        db.execute(
+            """
+            INSERT INTO render_requests(
+                id, job_id, plan_updated_at, approved_at, plan_json,
+                status, progress, message, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, 'queued', 0, 'Queued after human approval', ?, ?)
+            """,
+            (
+                render_id, job_id, job["creative_plan_updated_at"],
+                job["creative_plan_approved_at"],
+                json.dumps(record, ensure_ascii=False, separators=(",", ":")),
+                now, now,
+            ),
+        )
+        row = db.execute("SELECT * FROM render_requests WHERE id=?", (render_id,)).fetchone()
+        return {"render": serialize_render(row)}
+
+
+def claim_next_render(payload: WorkerRenderClaimRequest) -> dict[str, Any] | None:
+    if not RENDERING_ENABLED:
+        return None
+    now_dt = datetime.now(timezone.utc)
+    now = now_dt.isoformat()
+    stale_before = (now_dt - timedelta(seconds=90)).isoformat()
+    lease_expires = (now_dt + timedelta(seconds=RENDER_LEASE_SECONDS)).isoformat()
+    with connect_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        worker = db.execute(
+            "SELECT status, last_seen FROM workers WHERE id=?", (payload.worker_id,)
+        ).fetchone()
+        if not worker or worker["status"] != "online" or worker["last_seen"] < stale_before:
+            raise HTTPException(status_code=409, detail="Worker must send a recent heartbeat before claiming renders")
+
+        db.execute(
+            """
+            UPDATE render_requests
+               SET status='queued', claimed_by=NULL, lease_expires_at=NULL,
+                   progress=0, message='Render lease expired; safely re-queued',
+                   output_manifest_json=NULL, updated_at=?
+             WHERE status IN ('rendering', 'publishing')
+               AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?
+            """,
+            (now, now),
+        )
+
+        candidates = db.execute(
+            """
+            SELECT r.id
+              FROM render_requests r
+             WHERE r.status='queued'
+             ORDER BY r.created_at ASC, r.id ASC
+             LIMIT 10
+            """
+        ).fetchall()
+        for candidate_row in candidates:
+            row = db.execute("SELECT * FROM render_requests WHERE id=?", (candidate_row["id"],)).fetchone()
+            job = db.execute("SELECT * FROM jobs WHERE id=?", (row["job_id"],)).fetchone()
+            if (
+                not job
+                or job["claimed_by"] != payload.worker_id
+                or job["creative_plan_json"] != row["plan_json"]
+                or job["creative_plan_updated_at"] != row["plan_updated_at"]
+                or job["creative_plan_approval"] != "approved"
+                or job["creative_plan_approved_at"] != row["approved_at"]
+            ):
+                db.execute(
+                    "UPDATE render_requests SET status='stale', message='Approval or plan version changed before render claim', updated_at=? WHERE id=?",
+                    (now, row["id"]),
+                )
+                continue
+            try:
+                record, _plan, _candidate_ids = validate_approved_render_plan(job, db)
+            except HTTPException as exc:
+                db.execute(
+                    "UPDATE render_requests SET status='stale', message=?, error=?, updated_at=? WHERE id=?",
+                    (str(exc.detail)[:500], str(exc.detail)[:500], now, row["id"]),
+                )
+                continue
+            db.execute(
+                """
+                UPDATE render_requests
+                   SET status='rendering', claimed_by=?, lease_expires_at=?,
+                       progress=1, message='Claimed by laptop rendering worker',
+                       error=NULL, updated_at=?
+                 WHERE id=? AND status='queued'
+                """,
+                (payload.worker_id, lease_expires, now, row["id"]),
+            )
+            claimed = db.execute("SELECT * FROM render_requests WHERE id=?", (row["id"],)).fetchone()
+            result = serialize_render_claim(claimed, record)
+            result.update({
+                "staged_path": job["staged_path"],
+                "source_size": job["source_size"],
+                "source_sha256": job["source_sha256"],
+            })
+            return result
+        return None
+
+
+def update_render_progress(render_id: str, payload: WorkerRenderProgressRequest) -> dict[str, Any]:
+    now_dt = datetime.now(timezone.utc)
+    now = now_dt.isoformat()
+    lease_expires = (now_dt + timedelta(seconds=RENDER_LEASE_SECONDS)).isoformat()
+    with connect_db() as db:
+        row = db.execute("SELECT * FROM render_requests WHERE id=?", (render_id,)).fetchone()
+        if (
+            not row or row["status"] != "rendering" or row["claimed_by"] != payload.worker_id
+            or not row["lease_expires_at"] or row["lease_expires_at"] <= now
+        ):
+            raise HTTPException(status_code=409, detail="Render request is no longer leased to this worker")
+        db.execute(
+            "UPDATE workers SET status='online', last_seen=? WHERE id=?",
+            (now, payload.worker_id),
+        )
+        db.execute(
+            """
+            UPDATE render_requests SET progress=?, message=?, lease_expires_at=?, updated_at=?
+             WHERE id=? AND claimed_by=? AND status='rendering'
+            """,
+            (payload.progress, payload.message[:500], lease_expires, now, render_id, payload.worker_id),
+        )
+        return {"id": render_id, "status": "rendering", "progress": payload.progress}
+
+
+def _validate_render_manifest(render_id: str, manifest: dict[str, Any], plan_record: dict[str, Any], job_id: str) -> dict[str, Any]:
+    relative_text = str(manifest.get("output_file", "")).replace("\\", "/")
+    relative = PurePosixPath(relative_text)
+    if (
+        relative.is_absolute()
+        or len(relative.parts) != 3
+        or relative.parts[0] != job_id
+        or relative.parts[1] != render_id
+        or any(part in ("", ".", "..") for part in relative.parts)
+        or relative.suffix.lower() != ".mp4"
+    ):
+        raise HTTPException(status_code=422, detail="Final output path must be inside this job and render directory")
+    try:
+        size_bytes = int(manifest.get("size_bytes", 0))
+        duration = float(manifest.get("duration_seconds", 0))
+        width = int(manifest.get("width", 0))
+        height = int(manifest.get("height", 0))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail="Render manifest contains invalid media metadata") from exc
+    digest = str(manifest.get("sha256", "")).lower()
+    resolution = str(plan_record["plan"].get("output_resolution", ""))
+    expected_dimensions = {"1080x1920": (1080, 1920), "720x1280": (720, 1280)}.get(resolution)
+    expected_platforms = plan_record["plan"].get("target_platforms", [])
+    if (
+        size_bytes < 1024 or size_bytes > MAX_RENDER_BYTES
+        or not math.isfinite(duration) or duration <= 0
+        or not re.fullmatch(r"[0-9a-f]{64}", digest)
+        or expected_dimensions != (width, height)
+        or manifest.get("codec") != "h264"
+        or not isinstance(manifest.get("platforms"), list)
+        or manifest.get("platforms") != expected_platforms
+    ):
+        raise HTTPException(status_code=422, detail="Final render manifest failed validation")
+    return {
+        "output_file": relative.as_posix(),
+        "size_bytes": size_bytes,
+        "sha256": digest,
+        "duration_seconds": round(duration, 3),
+        "width": width,
+        "height": height,
+        "codec": "h264",
+        "platforms": expected_platforms,
+        "resolution": resolution,
+    }
+
+
+def prepare_render_output(render_id: str, payload: WorkerRenderPreparedRequest) -> dict[str, Any]:
+    now = utc_now()
+    with connect_db() as db:
+        row = db.execute("SELECT * FROM render_requests WHERE id=?", (render_id,)).fetchone()
+        if (
+            not row or row["status"] != "rendering" or row["claimed_by"] != payload.worker_id
+            or not row["lease_expires_at"] or row["lease_expires_at"] <= now
+        ):
+            raise HTTPException(status_code=409, detail="Render request is no longer leased to this worker")
+        job = db.execute("SELECT * FROM jobs WHERE id=?", (row["job_id"],)).fetchone()
+        if (
+            not job or job["creative_plan_updated_at"] != row["plan_updated_at"]
+            or job["creative_plan_json"] != row["plan_json"]
+            or job["creative_plan_approval"] != "approved"
+            or job["creative_plan_approved_at"] != row["approved_at"]
+        ):
+            db.execute(
+                "UPDATE render_requests SET status='stale', lease_expires_at=NULL, message='Approval changed while rendering', updated_at=? WHERE id=?",
+                (now, render_id),
+            )
+            raise HTTPException(status_code=409, detail="Approval changed while rendering; discard this output")
+        try:
+            record = json.loads(row["plan_json"])
+        except (TypeError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=409, detail="Stored render plan is unreadable") from exc
+        manifest = _validate_render_manifest(render_id, payload.manifest, record, row["job_id"])
+        db.execute(
+            """
+            UPDATE render_requests
+               SET status='publishing', progress=98, message='Output staged; worker is promoting it to shared storage',
+                   output_manifest_json=?, updated_at=?
+             WHERE id=? AND claimed_by=? AND status='rendering'
+            """,
+            (json.dumps(manifest, separators=(",", ":")), now, render_id, payload.worker_id),
+        )
+        return {"id": render_id, "status": "publishing", "output_file": manifest["output_file"]}
+
+
+def finalize_render_output(render_id: str, payload: WorkerRenderFinalizeRequest) -> dict[str, Any]:
+    now = utc_now()
+    with connect_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT * FROM render_requests WHERE id=?", (render_id,)).fetchone()
+        if (
+            not row or row["status"] != "publishing" or row["claimed_by"] != payload.worker_id
+            or not row["lease_expires_at"] or row["lease_expires_at"] <= now
+        ):
+            raise HTTPException(status_code=409, detail="Render output is not awaiting finalization by this worker")
+        job = db.execute("SELECT * FROM jobs WHERE id=?", (row["job_id"],)).fetchone()
+        if (
+            not job or job["creative_plan_updated_at"] != row["plan_updated_at"]
+            or job["creative_plan_json"] != row["plan_json"]
+            or job["creative_plan_approval"] != "approved"
+            or job["creative_plan_approved_at"] != row["approved_at"]
+        ):
+            db.execute(
+                "UPDATE render_requests SET status='stale', lease_expires_at=NULL, message='Approval changed before output finalization', updated_at=? WHERE id=?",
+                (now, render_id),
+            )
+            raise HTTPException(status_code=409, detail="Approval changed before output finalization; discard the published file")
+        db.execute(
+            """
+            UPDATE render_requests
+               SET status='completed', progress=100, message='Final export verified and saved to shared output',
+                   lease_expires_at=NULL, completed_at=?, updated_at=?
+             WHERE id=? AND claimed_by=? AND status='publishing'
+            """,
+            (now, now, render_id, payload.worker_id),
+        )
+        result = db.execute("SELECT * FROM render_requests WHERE id=?", (render_id,)).fetchone()
+        return {"render": serialize_render(result)}
+
+
+def fail_render_request(render_id: str, payload: WorkerRenderFailureRequest) -> dict[str, Any]:
+    now = utc_now()
+    with connect_db() as db:
+        row = db.execute("SELECT * FROM render_requests WHERE id=?", (render_id,)).fetchone()
+        if (
+            not row or row["status"] not in {"rendering", "publishing"}
+            or row["claimed_by"] != payload.worker_id
+        ):
+            raise HTTPException(status_code=409, detail="Render request is no longer leased to this worker")
+        db.execute(
+            """
+            UPDATE render_requests
+               SET status='failed', error=?, message='Rendering failed; source footage remains untouched',
+                   lease_expires_at=NULL, updated_at=?
+             WHERE id=? AND claimed_by=?
+            """,
+            (payload.error[:500], now, render_id, payload.worker_id),
+        )
+        return {"id": render_id, "status": "failed"}
+
+
+@app.post("/api/jobs/{job_id}/render")
+def create_job_render(job_id: str) -> dict[str, Any]:
+    return request_job_render(job_id)
+
+
+@app.post("/api/renders/claim", dependencies=[Depends(require_worker)])
+def claim_render(payload: WorkerRenderClaimRequest) -> dict[str, Any]:
+    return {"render": claim_next_render(payload)}
+
+
+@app.post("/api/renders/{render_id}/progress", dependencies=[Depends(require_worker)])
+def report_render_progress(render_id: str, payload: WorkerRenderProgressRequest) -> dict[str, Any]:
+    return update_render_progress(render_id, payload)
+
+
+@app.post("/api/renders/{render_id}/prepared", dependencies=[Depends(require_worker)])
+def report_render_prepared(render_id: str, payload: WorkerRenderPreparedRequest) -> dict[str, Any]:
+    return prepare_render_output(render_id, payload)
+
+
+@app.post("/api/renders/{render_id}/finalize", dependencies=[Depends(require_worker)])
+def report_render_finalized(render_id: str, payload: WorkerRenderFinalizeRequest) -> dict[str, Any]:
+    return finalize_render_output(render_id, payload)
+
+
+@app.post("/api/renders/{render_id}/fail", dependencies=[Depends(require_worker)])
+def report_render_failure(render_id: str, payload: WorkerRenderFailureRequest) -> dict[str, Any]:
+    return fail_render_request(render_id, payload)
 
 
 @app.put("/api/settings")
