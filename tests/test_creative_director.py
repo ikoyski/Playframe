@@ -402,6 +402,8 @@ class CreativeDirectorValidationTests(unittest.TestCase):
         self.assertTrue(captured["body"]["response_format"]["json_schema"]["strict"])
         self.assertEqual(captured["body"]["provider"]["require_parameters"], True)
         self.assertEqual(captured["body"]["max_tokens"], 6000)
+        self.assertEqual(captured["body"]["response_format"]["json_schema"]["schema"]["properties"]["clips"]["minItems"], 3)
+        self.assertEqual(captured["body"]["response_format"]["json_schema"]["schema"]["properties"]["clips"]["maxItems"], 3)
         self.assertEqual(captured["body"]["plugins"], [{"id": "response-healing"}])
         prompt = captured["body"]["messages"][1]["content"]
         self.assertNotIn("PRIVATE RAW OCR STRING", prompt)
@@ -414,6 +416,45 @@ class CreativeDirectorValidationTests(unittest.TestCase):
         self.assertTrue(result["plan"]["human_approval_required"])
         self.assertTrue(result["plan"]["approval_required"])
         self.assertEqual(result["plan"]["approval_status"], "pending_human_review")
+
+
+    def test_openrouter_retries_once_when_clip_count_is_out_of_bounds(self):
+        invalid_plan = sample_raw_plan()
+        invalid_plan["clips"] = []
+        payloads = [
+            {
+                "model": "deepseek/example-model",
+                "choices": [{"message": {"content": json.dumps(invalid_plan)}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120, "cost": 0.001},
+            },
+            {
+                "model": "deepseek/example-model",
+                "choices": [{"message": {"content": json.dumps(sample_raw_plan())}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 120, "completion_tokens": 500, "total_tokens": 620, "cost": 0.002},
+            },
+        ]
+        captured_messages = []
+
+        def fake_opener(request, timeout):
+            body = json.loads(request.data.decode("utf-8"))
+            captured_messages.append(body["messages"])
+            return FakeResponse(payloads.pop(0))
+
+        result = generate_edit_plan(
+            api_key="test-secret",
+            model="deepseek/example-model",
+            analysis_report=sample_report(),
+            settings={"output_profiles": ["tiktok"], "production_mode": "autonomous"},
+            opener=fake_opener,
+        )
+
+        self.assertEqual(len(captured_messages), 2)
+        self.assertIn("Correct the previous JSON edit plan", captured_messages[1][-1]["content"])
+        self.assertEqual(len(result["plan"]["clips"]), 3)
+        self.assertEqual(result["usage"]["prompt_tokens"], 220)
+        self.assertEqual(result["usage"]["completion_tokens"], 520)
+        self.assertEqual(result["usage"]["total_tokens"], 740)
+        self.assertEqual(result["usage"]["cost_usd"], 0.003)
 
 
 class CreativeDirectorEndpointTests(unittest.TestCase):
