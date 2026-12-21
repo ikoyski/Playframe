@@ -1,4 +1,3 @@
-import os
 import sys
 import tempfile
 import unittest
@@ -111,7 +110,7 @@ class WorkerPreviewTests(unittest.TestCase):
         self.assertEqual(kwargs["params"], {"worker_id": self.worker.worker_id})
         self.assertEqual(kwargs["headers"]["Content-Type"], "video/mp4")
         self.assertEqual(kwargs["timeout"], 90)
-        self.assertFalse(kwargs["data"].closed)
+        self.assertTrue(kwargs["data"].closed)
 
 
 if __name__ == "__main__":
