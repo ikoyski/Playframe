@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import os
 import re
 import sqlite3
+import threading
 import uuid
+from urllib.request import Request as UrlRequest, urlopen
 from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
 from pathlib import Path
@@ -58,6 +61,10 @@ app = FastAPI(
 )
 
 auth_gate = AppAuthGate()
+LOG = logging.getLogger("savage-editor")
+JARVIS_NOTIFICATION_MAX_ATTEMPTS = 12
+JARVIS_NOTIFICATION_DISPATCH_STOP = threading.Event()
+JARVIS_NOTIFICATION_DISPATCH_THREAD: threading.Thread | None = None
 WORKER_ONLY_ENDPOINTS = {
     ("POST", "/api/workers/heartbeat"),
     ("POST", "/api/jobs"),
@@ -230,6 +237,20 @@ def initialize_database() -> None:
             CREATE INDEX IF NOT EXISTS idx_render_requests_queue
                 ON render_requests(status, created_at);
 
+            CREATE TABLE IF NOT EXISTS notification_outbox (
+                event_id TEXT PRIMARY KEY,
+                payload_json TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'queued',
+                attempts INTEGER NOT NULL DEFAULT 0,
+                next_attempt_at TEXT NOT NULL,
+                last_error TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_notification_outbox_due
+                ON notification_outbox(status, next_attempt_at);
+
             CREATE TABLE IF NOT EXISTS music_tracks (
                 track_id TEXT PRIMARY KEY,
                 worker_id TEXT NOT NULL,
@@ -290,6 +311,16 @@ def initialize_database() -> None:
                AND creative_plan_json IS NULL
             """
         )
+        # Recover deliveries interrupted by a server restart. The event ID is stable,
+        # so Jarvis can deduplicate a retry if it had already accepted the event.
+        db.execute(
+            """
+            UPDATE notification_outbox
+               SET status='retry', next_attempt_at=?, updated_at=?
+             WHERE status='sending'
+            """,
+            (utc_now(), utc_now()),
+        )
         db.execute(
             "CREATE INDEX IF NOT EXISTS idx_jobs_lease "
             "ON jobs(status, lease_expires_at, created_at)"
@@ -312,9 +343,177 @@ def initialize_database() -> None:
         )
 
 
+def jarvis_webhook_configured() -> bool:
+    return bool(
+        os.getenv("JARVIS_WEBHOOK_URL", "").strip()
+        and os.getenv("JARVIS_WEBHOOK_SECRET", "").strip()
+    )
+
+
+def enqueue_jarvis_notification(
+    *,
+    event_id: str,
+    status: Literal["completed", "failed"],
+    title: str,
+    text: str,
+    job_id: str,
+    render_id: str | None = None,
+    output_file: str | None = None,
+) -> bool:
+    if not jarvis_webhook_configured():
+        return False
+    if not re.fullmatch(r"[A-Za-z0-9:._-]{1,160}", event_id):
+        raise ValueError("Jarvis notification event ID is invalid")
+    payload = {
+        "event_id": event_id,
+        "status": status,
+        "title": title[:120],
+        "text": text[:600],
+        "job_id": job_id[:64],
+    }
+    if render_id:
+        payload["render_id"] = render_id[:64]
+    if output_file:
+        payload["output_file"] = output_file[:512]
+
+    now = utc_now()
+    with connect_db() as db:
+        db.execute(
+            """
+            INSERT OR IGNORE INTO notification_outbox(
+                event_id, payload_json, status, attempts,
+                next_attempt_at, created_at, updated_at
+            ) VALUES (?, ?, 'queued', 0, ?, ?, ?)
+            """,
+            (event_id, json.dumps(payload, ensure_ascii=False), now, now, now),
+        )
+    return True
+
+
+def _send_jarvis_notification(payload: dict[str, Any]) -> None:
+    url = os.getenv("JARVIS_WEBHOOK_URL", "").strip()
+    secret = os.getenv("JARVIS_WEBHOOK_SECRET", "").strip()
+    if not url or not secret:
+        raise RuntimeError("Jarvis webhook configuration is incomplete")
+    request = UrlRequest(
+        url,
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {secret}",
+        },
+        method="POST",
+    )
+    with urlopen(request, timeout=5) as response:
+        status = getattr(response, "status", response.getcode())
+        if status not in {200, 202}:
+            raise RuntimeError(f"Jarvis returned HTTP {status}")
+
+
+def dispatch_jarvis_notifications_once() -> int:
+    if not jarvis_webhook_configured():
+        return 0
+    now = utc_now()
+    claimed: list[dict[str, Any]] = []
+    with connect_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        rows = db.execute(
+            """
+            SELECT * FROM notification_outbox
+             WHERE status IN ('queued','retry')
+               AND next_attempt_at<=?
+               AND attempts<?
+             ORDER BY created_at ASC LIMIT 10
+            """,
+            (now, JARVIS_NOTIFICATION_MAX_ATTEMPTS),
+        ).fetchall()
+        for row in rows:
+            changed = db.execute(
+                """
+                UPDATE notification_outbox
+                   SET status='sending', attempts=attempts+1, updated_at=?
+                 WHERE event_id=? AND status IN ('queued','retry')
+                """,
+                (now, row["event_id"]),
+            )
+            if changed.rowcount == 1:
+                item = dict(row)
+                item["attempts"] = int(row["attempts"]) + 1
+                claimed.append(item)
+
+    delivered = 0
+    for item in claimed:
+        try:
+            payload = json.loads(item["payload_json"])
+            _send_jarvis_notification(payload)
+            with connect_db() as db:
+                db.execute(
+                    """
+                    UPDATE notification_outbox
+                       SET status='delivered', last_error=NULL, updated_at=?
+                     WHERE event_id=? AND status='sending'
+                    """,
+                    (utc_now(), item["event_id"]),
+                )
+            delivered += 1
+        except Exception as exc:
+            attempts = int(item["attempts"])
+            retry = attempts < JARVIS_NOTIFICATION_MAX_ATTEMPTS
+            delay_seconds = min(900, 15 * (2 ** max(0, attempts - 1)))
+            next_attempt = (
+                datetime.now(timezone.utc) + timedelta(seconds=delay_seconds)
+            ).isoformat()
+            with connect_db() as db:
+                db.execute(
+                    """
+                    UPDATE notification_outbox
+                       SET status=?, next_attempt_at=?, last_error=?, updated_at=?
+                     WHERE event_id=? AND status='sending'
+                    """,
+                    (
+                        "retry" if retry else "failed",
+                        next_attempt,
+                        f"{type(exc).__name__}: {exc}"[:500],
+                        utc_now(),
+                        item["event_id"],
+                    ),
+                )
+            LOG.warning(
+                "Jarvis notification %s delivery attempt %s/%s failed (%s)",
+                item["event_id"],
+                attempts,
+                JARVIS_NOTIFICATION_MAX_ATTEMPTS,
+                type(exc).__name__,
+            )
+    return delivered
+
+
+def _jarvis_notification_dispatch_loop() -> None:
+    while not JARVIS_NOTIFICATION_DISPATCH_STOP.is_set():
+        try:
+            dispatch_jarvis_notifications_once()
+        except Exception:
+            LOG.exception("Jarvis notification dispatcher failed")
+        JARVIS_NOTIFICATION_DISPATCH_STOP.wait(5)
+
+
 @app.on_event("startup")
 def on_startup() -> None:
+    global JARVIS_NOTIFICATION_DISPATCH_THREAD
     initialize_database()
+    if JARVIS_NOTIFICATION_DISPATCH_THREAD is None or not JARVIS_NOTIFICATION_DISPATCH_THREAD.is_alive():
+        JARVIS_NOTIFICATION_DISPATCH_STOP.clear()
+        JARVIS_NOTIFICATION_DISPATCH_THREAD = threading.Thread(
+            target=_jarvis_notification_dispatch_loop,
+            name="savage-editor-jarvis-notifications",
+            daemon=True,
+        )
+        JARVIS_NOTIFICATION_DISPATCH_THREAD.start()
+
+
+@app.on_event("shutdown")
+def on_shutdown() -> None:
+    JARVIS_NOTIFICATION_DISPATCH_STOP.set()
 
 
 def require_worker(authorization: str | None = Header(default=None)) -> None:
@@ -769,7 +968,7 @@ def read_settings(db: sqlite3.Connection) -> dict[str, Any]:
     result = {row["key"]: json.loads(row["value_json"]) for row in rows}
     result["openrouter_configured"] = bool(os.getenv("OPENROUTER_API_KEY"))
     result["openrouter_model"] = OPENROUTER_MODEL
-    result["jarvis_webhook_configured"] = bool(os.getenv("JARVIS_WEBHOOK_URL"))
+    result["jarvis_webhook_configured"] = jarvis_webhook_configured()
     result["rendering_enabled"] = RENDERING_ENABLED
     return result
 
