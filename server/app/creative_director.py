@@ -14,6 +14,7 @@ PLAN_SCHEMA_VERSION = 2
 MAX_PLAN_CLIPS = 6
 MIN_CLIP_SECONDS = 4.0
 MAX_CLIP_SECONDS = 18.0
+LOW_CONFIDENCE_AUDIO_ONLY_THRESHOLD = 0.55
 
 
 class CreativeDirectorError(RuntimeError):
@@ -293,7 +294,17 @@ def validate_edit_plan(
         "creative_direction": _bounded_text(raw_plan.get("creative_direction"), "creative_direction", 700),
         "target_platforms": platforms,
         "output_resolution": output_resolution if output_resolution in {"1080x1920", "720x1280"} else "1080x1920",
+        "total_edit_duration_seconds": total_duration,
+        # Legacy alias retained for already-deployed dashboard and worker clients.
         "total_source_duration_seconds": total_duration,
+        "source_recording_duration_seconds": (
+            round(float((analysis_report.get("media") or {}).get("duration_seconds")), 2)
+            if isinstance(analysis_report.get("media"), dict)
+            and isinstance((analysis_report.get("media") or {}).get("duration_seconds"), (int, float))
+            and math.isfinite(float((analysis_report.get("media") or {}).get("duration_seconds")))
+            and float((analysis_report.get("media") or {}).get("duration_seconds")) > 0
+            else None
+        ),
         "clips": validated_clips,
         "closing_card": _bounded_text(raw_plan.get("closing_card"), "closing_card", 180, allow_empty=True),
         "post_caption": _bounded_text(raw_plan.get("post_caption"), "post_caption", 500),
@@ -305,6 +316,72 @@ def validate_edit_plan(
         "approval_required": True,
         "rendering_enabled": False,
     }
+
+
+
+def prune_weak_audio_only_clips(plan: dict[str, Any]) -> dict[str, Any]:
+    """Drop weak audio-only filler only when the remaining sequence still meets runtime."""
+    clips = [item for item in plan.get("clips", []) if isinstance(item, dict)]
+    target = int(plan.get("target_duration_seconds", 60))
+    minimum_runtime = target * 0.8
+
+    def duration(clip: dict[str, Any]) -> float:
+        try:
+            value = float(clip.get("duration_seconds"))
+            if math.isfinite(value) and value > 0:
+                return value
+            return float(clip["source_end_seconds"]) - float(clip["source_start_seconds"])
+        except (KeyError, TypeError, ValueError):
+            return 0.0
+
+    selected = list(clips)
+    selected_runtime = sum(duration(item) for item in selected)
+    weak_audio_only = []
+    for clip in clips:
+        evidence = {
+            str(value).strip()
+            for value in clip.get("evidence_types", [])
+            if isinstance(value, str) and value.strip()
+        }
+        try:
+            confidence = float(clip.get("candidate_confidence", 0.0))
+        except (TypeError, ValueError):
+            confidence = 0.0
+        if (
+            evidence == {"audio_peak"}
+            and math.isfinite(confidence)
+            and confidence < LOW_CONFIDENCE_AUDIO_ONLY_THRESHOLD
+        ):
+            weak_audio_only.append((confidence, int(clip.get("order", 0)), clip))
+
+    excluded: list[str] = []
+    for _confidence, _order, clip in sorted(weak_audio_only, key=lambda item: (item[0], item[1])):
+        clip_duration = duration(clip)
+        if selected_runtime - clip_duration >= minimum_runtime:
+            selected.remove(clip)
+            selected_runtime -= clip_duration
+            excluded.append(str(clip.get("candidate_id", "")))
+
+    selected.sort(key=lambda item: int(item.get("order", 0)))
+    for index, clip in enumerate(selected, start=1):
+        clip["order"] = index
+
+    plan["clips"] = selected
+    plan["total_edit_duration_seconds"] = round(selected_runtime, 2)
+    # Keep the original field as a backward-compatible alias for existing records.
+    plan["total_source_duration_seconds"] = round(selected_runtime, 2)
+    plan["quality_filter"] = {
+        "low_confidence_audio_only_threshold": LOW_CONFIDENCE_AUDIO_ONLY_THRESHOLD,
+        "excluded_low_confidence_audio_only_candidate_ids": excluded,
+    }
+    if excluded:
+        notes = plan.setdefault("review_notes", [])
+        notes.append(
+            "Excluded low-confidence audio-only candidate(s) "
+            + ", ".join(excluded)
+            + " because the remaining evidence-supported cuts already met the minimum runtime."
+        )
+    return plan
 
 
 def _extract_message_content(response_payload: dict[str, Any]) -> str:
@@ -402,6 +479,18 @@ def generate_edit_plan(
     if target_duration_seconds not in {45, 60}:
         target_duration_seconds = 60
 
+    autonomous_mode = settings.get("production_mode") == "autonomous"
+    workflow_instructions = (
+        "This run uses fully autonomous production. Do not describe the plan as a human-editor draft, "
+        "do not state that human review or human approval is required, and do not claim that machine approval "
+        "has already happened. Keep review notes limited to source-evidence and production-quality caveats. "
+        "The application performs separate machine validation and records its decision after this plan is returned. "
+        "Background music is selected by the application after planning; do not claim that no music is selected. "
+        "Use a concise content-focused closing card, not a draft or review label. "
+        if autonomous_mode else
+        "Treat this as a DRAFT for a human editor. Human review and explicit approval are required before rendering. "
+        "Do not claim it has been rendered, approved, or published. "
+    )
     system_prompt = (
         "You are SavageEditor, a gameplay short-form creative director. "
         "Create a concise, coherent edit plan using only the supplied candidate evidence. "
@@ -418,11 +507,11 @@ def generate_edit_plan(
         "from clean, punch, cinematic and transition_effect from cut, crossfade, flash, wipe, dip_to_black. "
         "Use clean when evidence is uncertain; use punch sparingly for strong action; never crop gameplay or obscure the HUD. "
         "Sound-design text is a production note only; preserve source audio and do not request copyrighted music. "
-        "Treat this as a DRAFT for a human editor. Do not claim it has been rendered, approved, or published. "
-        "Return only the JSON object matching the supplied schema."
+        + workflow_instructions
+        + "Return only the JSON object matching the supplied schema."
     )
     user_payload = {
-        "task": "Draft a vertical gameplay highlight edit plan.",
+        "task": ("Prepare an autonomous vertical gameplay production plan." if autonomous_mode else "Draft a vertical gameplay highlight edit plan."),
         "gameplay_evidence": evidence,
         "delivery_preferences": {
             "target_platforms": target_platforms,
@@ -442,6 +531,9 @@ def generate_edit_plan(
             "Keep overlays short and avoid covering the gameplay HUD.",
             "Use only the supported visual_effect and transition_effect enum values in the schema.",
             "This request contains metadata only, not video, frames, images, or audio.",
+            *([] if not autonomous_mode else [
+                "Do not use audio-only candidates below 0.55 confidence as filler when stronger selected cuts already meet 80 percent of the requested runtime.",
+            ]),
         ],
     }
     request_body = {
@@ -500,6 +592,29 @@ def generate_edit_plan(
         output_resolution,
         target_duration_seconds,
     )
+    if autonomous_mode:
+        prune_weak_audio_only_clips(validated_plan)
+        validated_plan["approval_mode"] = "autonomous_machine"
+        validated_plan["human_approval_required"] = False
+        # Legacy approval_required now explicitly represents human approval.
+        validated_plan["approval_required"] = False
+        validated_plan["approval_status"] = "pending_machine_validation"
+        stale_phrases = (
+            "draft for a human", "not been rendered", "not been approved",
+            "not been published", "human approval", "approval required",
+        )
+        validated_plan["review_notes"] = [
+            note for note in validated_plan["review_notes"]
+            if not any(phrase in note.casefold() for phrase in stale_phrases)
+        ]
+        closing_card = validated_plan["closing_card"]
+        if any(phrase in closing_card.casefold() for phrase in ("draft", "human", "review", "no copyrighted music")):
+            validated_plan["closing_card"] = "GAMEPLAY HIGHLIGHTS"
+    else:
+        validated_plan["approval_mode"] = "human"
+        validated_plan["human_approval_required"] = True
+        validated_plan["approval_required"] = True
+        validated_plan["approval_status"] = "pending_human_review"
     usage = response_payload.get("usage", {})
     usage_summary: dict[str, Any] = {}
     if isinstance(usage, dict):
