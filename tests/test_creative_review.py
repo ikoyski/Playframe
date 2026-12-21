@@ -130,7 +130,7 @@ class CreativeReviewTests(unittest.TestCase):
         )
         self.assertIsNotNone(claimed)
         self.assertEqual(claimed["id"], preview["id"])
-        fake_mp4 = b"\\x00\\x00\\x00\\x18ftypisom\\x00\\x00\\x00\\x00"
+        fake_mp4 = b"\x00\x00\x00\x18ftypisom\x00\x00\x00\x00"
         result = main.save_preview_bytes(preview["id"], self.worker_id, fake_mp4)
         self.assertEqual(result["status"], "ready")
 
@@ -152,7 +152,7 @@ class CreativeReviewTests(unittest.TestCase):
         self.assertEqual(claimed["staged_path"], f"jobs/{self.job_id}/gameplay.mp4")
         self.assertEqual(claimed["source_size"], 2048)
 
-        fake_mp4 = b"\\x00\\x00\\x00\\x18ftypisom\\x00\\x00\\x00\\x00"
+        fake_mp4 = b"\x00\x00\x00\x18ftypisom\x00\x00\x00\x00"
         result = main.save_preview_bytes(preview["id"], self.worker_id, fake_mp4)
         self.assertEqual(result["status"], "ready")
         self.assertTrue((main.PREVIEW_ROOT / f"{preview['id']}.mp4").is_file())
@@ -162,7 +162,7 @@ class CreativeReviewTests(unittest.TestCase):
     def test_preview_upload_requires_current_worker_lease_and_mp4(self):
         preview = self.request_preview()
         with self.assertRaises(HTTPException) as unclaimed:
-            main.save_preview_bytes(preview["id"], self.worker_id, b"\\x00\\x00\\x00\\x18ftypisom\\x00\\x00\\x00\\x00")
+            main.save_preview_bytes(preview["id"], self.worker_id, b"\x00\x00\x00\x18ftypisom\x00\x00\x00\x00")
         self.assertEqual(unclaimed.exception.status_code, 409)
 
         main.claim_next_preview(main.WorkerPreviewClaimRequest(worker_id=self.worker_id))
