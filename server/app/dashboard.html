@@ -608,10 +608,10 @@
         const usage = record && record.usage ? record.usage : {};
         const previews = Array.isArray(job.previews) ? job.previews : [];
         const approval = job.creative_plan_approval || "pending";
+        const autoMode = settings.production_mode === "autonomous";
         const machineDecision = job.creative_plan_machine_decision || null;
         const machineApproved = !!(autoMode && machineDecision && machineDecision.decision === "approved"
           && machineDecision.plan_updated_at === job.creative_plan_updated_at);
-        const autoMode = settings.production_mode === "autonomous";
         const autonomousStatus = String(job.autonomous_status || "idle").replaceAll("_", " ");
         const musicSegments = plan && plan.music_selection && Array.isArray(plan.music_selection.segments)
           ? plan.music_selection.segments
@@ -987,7 +987,8 @@
         renderIntegrations(settings);
         $("updated-at").textContent = "LAST SYNC / " + new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"});
       } catch (error) {
-        setServiceStatus(false, "API unavailable");
+        console.error("SavageEditor dashboard refresh failed:", error);
+        setServiceStatus(false, "Dashboard update failed");
       } finally {
         refreshInFlight = false;
         $("refresh-button").disabled = false;
