@@ -4,19 +4,22 @@ import hashlib
 import json
 import os
 import sqlite3
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
 from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from .auth import AppAuthGate, SESSION_COOKIE_NAME, get_client_key, is_same_origin
 from .creative_director import CreativeDirectorError, generate_edit_plan
 from pydantic import BaseModel, Field
 
 APP_ROOT = Path(__file__).resolve().parent
 DB_PATH = Path(os.getenv("SAVAGE_DATABASE_PATH", "/data/savageeditor.db"))
+PREVIEW_ROOT = Path(os.getenv("SAVAGE_PREVIEW_DIR", str(DB_PATH.parent / "previews")))
+MAX_PREVIEW_BYTES = 16 * 1024 * 1024
 WORKER_TOKEN = os.getenv("SAVAGE_WORKER_TOKEN", "")
 RAW_FOLDER = os.getenv(
     "SAVAGE_RAW_FOLDER",
@@ -32,7 +35,7 @@ JOB_LEASE_SECONDS = max(60, min(int(os.getenv("SAVAGE_JOB_LEASE_SECONDS", "900")
 DEFAULT_SETTINGS: dict[str, Any] = {
     "raw_folder": RAW_FOLDER,
     "output_folder": OUTPUT_FOLDER,
-    "target_duration": "auto",
+    "target_duration": "60",
     "render_quality": "1080x1920",
     "max_parallel_jobs": 1,
     "output_profiles": ["tiktok", "youtube_shorts"],
@@ -50,6 +53,7 @@ WORKER_ONLY_ENDPOINTS = {
     ("POST", "/api/workers/heartbeat"),
     ("POST", "/api/jobs"),
     ("POST", "/api/jobs/claim"),
+    ("POST", "/api/previews/claim"),
 }
 
 
@@ -68,7 +72,15 @@ async def application_auth_middleware(request: Request, call_next):
         and path_parts[2]
         and path_parts[3] == "progress"
     )
-    if (method, path) in WORKER_ONLY_ENDPOINTS or is_worker_progress:
+    is_worker_preview_update = (
+        method == "POST"
+        and len(path_parts) == 4
+        and path_parts[0] == "api"
+        and path_parts[1] == "previews"
+        and path_parts[2]
+        and path_parts[3] in {"complete", "fail"}
+    )
+    if (method, path) in WORKER_ONLY_ENDPOINTS or is_worker_progress or is_worker_preview_update:
         return await call_next(request)
     if (method, path) == ("GET", "/api/health"):
         return await call_next(request)
@@ -149,6 +161,23 @@ def initialize_database() -> None:
                 value_json TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS preview_requests (
+                id TEXT PRIMARY KEY,
+                job_id TEXT NOT NULL,
+                candidate_id TEXT NOT NULL,
+                source_start_seconds REAL NOT NULL,
+                source_end_seconds REAL NOT NULL,
+                plan_updated_at TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'queued',
+                claimed_by TEXT,
+                lease_expires_at TEXT,
+                error TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_preview_requests_queue
+                ON preview_requests(status, created_at);
             CREATE INDEX IF NOT EXISTS idx_jobs_status_created
                 ON jobs(status, created_at DESC);
             """
@@ -166,6 +195,8 @@ def initialize_database() -> None:
             "analysis_updated_at": "TEXT",
             "creative_plan_json": "TEXT",
             "creative_plan_updated_at": "TEXT",
+            "creative_plan_approval": "TEXT NOT NULL DEFAULT 'pending'",
+            "creative_plan_approved_at": "TEXT",
         }
         for column, definition in migrations.items():
             if column not in job_columns:
@@ -179,6 +210,11 @@ def initialize_database() -> None:
                 "INSERT OR IGNORE INTO settings(key, value_json) VALUES (?, ?)",
                 (key, json.dumps(value)),
             )
+        # Existing installs used "auto"; the new creative workflow uses a bounded target.
+        db.execute(
+            "UPDATE settings SET value_json=? WHERE key='target_duration' AND value_json=?",
+            (json.dumps("60"), json.dumps("auto")),
+        )
 
 
 @app.on_event("startup")
@@ -229,6 +265,24 @@ class SettingsUpdate(BaseModel):
     render_quality: str | None = None
     max_parallel_jobs: int | None = Field(default=None, ge=1, le=1)
     output_profiles: list[str] | None = None
+
+
+class CreativePlanApprovalRequest(BaseModel):
+    decision: Literal["approved", "rejected"]
+    reviewed_candidate_ids: list[str] = Field(default_factory=list, max_length=6)
+
+
+class PreviewRequestPayload(BaseModel):
+    candidate_id: str = Field(min_length=1, max_length=24)
+
+
+class WorkerPreviewClaimRequest(BaseModel):
+    worker_id: str = Field(min_length=1, max_length=128)
+
+
+class WorkerPreviewFailureRequest(BaseModel):
+    worker_id: str = Field(min_length=1, max_length=128)
+    error: str = Field(min_length=1, max_length=500)
 
 
 class LoginRequest(BaseModel):
@@ -574,6 +628,16 @@ def dashboard_data() -> dict[str, Any]:
             serialize_job(row)
             for row in db.execute("SELECT * FROM jobs ORDER BY created_at DESC LIMIT 12")
         ]
+        for job in recent_jobs:
+            plan_updated_at = job.get("creative_plan_updated_at")
+            job["previews"] = [
+                dict(row)
+                for row in db.execute(
+                    "SELECT id, candidate_id, source_start_seconds, source_end_seconds, status, error, created_at "
+                    "FROM preview_requests WHERE job_id=? AND plan_updated_at=? ORDER BY created_at",
+                    (job["id"], plan_updated_at or ""),
+                )
+            ] if plan_updated_at else []
         return {
             "counts": counts,
             "workers": workers,
@@ -642,10 +706,20 @@ def create_job_creative_plan(job_id: str) -> dict[str, Any]:
                 status_code=409,
                 detail="The analysis changed while the creative plan was being generated; refresh and retry",
             )
+        stale_previews = db.execute(
+            "SELECT id FROM preview_requests WHERE job_id=?",
+            (job_id,),
+        ).fetchall()
+        db.execute(
+            "UPDATE preview_requests SET status='stale', lease_expires_at=NULL, updated_at=? WHERE job_id=?",
+            (now, job_id),
+        )
         db.execute(
             """
             UPDATE jobs
-               SET creative_plan_json=?, creative_plan_updated_at=?, updated_at=?
+               SET creative_plan_json=?, creative_plan_updated_at=?,
+                   creative_plan_approval='pending', creative_plan_approved_at=NULL,
+                   updated_at=?
              WHERE id=? AND status='analyzed'
             """,
             (
@@ -655,15 +729,303 @@ def create_job_creative_plan(job_id: str) -> dict[str, Any]:
                 job_id,
             ),
         )
+        for preview in stale_previews:
+            (PREVIEW_ROOT / f"{preview['id']}.mp4").unlink(missing_ok=True)
         updated = db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         return {"job": serialize_job(updated)}
+
+
+@app.post("/api/jobs/{job_id}/creative-plan/approval")
+def update_job_creative_plan_approval(
+    job_id: str, payload: CreativePlanApprovalRequest
+) -> dict[str, Any]:
+    now = utc_now()
+    with connect_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        job = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if not job:
+            raise HTTPException(status_code=404, detail="Job not found")
+        if job["status"] != "analyzed" or not job["creative_plan_json"]:
+            raise HTTPException(status_code=409, detail="Only a saved plan on an analyzed job can be reviewed")
+        try:
+            record = json.loads(job["creative_plan_json"])
+            plan = record.get("plan", {})
+            clips = plan.get("clips", [])
+        except (TypeError, json.JSONDecodeError, AttributeError):
+            raise HTTPException(status_code=409, detail="The saved creative plan is unreadable")
+        candidate_ids = [
+            str(clip.get("candidate_id"))
+            for clip in clips
+            if isinstance(clip, dict) and clip.get("candidate_id")
+        ]
+        if not candidate_ids or len(candidate_ids) != len(clips):
+            raise HTTPException(status_code=409, detail="The saved plan has no valid clip sequence")
+
+        if payload.decision == "approved":
+            reviewed = payload.reviewed_candidate_ids
+            if len(reviewed) != len(candidate_ids) or set(reviewed) != set(candidate_ids):
+                raise HTTPException(
+                    status_code=422,
+                    detail="Review every proposed clip and confirm each candidate before approval",
+                )
+            ready = {
+                row["candidate_id"]
+                for row in db.execute(
+                    """
+                    SELECT candidate_id FROM preview_requests
+                     WHERE job_id=? AND plan_updated_at=? AND status='ready'
+                    """,
+                    (job_id, job["creative_plan_updated_at"]),
+                ).fetchall()
+            }
+            missing = sorted(set(candidate_ids) - ready)
+            if missing:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Generate source previews for every proposed clip before approval: " + ", ".join(missing),
+                )
+            approval = "approved"
+            approved_at = now
+        else:
+            approval = "rejected"
+            approved_at = None
+
+        db.execute(
+            """
+            UPDATE jobs
+               SET creative_plan_approval=?, creative_plan_approved_at=?, updated_at=?
+             WHERE id=? AND status='analyzed'
+            """,
+            (approval, approved_at, now, job_id),
+        )
+        updated = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        return {"job": serialize_job(updated)}
+
+
+@app.post("/api/jobs/{job_id}/previews")
+def request_job_clip_preview(job_id: str, payload: PreviewRequestPayload) -> dict[str, Any]:
+    now = utc_now()
+    with connect_db() as db:
+        job = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if not job:
+            raise HTTPException(status_code=404, detail="Job not found")
+        if job["status"] != "analyzed" or not job["creative_plan_json"]:
+            raise HTTPException(status_code=409, detail="Generate a creative plan before requesting source previews")
+        try:
+            record = json.loads(job["creative_plan_json"])
+            plan = record.get("plan", {})
+            clips = plan.get("clips", [])
+        except (TypeError, json.JSONDecodeError, AttributeError):
+            raise HTTPException(status_code=409, detail="The saved creative plan is unreadable")
+        clip = next(
+            (item for item in clips if isinstance(item, dict) and item.get("candidate_id") == payload.candidate_id),
+            None,
+        )
+        if not clip:
+            raise HTTPException(status_code=404, detail="Candidate is not part of the current creative plan")
+        plan_updated_at = job["creative_plan_updated_at"] or ""
+        existing = db.execute(
+            """
+            SELECT * FROM preview_requests
+             WHERE job_id=? AND candidate_id=? AND plan_updated_at=?
+             ORDER BY created_at DESC LIMIT 1
+            """,
+            (job_id, payload.candidate_id, plan_updated_at),
+        ).fetchone()
+        if existing and existing["status"] in {"queued", "building", "ready"}:
+            return {"preview": dict(existing)}
+        if existing:
+            db.execute(
+                """
+                UPDATE preview_requests
+                   SET status='queued', claimed_by=NULL, lease_expires_at=NULL,
+                       error=NULL, updated_at=?
+                 WHERE id=?
+                """,
+                (now, existing["id"]),
+            )
+            preview_id = existing["id"]
+        else:
+            preview_id = uuid.uuid4().hex
+            db.execute(
+                """
+                INSERT INTO preview_requests(
+                    id, job_id, candidate_id, source_start_seconds, source_end_seconds,
+                    plan_updated_at, status, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?)
+                """,
+                (
+                    preview_id, job_id, payload.candidate_id,
+                    float(clip["source_start_seconds"]), float(clip["source_end_seconds"]),
+                    plan_updated_at, now, now,
+                ),
+            )
+        row = db.execute("SELECT * FROM preview_requests WHERE id=?", (preview_id,)).fetchone()
+        return {"preview": dict(row)}
+
+
+def claim_next_preview(payload: WorkerPreviewClaimRequest) -> dict[str, Any] | None:
+    now_dt = datetime.now(timezone.utc)
+    now = now_dt.isoformat()
+    lease_expires = (now_dt + timedelta(seconds=180)).isoformat()
+    stale_before = (now_dt - timedelta(seconds=90)).isoformat()
+    with connect_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        worker = db.execute(
+            "SELECT status, last_seen FROM workers WHERE id=?", (payload.worker_id,)
+        ).fetchone()
+        if not worker or worker["status"] != "online" or worker["last_seen"] < stale_before:
+            raise HTTPException(status_code=409, detail="Worker must send a recent heartbeat before claiming previews")
+        db.execute(
+            """
+            UPDATE preview_requests
+               SET status='queued', claimed_by=NULL, lease_expires_at=NULL, updated_at=?
+             WHERE status='building' AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?
+            """,
+            (now, now),
+        )
+        row = db.execute(
+            """
+            SELECT p.*, j.staged_path, j.source_size, j.source_sha256
+              FROM preview_requests p
+              JOIN jobs j ON j.id=p.job_id
+             WHERE p.status='queued'
+               AND j.status='analyzed'
+               AND j.claimed_by=?
+               AND j.staged_path IS NOT NULL
+               AND j.creative_plan_updated_at=p.plan_updated_at
+             ORDER BY p.created_at ASC, p.id ASC
+             LIMIT 1
+            """,
+            (payload.worker_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        db.execute(
+            """
+            UPDATE preview_requests
+               SET status='building', claimed_by=?, lease_expires_at=?, updated_at=?
+             WHERE id=? AND status='queued'
+            """,
+            (payload.worker_id, lease_expires, now, row["id"]),
+        )
+        result = dict(row)
+        result["status"] = "building"
+        result["claimed_by"] = payload.worker_id
+        result["lease_expires_at"] = lease_expires
+        return result
+
+
+def save_preview_bytes(preview_id: str, worker_id: str, content: bytes) -> dict[str, Any]:
+    if len(preview_id) != 32 or any(ch not in "0123456789abcdef" for ch in preview_id):
+        raise HTTPException(status_code=404, detail="Preview not found")
+    if len(content) < 16 or len(content) > MAX_PREVIEW_BYTES or content[4:8] != b"ftyp":
+        raise HTTPException(status_code=413 if len(content) > MAX_PREVIEW_BYTES else 422,
+                            detail="Preview must be a valid MP4 under 16 MiB")
+    now = utc_now()
+    with connect_db() as db:
+        row = db.execute(
+            """
+            SELECT p.*, j.creative_plan_updated_at
+              FROM preview_requests p JOIN jobs j ON j.id=p.job_id
+             WHERE p.id=?
+            """,
+            (preview_id,),
+        ).fetchone()
+        if (
+            not row or row["status"] != "building" or row["claimed_by"] != worker_id
+            or not row["lease_expires_at"] or row["lease_expires_at"] <= now
+            or row["plan_updated_at"] != row["creative_plan_updated_at"]
+        ):
+            raise HTTPException(status_code=409, detail="Preview request is no longer leased to this worker")
+        PREVIEW_ROOT.mkdir(parents=True, exist_ok=True)
+        destination = PREVIEW_ROOT / f"{preview_id}.mp4"
+        temporary = PREVIEW_ROOT / f"{preview_id}.mp4.part"
+        temporary.write_bytes(content)
+        os.replace(temporary, destination)
+        db.execute(
+            "UPDATE preview_requests SET status='ready', lease_expires_at=NULL, error=NULL, updated_at=? WHERE id=?",
+            (now, preview_id),
+        )
+        return {"id": preview_id, "status": "ready", "file_url": f"/api/previews/{preview_id}/file"}
+
+
+def fail_preview_request(preview_id: str, payload: WorkerPreviewFailureRequest) -> dict[str, Any]:
+    now = utc_now()
+    with connect_db() as db:
+        row = db.execute(
+            "SELECT * FROM preview_requests WHERE id=?", (preview_id,)
+        ).fetchone()
+        if not row or row["status"] != "building" or row["claimed_by"] != payload.worker_id:
+            raise HTTPException(status_code=409, detail="Preview request is no longer leased to this worker")
+        db.execute(
+            """
+            UPDATE preview_requests
+               SET status='failed', error=?, lease_expires_at=NULL, updated_at=?
+             WHERE id=? AND claimed_by=?
+            """,
+            (payload.error[:500], now, preview_id, payload.worker_id),
+        )
+        return {"id": preview_id, "status": "failed"}
+
+
+@app.get("/api/previews/{preview_id}")
+def get_preview_status(preview_id: str) -> dict[str, Any]:
+    with connect_db() as db:
+        row = db.execute(
+            "SELECT id, job_id, candidate_id, status, error, updated_at FROM preview_requests WHERE id=?",
+            (preview_id,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Preview not found")
+        result = dict(row)
+        if result["status"] == "ready":
+            result["file_url"] = f"/api/previews/{preview_id}/file"
+        return {"preview": result}
+
+
+@app.get("/api/previews/{preview_id}/file")
+def get_preview_file(preview_id: str):
+    if len(preview_id) != 32 or any(ch not in "0123456789abcdef" for ch in preview_id):
+        raise HTTPException(status_code=404, detail="Preview not found")
+    with connect_db() as db:
+        row = db.execute(
+            "SELECT status FROM preview_requests WHERE id=?", (preview_id,)
+        ).fetchone()
+    if not row or row["status"] != "ready":
+        raise HTTPException(status_code=404, detail="Preview is not ready")
+    path = PREVIEW_ROOT / f"{preview_id}.mp4"
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Preview file is missing")
+    return FileResponse(
+        path,
+        media_type="video/mp4",
+        headers={"Cache-Control": "private, no-store"},
+    )
+
+
+@app.post("/api/previews/claim", dependencies=[Depends(require_worker)])
+def claim_preview(payload: WorkerPreviewClaimRequest) -> dict[str, Any]:
+    return {"preview": claim_next_preview(payload)}
+
+
+@app.post("/api/previews/{preview_id}/complete", dependencies=[Depends(require_worker)])
+async def complete_preview(preview_id: str, worker_id: str, request: Request) -> dict[str, Any]:
+    return save_preview_bytes(preview_id, worker_id, await request.body())
+
+
+@app.post("/api/previews/{preview_id}/fail", dependencies=[Depends(require_worker)])
+def report_preview_failure(
+    preview_id: str, payload: WorkerPreviewFailureRequest
+) -> dict[str, Any]:
+    return fail_preview_request(preview_id, payload)
 
 
 @app.put("/api/settings")
 def update_settings(payload: SettingsUpdate) -> dict[str, Any]:
     values = payload.model_dump(exclude_unset=True)
-    if "target_duration" in values and values["target_duration"] != "auto":
-        raise HTTPException(status_code=422, detail="The initial release supports AI-selected duration only")
+    if "target_duration" in values and values["target_duration"] not in {"45", "60"}:
+        raise HTTPException(status_code=422, detail="Target duration must be 45 or 60 seconds")
     if "render_quality" in values and values["render_quality"] not in {"720x1280", "1080x1920"}:
         raise HTTPException(status_code=422, detail="Unsupported render quality")
     if "output_profiles" in values:
