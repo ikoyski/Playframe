@@ -264,7 +264,7 @@
         <div class="phase-box" id="phase-box" role="status" aria-live="polite">
           <span class="phase-label" id="phase-label">Current build phase</span>
           <strong id="phase-title">04 / CREATIVE DIRECTION</strong>
-          <p id="phase-description">OpenRouter proposes grounded cuts and supported effects. The laptop worker renders captions, transitions and audio treatment after explicit human approval.</p>
+          <p id="phase-description">OpenRouter proposes grounded cuts and supported effects. The laptop worker applies captions, transitions and audio treatment according to the selected production mode and its approval policy.</p>
         </div>
       </section>
 
@@ -509,7 +509,7 @@
       } else {
         label.textContent = "Current build phase";
         title.textContent = "04 / CREATIVE DIRECTION";
-        description.textContent = "OpenRouter proposes grounded cuts and supported effects. The laptop worker renders captions, transitions and audio treatment after explicit human approval.";
+        description.textContent = "OpenRouter proposes grounded cuts and supported effects. The laptop worker applies captions, transitions and audio treatment according to the selected production mode and its approval policy.";
       }
     }
 
@@ -594,7 +594,7 @@
 
     function renderCreativePlans(jobs, settings) {
       const eligible = jobs.filter(job => job.status === "analyzed");
-      $("creative-plan-count").textContent = eligible.filter(job => !!job.creative_plan).length + " DRAFTS";
+      $("creative-plan-count").textContent = eligible.filter(job => !!job.creative_plan).length + (settings.production_mode === "autonomous" ? " PLANS" : " DRAFTS");
       if (!eligible.length) {
         $("creative-plans").innerHTML = '<div class="creative-empty"><strong>No analyzed recordings available</strong>Complete local gameplay analysis before requesting an edit plan.</div>';
         return;
@@ -786,11 +786,11 @@
             '<div class="creative-plan-meta">' + metadata.map(item => '<span>' + esc(item) + '</span>').join("") + '</div>' +
             '<span class="creative-plan-label">Creative direction</span>' +
             '<p class="creative-plan-direction">' + esc(plan.creative_direction) + '</p>' +
-            '<span class="creative-plan-label">Proposed clip sequence · ' + clips.length + ' cuts · ' + esc(Number(plan.total_source_duration_seconds || 0).toFixed(1)) + ' sec planned runtime</span>' +
+            '<span class="creative-plan-label">Proposed clip sequence · ' + clips.length + ' cuts · ' + esc(Number(plan.total_edit_duration_seconds || plan.total_source_duration_seconds || 0).toFixed(1)) + ' sec planned runtime</span>' +
             '<div class="creative-clip-grid">' + clipMarkup + '</div>' +
             '<div class="creative-plan-footer">' +
               '<div><span class="creative-plan-label">Post caption</span><p>' + esc(plan.post_caption) + '</p><p>' + esc(hashtags) + '</p></div>' +
-              '<div><span class="creative-plan-label">Review notes</span><p>' + esc(notes.join(" · ") || "Review the source footage before approving any cut.") + '</p><p>' + esc(plan.closing_card || "") + '</p></div>' +
+              '<div><span class="creative-plan-label">Review notes</span><p>' + esc(notes.join(" · ") || (autoMode ? "Machine approval is recorded separately from human review; final rendering remains controlled by the server safety lock." : "Review the source footage before approving any cut.")) + '</p><p>' + esc(plan.closing_card || "") + '</p></div>' +
             '</div>' +
             approvalMarkup +
             renderMarkup +
