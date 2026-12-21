@@ -135,7 +135,7 @@ def _build_join_graph(clips: list[dict[str, Any]], durations: list[float], *,
                       has_audio: bool) -> tuple[str, str, str | None, float]:
     parts: list[str] = []
     for index in range(len(clips)):
-        parts.append(f"[{index}:v]fps=30,settb=AVTB,setpts=PTS-STARTPTS,format=yuv420p[v{index}]")
+        parts.append(f"[{index}:v]setpts=PTS-STARTPTS,fps=30,format=yuv420p,settb=AVTB[v{index}]")
         if has_audio:
             parts.append(f"[{index}:a]asetpts=PTS-STARTPTS[a{index}]")
     current_video = "v0"
