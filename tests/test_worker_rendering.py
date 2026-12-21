@@ -85,6 +85,25 @@ class WorkerRendererTests(unittest.TestCase):
         with self.assertRaisesRegex(renderer.RenderError, "checksum"):
             renderer.resolve_verified_source(self.payload, self.scratch)
 
+    def test_join_graph_connects_normalized_video_and_audio_streams(self):
+        graph, video_label, audio_label, duration = renderer._build_join_graph(
+            self.payload["plan"]["clips"],
+            [18.0, 18.0, 12.0],
+            has_audio=True,
+        )
+
+        self.assertIn("[1:v]settb=AVTB,setpts=PTS-STARTPTS[v1]", graph)
+        self.assertIn("[2:v]settb=AVTB,setpts=PTS-STARTPTS[v2]", graph)
+        self.assertIn("[v0][v1]xfade=", graph)
+        self.assertIn("[vx1][v2]xfade=", graph)
+        self.assertIn("[1:a]asetpts=PTS-STARTPTS[a1]", graph)
+        self.assertIn("[2:a]asetpts=PTS-STARTPTS[a2]", graph)
+        self.assertIn("[a0][a1]acrossfade=", graph)
+        self.assertIn("[ax1][a2]acrossfade=", graph)
+        self.assertEqual(video_label, "vx2")
+        self.assertEqual(audio_label, "ax2")
+        self.assertGreater(duration, 0)
+
     def test_builds_verified_vertical_h264_export_with_blurred_fit_background(self):
         progress = []
         def report(percent, message):
