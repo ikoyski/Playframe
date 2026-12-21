@@ -1557,8 +1557,13 @@ def advance_autonomous_workflow(payload: AutonomousAdvanceRequest) -> dict[str, 
         return {"status": "render_queued", "job_id": job_id, "render": render_result["render"]}
     except (CreativeDirectorError, HTTPException) as exc:
         detail = str(exc.detail) if isinstance(exc, HTTPException) else str(exc)
+        should_notify = False
         with connect_db() as db:
-            db.execute(
+            failed_job = db.execute(
+                "SELECT autonomous_attempt_count FROM jobs WHERE id=?", (job_id,)
+            ).fetchone()
+            failed_attempt = int(failed_job["autonomous_attempt_count"] or 1) if failed_job else 1
+            changed = db.execute(
                 """
                 UPDATE jobs SET autonomous_status='failed', autonomous_error=?,
                     autonomous_claimed_by=NULL, autonomous_lease_expires_at=NULL,
@@ -1567,13 +1572,27 @@ def advance_autonomous_workflow(payload: AutonomousAdvanceRequest) -> dict[str, 
                 """,
                 (detail[:500], utc_now(), job_id, payload.worker_id),
             )
+            should_notify = changed.rowcount == 1
+        if should_notify:
+            enqueue_jarvis_notification(
+                event_id=f"savageeditor:{job_id}:autonomous-failed:{failed_attempt}",
+                status="failed",
+                title="SavageEditor needs attention",
+                text="SavageEditor could not automatically prepare this recording. Check the dashboard for the failure details.",
+                job_id=job_id,
+            )
         if isinstance(exc, HTTPException):
             raise
         return {"status": "failed", "job_id": job_id, "error": detail[:500]}
     except Exception as exc:
         detail = f"{type(exc).__name__}: {exc}"
+        should_notify = False
         with connect_db() as db:
-            db.execute(
+            failed_job = db.execute(
+                "SELECT autonomous_attempt_count FROM jobs WHERE id=?", (job_id,)
+            ).fetchone()
+            failed_attempt = int(failed_job["autonomous_attempt_count"] or 1) if failed_job else 1
+            changed = db.execute(
                 """
                 UPDATE jobs SET autonomous_status='failed', autonomous_error=?,
                     autonomous_claimed_by=NULL, autonomous_lease_expires_at=NULL,
@@ -1581,6 +1600,15 @@ def advance_autonomous_workflow(payload: AutonomousAdvanceRequest) -> dict[str, 
                  WHERE id=? AND (autonomous_claimed_by=? OR autonomous_status='approved_waiting_render')
                 """,
                 (detail[:500], utc_now(), job_id, payload.worker_id),
+            )
+            should_notify = changed.rowcount == 1
+        if should_notify:
+            enqueue_jarvis_notification(
+                event_id=f"savageeditor:{job_id}:autonomous-failed:{failed_attempt}",
+                status="failed",
+                title="SavageEditor needs attention",
+                text="SavageEditor could not automatically prepare this recording. Check the dashboard for the failure details.",
+                job_id=job_id,
             )
         return {"status": "failed", "job_id": job_id, "error": detail[:500]}
 
