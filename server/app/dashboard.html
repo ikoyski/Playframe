@@ -385,7 +385,7 @@
       }
     }
 
-    function renderSystemState(jobs) {
+    function renderSystemState(jobs, counts = {}) {
       const activeStatuses = ["staging","analyzing"];
       const waitingStatuses = ["queued","staged"];
       const activeJobs = jobs.filter(job => activeStatuses.includes(String(job.status || "").toLowerCase()));
@@ -396,9 +396,19 @@
       })).filter(item => item.render);
       const queuedRenders = renderRecords.filter(item => String(item.render.status || "").toLowerCase() === "queued");
       const activeRenders = renderRecords.filter(item => ["rendering","publishing"].includes(String(item.render.status || "").toLowerCase()));
-      const pendingRenders = [...queuedRenders, ...activeRenders];
-      const completedRenders = renderRecords.filter(item => String(item.render.status || "").toLowerCase() === "completed");
-      const latestRender = activeRenders[0] || queuedRenders[0] || completedRenders[0] || null;
+      const latestRender = activeRenders[0] || queuedRenders[0] || null;
+      const queuedCount = Number(counts.render_queued ?? queuedRenders.length);
+      const renderingCount = Number(counts.rendering ?? activeRenders.filter(item => String(item.render.status || "").toLowerCase() === "rendering").length);
+      const publishingCount = Number(counts.publishing ?? activeRenders.filter(item => String(item.render.status || "").toLowerCase() === "publishing").length);
+      const renderQueueCount = Number(counts.render_queue ?? queuedCount + renderingCount + publishingCount);
+      const hasPendingRenders = renderQueueCount > 0;
+      const hasActiveRenders = renderingCount + publishingCount > 0;
+      const latestJob = jobs.length ? jobs[0] : null;
+      const latestJobRender = latestJob && Array.isArray(latestJob.renders) && latestJob.renders.length
+        ? latestJob.renders[0]
+        : null;
+      const hasCompletedRender = !hasPendingRenders && !activeJobs.length && !waitingJobs.length &&
+        String(latestJobRender && latestJobRender.status || "").toLowerCase() === "completed";
       const box = $("phase-box");
       const label = $("phase-label");
       const title = $("phase-title");
@@ -406,22 +416,20 @@
       const executionStage = $("execution-stage");
       const deliveryStage = $("delivery-stage");
 
-      $("render-queue").textContent = String(pendingRenders.length);
-      const hasCompletedRender = pendingRenders.length === 0 && completedRenders.length > 0;
-      box.classList.toggle("is-active", activeRenders.length > 0 || (queuedRenders.length === 0 && activeJobs.length > 0));
-      box.classList.toggle("is-waiting", activeRenders.length === 0 && (queuedRenders.length > 0 || (activeJobs.length === 0 && waitingJobs.length > 0)));
+      $("render-queue").textContent = String(renderQueueCount);
+      box.classList.toggle("is-active", hasActiveRenders || (!hasPendingRenders && activeJobs.length > 0));
+      box.classList.toggle("is-waiting", !hasActiveRenders && (queuedCount > 0 || (!hasPendingRenders && activeJobs.length === 0 && waitingJobs.length > 0)));
       box.classList.toggle("is-complete", hasCompletedRender);
       executionStage.classList.toggle("is-active", activeJobs.length > 0);
-      deliveryStage.classList.toggle("is-active", activeRenders.length > 0);
-      deliveryStage.classList.toggle("is-waiting-delivery", activeRenders.length === 0 && queuedRenders.length > 0);
+      deliveryStage.classList.toggle("is-active", hasActiveRenders);
+      deliveryStage.classList.toggle("is-waiting-delivery", !hasActiveRenders && queuedCount > 0);
       deliveryStage.classList.toggle("is-connected", hasCompletedRender);
 
-      if (activeRenders.length || queuedRenders.length) {
-        const publishingCount = activeRenders.filter(item => String(item.render.status || "").toLowerCase() === "publishing").length;
-        const renderingCount = activeRenders.filter(item => String(item.render.status || "").toLowerCase() === "rendering").length;
-        const queuedCount = queuedRenders.length;
-        const currentRender = latestRender.render;
-        const progress = Math.max(0, Math.min(100, Math.round(Number(currentRender.progress) || 0)));
+      if (hasPendingRenders) {
+        const currentRender = latestRender && latestRender.render;
+        const progress = currentRender && ["rendering","publishing"].includes(String(currentRender.status || "").toLowerCase())
+          ? " · " + Math.max(0, Math.min(100, Math.round(Number(currentRender.progress) || 0))) + "% complete"
+          : "";
         const activity = [
           queuedCount ? queuedCount + " queued" : "",
           renderingCount ? renderingCount + " rendering" : "",
@@ -430,18 +438,8 @@
         label.textContent = "Current state";
         title.textContent = publishingCount > 0 ? "04 / PUBLISHING EXPORT" :
           renderingCount > 0 ? "04 / FINAL RENDER" : "04 / RENDER QUEUED";
-        const progressText = activeRenders.length ? " · " + progress + "% complete" : "";
-        description.textContent = activity + progressText + " · " + (currentRender.message || "SAM-LAPTOP render worker");
-      } else if (hasCompletedRender) {
-        const completed = latestRender.render;
-        const manifest = completed.output_manifest || {};
-        const resolution = manifest.resolution || "MP4";
-        const duration = Number(manifest.duration_seconds || 0);
-        label.textContent = "Current state";
-        title.textContent = "04 / EXPORT VERIFIED";
-        description.textContent = resolution + " export complete" +
-          (duration > 0 ? " · " + duration.toFixed(1) + " sec" : "") +
-          " · " + (completed.message || "Final video saved to shared storage.");
+        description.textContent = activity + progress + " · " +
+          (currentRender && currentRender.message || "SAM-LAPTOP render worker is processing final exports.");
       } else if (activeJobs.length) {
         const stagingCount = activeJobs.filter(job => String(job.status).toLowerCase() === "staging").length;
         const analyzingCount = activeJobs.filter(job => String(job.status).toLowerCase() === "analyzing").length;
@@ -458,6 +456,15 @@
         description.textContent = waitingJobs.length + (waitingJobs.length === 1
           ? " recording is ready and waiting for the laptop worker."
           : " recordings are ready and waiting for the laptop worker.");
+      } else if (hasCompletedRender) {
+        const manifest = latestJobRender.output_manifest || {};
+        const resolution = manifest.resolution || "MP4";
+        const duration = Number(manifest.duration_seconds || 0);
+        label.textContent = "Current state";
+        title.textContent = "04 / EXPORT VERIFIED";
+        description.textContent = resolution + " export complete" +
+          (duration > 0 ? " · " + duration.toFixed(1) + " sec" : "") +
+          " · " + (latestJobRender.message || "Final video saved to shared storage.");
       } else {
         label.textContent = "Current build phase";
         title.textContent = "04 / CREATIVE DIRECTION";
@@ -754,7 +761,7 @@
         }
         window.dashboardJobs = data.recent_jobs || [];
         renderWorkers(data.workers || []);
-        renderSystemState(data.recent_jobs || []);
+        renderSystemState(data.recent_jobs || [], data.counts || {});
         renderJobs(data.recent_jobs || []);
         renderCandidates(data.recent_jobs || []);
         const settings = data.settings || {};
