@@ -20,7 +20,7 @@ from .analyzer import analyze_video
 
 LOG = logging.getLogger("savage-worker")
 VIDEO_EXTENSIONS = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v"}
-AGENT_VERSION = "0.2.0"
+AGENT_VERSION = "0.3.0"
 
 
 class Worker:
@@ -46,8 +46,8 @@ class Worker:
         self.registered: set[str] = set()
         self.scan_count = 0
 
-    def request(self, method: str, path: str, **kwargs: Any) -> requests.Response:
-        response = self.session.request(method, self.api_url + path, timeout=15, **kwargs)
+    def request(self, method: str, path: str, timeout: float = 15, **kwargs: Any) -> requests.Response:
+        response = self.session.request(method, self.api_url + path, timeout=timeout, **kwargs)
         response.raise_for_status()
         return response
 
@@ -412,6 +412,117 @@ class Worker:
             except requests.RequestException:
                 LOG.exception("Could not report staging failure for job %s", job_id)
 
+    def build_preview_file(self, preview: dict[str, Any]) -> Path:
+        preview_id = str(preview.get("id", ""))
+        if len(preview_id) != 32 or any(ch not in "0123456789abcdef" for ch in preview_id):
+            raise ValueError("Server returned an invalid preview identifier")
+
+        job_id = str(preview.get("job_id", ""))
+        if not re.fullmatch(r"[0-9a-f]{24}", job_id):
+            raise ValueError("Server returned an invalid preview job identifier")
+
+        relative_text = str(preview.get("staged_path", "")).replace("\\", "/")
+        relative = PurePosixPath(relative_text)
+        if (
+            not relative.parts
+            or relative.is_absolute()
+            or relative.parts[0] != "jobs"
+            or len(relative.parts) < 3
+            or relative.parts[1] != job_id
+            or any(part in ("", ".", "..") for part in relative.parts)
+        ):
+            raise ValueError("Server returned an unsafe staged preview path")
+
+        scratch_root = self.scratch_dir.resolve()
+        staged_path = scratch_root.joinpath(*relative.parts).resolve(strict=True)
+        try:
+            staged_path.relative_to(scratch_root)
+        except ValueError as exc:
+            raise ValueError("Staged preview source resolves outside worker scratch") from exc
+        if not staged_path.is_file() or staged_path.stat().st_size != int(preview.get("source_size", -1)):
+            raise ValueError("Staged preview source is missing or no longer matches its verified size")
+
+        start = float(preview.get("source_start_seconds", -1))
+        end = float(preview.get("source_end_seconds", -1))
+        duration = end - start
+        if start < 0 or duration < 4 or duration > 18:
+            raise ValueError("Preview time range is outside the permitted 4–18 second window")
+
+        output_dir = self.scratch_dir / "previews"
+        output_dir.mkdir(parents=True, exist_ok=True)
+        output = output_dir / f"{preview_id}.mp4"
+        output.unlink(missing_ok=True)
+        command = [
+            os.getenv("FFMPEG", "ffmpeg"),
+            "-hide_banner", "-loglevel", "error", "-y",
+            "-ss", f"{start:.3f}",
+            "-i", str(staged_path),
+            "-t", f"{duration:.3f}",
+            "-map", "0:v:0",
+            "-map", "0:a?",
+            "-vf", "scale=640:360:force_original_aspect_ratio=decrease",
+            "-c:v", "libx264",
+            "-preset", "veryfast",
+            "-crf", "30",
+            "-pix_fmt", "yuv420p",
+            "-c:a", "aac",
+            "-b:a", "96k",
+            "-movflags", "+faststart",
+            "-f", "mp4",
+            str(output),
+        ]
+        subprocess.run(command, capture_output=True, text=True, timeout=180, check=True)
+        if not output.is_file() or output.stat().st_size < 16:
+            raise ValueError("FFmpeg did not produce a playable preview")
+        if output.stat().st_size > 16 * 1024 * 1024:
+            raise ValueError("Generated preview exceeds the 16 MiB upload limit")
+        return output
+
+    def process_one_preview(self) -> None:
+        response = self.request(
+            "POST",
+            "/api/previews/claim",
+            json={"worker_id": self.worker_id},
+        ).json()
+        preview = response.get("preview")
+        if not preview:
+            return
+
+        preview_id = str(preview.get("id", ""))
+        output: Path | None = None
+        try:
+            LOG.info(
+                "Preparing source preview %s for job %s candidate %s",
+                preview_id,
+                preview.get("job_id"),
+                preview.get("candidate_id"),
+            )
+            output = self.build_preview_file(preview)
+            with output.open("rb") as handle:
+                self.request(
+                    "POST",
+                    f"/api/previews/{preview_id}/complete",
+                    params={"worker_id": self.worker_id},
+                    data=handle,
+                    headers={"Content-Type": "video/mp4"},
+                    timeout=90,
+                )
+            LOG.info("Source preview %s is ready", preview_id)
+        except Exception as exc:
+            message = f"{type(exc).__name__}: {exc}"[:500]
+            LOG.exception("Source preview %s failed", preview_id)
+            try:
+                self.request(
+                    "POST",
+                    f"/api/previews/{preview_id}/fail",
+                    json={"worker_id": self.worker_id, "error": message},
+                )
+            except requests.RequestException:
+                LOG.exception("Could not report preview failure for %s", preview_id)
+        finally:
+            if output is not None:
+                output.unlink(missing_ok=True)
+
     def run(self) -> None:
         if not self.token:
             raise RuntimeError("SAVAGE_WORKER_TOKEN is required")
@@ -422,7 +533,9 @@ class Worker:
             try:
                 self.scan()
                 self.heartbeat()
+                self.process_one_preview()
                 self.process_one_job()
+                self.process_one_preview()
             except requests.RequestException as exc:
                 LOG.warning("Control plane unavailable: %s", exc)
             time.sleep(self.scan_interval)
