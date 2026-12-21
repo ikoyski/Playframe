@@ -16,6 +16,7 @@ from app.creative_director import (
     CreativeDirectorError,
     build_evidence_payload,
     generate_edit_plan,
+    _parse_json_object,
     validate_edit_plan,
 )
 
@@ -241,10 +242,23 @@ class CreativeDirectorValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(CreativeDirectorError, "Select at least one publishing target"):
             validate_edit_plan(sample_raw_plan(), sample_report(), [], "1080x1920")
 
+    def test_json_parser_accepts_markdown_fences_and_leading_prose(self):
+        content = "Plan draft follows:\\n```json\\n" + json.dumps(sample_raw_plan()) + "\\n```"
+        parsed = _parse_json_object(content, finish_reason="stop")
+        self.assertEqual(parsed, sample_raw_plan())
+
+    def test_json_parser_reports_token_truncation_separately(self):
+        with self.assertRaisesRegex(CreativeDirectorError, "truncated.*token limit"):
+            _parse_json_object('{"clips":[', finish_reason="length")
+
+    def test_json_parser_rejects_non_object_json(self):
+        with self.assertRaisesRegex(CreativeDirectorError, "not an object"):
+            _parse_json_object('["not", "a", "plan"]', finish_reason="stop")
+
     def test_openrouter_request_uses_schema_and_returns_usage_metadata(self):
         response_payload = {
             "model": "openai/example-model",
-            "choices": [{"message": {"content": json.dumps(sample_raw_plan())}}],
+            "choices": [{"message": {"content": json.dumps(sample_raw_plan())}, "finish_reason": "stop"}],
             "usage": {
                 "prompt_tokens": 900,
                 "completion_tokens": 500,
@@ -277,6 +291,8 @@ class CreativeDirectorValidationTests(unittest.TestCase):
         self.assertEqual(captured["body"]["response_format"]["type"], "json_schema")
         self.assertTrue(captured["body"]["response_format"]["json_schema"]["strict"])
         self.assertEqual(captured["body"]["provider"]["require_parameters"], True)
+        self.assertEqual(captured["body"]["max_tokens"], 6000)
+        self.assertEqual(captured["body"]["plugins"], [{"id": "response-healing"}])
         prompt = captured["body"]["messages"][1]["content"]
         self.assertNotIn("PRIVATE RAW OCR STRING", prompt)
         self.assertEqual(result["model"], "openai/example-model")
