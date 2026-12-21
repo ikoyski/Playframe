@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import sqlite3
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -1255,7 +1256,12 @@ def validate_approved_render_plan(
             raise HTTPException(status_code=409, detail=f"Approved cut {candidate_id} is outside its detected source window")
         candidate_ids.append(candidate_id)
 
-    if not isinstance(reviewed_ids, list) or set(reviewed_ids) != set(candidate_ids) or len(reviewed_ids) != len(candidate_ids):
+    if (
+        not isinstance(reviewed_ids, list)
+        or not all(isinstance(item, str) for item in reviewed_ids)
+        or set(reviewed_ids) != set(candidate_ids)
+        or len(reviewed_ids) != len(candidate_ids)
+    ):
         raise HTTPException(status_code=409, detail="Every cut must have a persisted reviewer acknowledgement")
     ready_ids = {
         row["candidate_id"]
@@ -1487,6 +1493,7 @@ def _validate_render_manifest(render_id: str, manifest: dict[str, Any], plan_rec
 def prepare_render_output(render_id: str, payload: WorkerRenderPreparedRequest) -> dict[str, Any]:
     now = utc_now()
     with connect_db() as db:
+        db.execute("BEGIN IMMEDIATE")
         row = db.execute("SELECT * FROM render_requests WHERE id=?", (render_id,)).fetchone()
         if (
             not row or row["status"] != "rendering" or row["claimed_by"] != payload.worker_id
@@ -1564,6 +1571,7 @@ def fail_render_request(render_id: str, payload: WorkerRenderFailureRequest) -> 
         if (
             not row or row["status"] not in {"rendering", "publishing"}
             or row["claimed_by"] != payload.worker_id
+            or not row["lease_expires_at"] or row["lease_expires_at"] <= now
         ):
             raise HTTPException(status_code=409, detail="Render request is no longer leased to this worker")
         db.execute(
