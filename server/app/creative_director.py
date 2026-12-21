@@ -613,7 +613,7 @@ def generate_edit_plan(
                 part for part in plan_title.split()
                 if part.strip("—–-:,.").casefold() != "draft"
             ]
-            validated_plan["plan_title"] = " ".join(title_parts) or "Autonomous gameplay highlights"
+            validated_plan["plan_title"] = " ".join(title_parts).strip("—–-:,. ") or "Autonomous gameplay highlights"
         closing_card = validated_plan["closing_card"]
         if any(phrase in closing_card.casefold() for phrase in ("draft", "human", "review", "no copyrighted music")):
             validated_plan["closing_card"] = "GAMEPLAY HIGHLIGHTS"
