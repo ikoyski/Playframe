@@ -148,13 +148,13 @@ def _build_join_graph(clips: list[dict[str, Any]], durations: list[float], *,
         offset = max(0.0, accumulated_duration - overlap)
         next_video = f"vx{index}"
         parts.append(
-            f"[{current_video}][{index}:v]xfade=transition={transition}:"
+            f"[{current_video}][v{index}]xfade=transition={transition}:"
             f"duration={overlap:.3f}:offset={offset:.3f}[{next_video}]"
         )
         current_video = next_video
         if has_audio and current_audio is not None:
             next_audio = f"ax{index}"
-            parts.append(f"[{current_audio}][{index}:a]acrossfade=d={overlap:.3f}:c1=tri:c2=tri[{next_audio}]")
+            parts.append(f"[{current_audio}][a{index}]acrossfade=d={overlap:.3f}:c1=tri:c2=tri[{next_audio}]")
             current_audio = next_audio
         accumulated_duration += durations[index] - overlap
     return ";".join(parts), current_video, current_audio, accumulated_duration
