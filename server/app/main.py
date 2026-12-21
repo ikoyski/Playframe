@@ -726,8 +726,8 @@ def dashboard_data() -> dict[str, Any]:
             job["renders"] = [
                 serialize_render(row)
                 for row in db.execute(
-                    "SELECT * FROM render_requests WHERE job_id=? ORDER BY created_at DESC",
-                    (job["id"],),
+                    "SELECT * FROM render_requests WHERE job_id=? AND plan_updated_at=? ORDER BY created_at DESC",
+                    (job["id"], plan_updated_at or ""),
                 )
             ]
         return {
