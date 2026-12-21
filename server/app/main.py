@@ -1492,6 +1492,8 @@ def _validate_render_manifest(render_id: str, manifest: dict[str, Any], plan_rec
 
 def prepare_render_output(render_id: str, payload: WorkerRenderPreparedRequest) -> dict[str, Any]:
     now = utc_now()
+    stale_detail: str | None = None
+    result: dict[str, Any] | None = None
     with connect_db() as db:
         db.execute("BEGIN IMMEDIATE")
         row = db.execute("SELECT * FROM render_requests WHERE id=?", (render_id,)).fetchone()
@@ -1511,26 +1513,34 @@ def prepare_render_output(render_id: str, payload: WorkerRenderPreparedRequest) 
                 "UPDATE render_requests SET status='stale', lease_expires_at=NULL, message='Approval changed while rendering', updated_at=? WHERE id=?",
                 (now, render_id),
             )
-            raise HTTPException(status_code=409, detail="Approval changed while rendering; discard this output")
-        try:
-            record = json.loads(row["plan_json"])
-        except (TypeError, json.JSONDecodeError) as exc:
-            raise HTTPException(status_code=409, detail="Stored render plan is unreadable") from exc
-        manifest = _validate_render_manifest(render_id, payload.manifest, record, row["job_id"])
-        db.execute(
-            """
-            UPDATE render_requests
-               SET status='publishing', progress=98, message='Output staged; worker is promoting it to shared storage',
-                   output_manifest_json=?, updated_at=?
-             WHERE id=? AND claimed_by=? AND status='rendering'
-            """,
-            (json.dumps(manifest, separators=(",", ":")), now, render_id, payload.worker_id),
-        )
-        return {"id": render_id, "status": "publishing", "output_file": manifest["output_file"]}
+            stale_detail = "Approval changed while rendering; discard this output"
+        else:
+            try:
+                record = json.loads(row["plan_json"])
+            except (TypeError, json.JSONDecodeError) as exc:
+                raise HTTPException(status_code=409, detail="Stored render plan is unreadable") from exc
+            manifest = _validate_render_manifest(render_id, payload.manifest, record, row["job_id"])
+            db.execute(
+                """
+                UPDATE render_requests
+                   SET status='publishing', progress=98, message='Output staged; worker is promoting it to shared storage',
+                       output_manifest_json=?, updated_at=?
+                 WHERE id=? AND claimed_by=? AND status='rendering'
+                """,
+                (json.dumps(manifest, separators=(",", ":")), now, render_id, payload.worker_id),
+            )
+            result = {"id": render_id, "status": "publishing", "output_file": manifest["output_file"]}
+    if stale_detail:
+        raise HTTPException(status_code=409, detail=stale_detail)
+    if result is None:
+        raise HTTPException(status_code=500, detail="Render output could not be prepared")
+    return result
 
 
 def finalize_render_output(render_id: str, payload: WorkerRenderFinalizeRequest) -> dict[str, Any]:
     now = utc_now()
+    stale_detail: str | None = None
+    result: dict[str, Any] | None = None
     with connect_db() as db:
         db.execute("BEGIN IMMEDIATE")
         row = db.execute("SELECT * FROM render_requests WHERE id=?", (render_id,)).fetchone()
@@ -1550,18 +1560,24 @@ def finalize_render_output(render_id: str, payload: WorkerRenderFinalizeRequest)
                 "UPDATE render_requests SET status='stale', lease_expires_at=NULL, message='Approval changed before output finalization', updated_at=? WHERE id=?",
                 (now, render_id),
             )
-            raise HTTPException(status_code=409, detail="Approval changed before output finalization; discard the published file")
-        db.execute(
-            """
-            UPDATE render_requests
-               SET status='completed', progress=100, message='Final export verified and saved to shared output',
-                   lease_expires_at=NULL, completed_at=?, updated_at=?
-             WHERE id=? AND claimed_by=? AND status='publishing'
-            """,
-            (now, now, render_id, payload.worker_id),
-        )
-        result = db.execute("SELECT * FROM render_requests WHERE id=?", (render_id,)).fetchone()
-        return {"render": serialize_render(result)}
+            stale_detail = "Approval changed before output finalization; discard the published file"
+        else:
+            db.execute(
+                """
+                UPDATE render_requests
+                   SET status='completed', progress=100, message='Final export verified and saved to shared output',
+                       lease_expires_at=NULL, completed_at=?, updated_at=?
+                 WHERE id=? AND claimed_by=? AND status='publishing'
+                """,
+                (now, now, render_id, payload.worker_id),
+            )
+            updated = db.execute("SELECT * FROM render_requests WHERE id=?", (render_id,)).fetchone()
+            result = {"render": serialize_render(updated)}
+    if stale_detail:
+        raise HTTPException(status_code=409, detail=stale_detail)
+    if result is None:
+        raise HTTPException(status_code=500, detail="Render output could not be finalized")
+    return result
 
 
 def fail_render_request(render_id: str, payload: WorkerRenderFailureRequest) -> dict[str, Any]:
