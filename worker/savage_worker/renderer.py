@@ -142,20 +142,41 @@ def _build_join_graph(clips: list[dict[str, Any]], durations: list[float], *,
     current_audio = "a0" if has_audio else None
     accumulated_duration = durations[0]
     for index in range(1, len(clips)):
-        transition, overlap = _transition_parameters(
-            clips[index]["transition_effect"], durations[index - 1], durations[index]
-        )
-        offset = max(0.0, accumulated_duration - overlap)
+        effect = clips[index]["transition_effect"]
         next_video = f"vx{index}"
-        parts.append(
-            f"[{current_video}][v{index}]xfade=transition={transition}:"
-            f"duration={overlap:.3f}:offset={offset:.3f}[{next_video}]"
-        )
+        overlap = 0.0
+
+        if effect == "cut":
+            # A hard cut has no overlap. Use concat instead of a one-frame
+            # xfade: FFmpeg's xfade can truncate the video timeline when
+            # chained after an earlier xfade.
+            parts.append(
+                f"[{current_video}][v{index}]concat=n=2:v=1:a=0[{next_video}]"
+            )
+            if has_audio and current_audio is not None:
+                next_audio = f"ax{index}"
+                parts.append(
+                    f"[{current_audio}][a{index}]concat=n=2:v=0:a=1[{next_audio}]"
+                )
+                current_audio = next_audio
+        else:
+            transition, overlap = _transition_parameters(
+                effect, durations[index - 1], durations[index]
+            )
+            offset = max(0.0, accumulated_duration - overlap)
+            parts.append(
+                f"[{current_video}][v{index}]xfade=transition={transition}:"
+                f"duration={overlap:.3f}:offset={offset:.3f}[{next_video}]"
+            )
+            if has_audio and current_audio is not None:
+                next_audio = f"ax{index}"
+                parts.append(
+                    f"[{current_audio}][a{index}]acrossfade=d={overlap:.3f}:"
+                    f"c1=tri:c2=tri[{next_audio}]"
+                )
+                current_audio = next_audio
+
         current_video = next_video
-        if has_audio and current_audio is not None:
-            next_audio = f"ax{index}"
-            parts.append(f"[{current_audio}][a{index}]acrossfade=d={overlap:.3f}:c1=tri:c2=tri[{next_audio}]")
-            current_audio = next_audio
         accumulated_duration += durations[index] - overlap
     return ";".join(parts), current_video, current_audio, accumulated_duration
 
@@ -425,7 +446,7 @@ def build_render_file(
     try:
         probe = subprocess.run(
             [ffprobe, "-v", "error", "-show_entries",
-             "format=duration:stream=codec_type,codec_name,width,height",
+             "format=duration:stream=codec_type,codec_name,width,height,duration",
              "-of", "json", str(output)],
             capture_output=True, text=True, timeout=60, check=True,
         )
@@ -435,19 +456,47 @@ def build_render_file(
     streams = probe_data.get("streams", [])
     video = next((item for item in streams if item.get("codec_type") == "video"), None)
     audio = next((item for item in streams if item.get("codec_type") == "audio"), None)
-    duration = float(probe_data.get("format", {}).get("duration") or 0)
+    try:
+        container_duration = float(probe_data.get("format", {}).get("duration") or 0)
+    except (TypeError, ValueError):
+        container_duration = 0.0
+
     if not video or video.get("codec_name") != "h264":
         raise RenderError("Final export does not contain an H.264 video stream")
     if int(video.get("width") or 0) != width or int(video.get("height") or 0) != height:
         raise RenderError("Final export dimensions do not match the approved resolution")
     if has_audio and (not audio or audio.get("codec_name") != "aac"):
         raise RenderError("Final export does not contain the expected AAC gameplay audio")
-    if duration <= 0 or abs(duration - expected_duration) > max(2.0, expected_duration * 0.04):
-        raise RenderError("Final export duration does not match the approved edit plan")
+
+    duration_tolerance = max(0.5, expected_duration * 0.01)
+
+    def verify_stream_duration(stream: dict[str, Any], label: str) -> float:
+        try:
+            stream_duration = float(stream.get("duration") or 0)
+        except (TypeError, ValueError):
+            stream_duration = 0.0
+        if not math.isfinite(stream_duration) or stream_duration <= 0:
+            raise RenderError(f"Final export {label} stream duration is missing or invalid")
+        if abs(stream_duration - expected_duration) > duration_tolerance:
+            raise RenderError(
+                f"Final export {label} stream duration does not match the approved edit plan "
+                f"(expected about {expected_duration:.3f}s, got {stream_duration:.3f}s)"
+            )
+        return stream_duration
+
+    video_duration = verify_stream_duration(video, "video")
+    if has_audio and audio is not None:
+        verify_stream_duration(audio, "audio")
+    if (
+        not math.isfinite(container_duration)
+        or container_duration <= 0
+        or abs(container_duration - expected_duration) > duration_tolerance
+    ):
+        raise RenderError("Final export container duration does not match the approved edit plan")
     reporter(90, "Styled final export encoded and verified")
     return {
         "path": output, "size_bytes": size_bytes, "sha256": sha256_file(output),
-        "duration_seconds": round(duration, 3), "width": width, "height": height,
+        "duration_seconds": round(video_duration, 3), "width": width, "height": height,
         "platforms": validated["platforms"], "resolution": validated["resolution"],
         "codec": "h264", "audio_codec": "aac" if has_audio else None,
     }
