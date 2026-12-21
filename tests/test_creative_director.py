@@ -172,7 +172,7 @@ class CreativeDirectorValidationTests(unittest.TestCase):
 
     def test_plan_respects_45_second_target_runtime(self):
         raw = sample_raw_plan()
-        raw["clips"][2]["source_end_seconds"] = 346.0
+        raw["clips"][2]["source_end_seconds"] = 334.0
         plan = validate_edit_plan(
             raw, sample_report(), ["tiktok"], "1080x1920", target_duration_seconds=45
         )
