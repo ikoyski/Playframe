@@ -72,7 +72,7 @@ class WorkerRendererTests(unittest.TestCase):
         resolved = renderer.resolve_verified_source(self.payload, self.scratch)
         self.assertEqual(resolved, self.source)
 
-        self.source.write_bytes(b"changed source")
+        self.source.write_bytes(b"changed source" + b" " * (len(self.source.read_bytes()) - len(b"changed source")))
         with self.assertRaisesRegex(renderer.RenderError, "checksum"):
             renderer.resolve_verified_source(self.payload, self.scratch)
 
@@ -107,7 +107,7 @@ class WorkerRendererTests(unittest.TestCase):
             if Path(call.args[0][0]).name == "ffmpeg"
         ]
         self.assertEqual(len(ffmpeg_calls), 4)
-        self.assertTrue(all("boxblur=18:2" in command for command in ffmpeg_calls[:3]))
+        self.assertTrue(all("boxblur=18:2" in " ".join(command) for command in ffmpeg_calls[:3]))
         self.assertTrue(all("force_original_aspect_ratio=decrease" in " ".join(command) for command in ffmpeg_calls[:3]))
         self.assertTrue(all("libx264" in command for command in ffmpeg_calls[:3]))
         self.assertTrue(any("concat" in command for command in ffmpeg_calls))
