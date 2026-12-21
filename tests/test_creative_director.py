@@ -410,6 +410,10 @@ class CreativeDirectorValidationTests(unittest.TestCase):
         self.assertEqual(result["usage"]["cost_usd"], 0.002)
         self.assertEqual(result["plan"]["target_platforms"], ["tiktok"])
         self.assertEqual(result["plan"]["output_resolution"], "720x1280")
+        self.assertEqual(result["plan"]["approval_mode"], "human")
+        self.assertTrue(result["plan"]["human_approval_required"])
+        self.assertTrue(result["plan"]["approval_required"])
+        self.assertEqual(result["plan"]["approval_status"], "pending_human_review")
 
 
 class CreativeDirectorEndpointTests(unittest.TestCase):
