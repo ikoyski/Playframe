@@ -362,7 +362,7 @@
             <div class="field"><label for="duration">Target edit runtime</label><select id="duration"><option value="45">45 seconds</option><option value="60">60 seconds</option></select><p class="field-note">The AI will keep the complete sequence within this runtime. Individual cuts are constrained to short source moments.</p></div>
             <div class="field"><label for="production-mode">Production mode</label><select id="production-mode"><option value="assisted">Assisted · review before rendering</option><option value="autonomous">Fully autonomous · automatic planning and rendering</option></select><p class="field-note">Autonomous mode will not bypass the server rendering safety lock. Machine decisions are recorded separately from human review.</p></div>
             <div class="field"><label><input type="checkbox" id="music-enabled" checked> Add background music in both modes</label></div>
-            <div class="field"><label for="music-library-folder">Licensed music library folder</label><input type="text" id="music-library-folder" autocomplete="off" value="/mnt/shared-pve/gameplay-channel/music"><p class="field-note">Shared host folder: /mnt/shared-pve/gameplay-channel/music. The laptop worker mounts it read-only at /media/music. Only tracks with complete, explicitly verified rights metadata are eligible.</p></div>
+            <div class="field"><label for="music-library-folder">Licensed music library folder</label><input type="text" id="music-library-folder" autocomplete="off" value="/mnt/shared-pve/gameplay-channel/music"><p class="field-note">Shared host folder: /mnt/shared-pve/gameplay-channel/music. The laptop worker mounts it read-only at /media/music. When changing this path, update the worker bind mount too. Only tracks with complete, explicitly verified rights metadata are eligible.</p></div>
             <div class="field"><label for="music-selection-count">Assisted mode track selections</label><select id="music-selection-count"><option value="2">Choose up to 2 tracks</option><option value="3" selected>Choose up to 3 tracks</option></select><p class="field-note">Selected tracks will be assigned to sections of the same video. Autonomous mode chooses and arranges tracks automatically.</p></div>
             <div class="integration-list" id="integrations">
               <div class="integration-row"><span>OpenRouter creative director</span><span class="integration-state">Checking</span></div>
@@ -845,8 +845,17 @@
         '<div class="integration-row"><span>Final rendering</span><span class="integration-state ' + (settings.rendering_enabled ? "ready" : "") + '">' + rendering + '</span></div>';
     }
 
+    let musicCatalogSignature = null;
     function renderMusicLibrary(catalog) {
       const tracks = Array.isArray(catalog.tracks) ? catalog.tracks : [];
+      const signature = JSON.stringify(tracks.map(track => [
+        track.track_id, track.title, track.artist, track.genre, track.mood, track.bpm,
+        track.rights_verified, track.eligible, track.license_name, track.rights_holder,
+        track.license_url, track.attribution, track.allowed_platforms, track.commercial_use,
+        track.metadata_error, track.preview_sha256, track.preview_ready, track.preview_error
+      ]));
+      if (signature === musicCatalogSignature) return;
+      musicCatalogSignature = signature;
       $("music-track-count").textContent = tracks.length + " TRACKS";
       $("music-summary").textContent =
         Number(catalog.eligible || 0) + " rights-cleared · " +
