@@ -145,6 +145,18 @@
     .creative-clip-detail strong{color:var(--dim);font:9px var(--mono);text-transform:uppercase}
     .creative-plan-footer{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:15px;padding-top:13px;border-top:1px solid var(--line-soft)}
     .creative-plan-footer p{margin:0;color:var(--muted);font-size:10px;line-height:1.6;overflow-wrap:anywhere}
+    .preview-controls{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px}
+    .preview-button,.approval-button{min-height:31px;padding:0 10px;border:1px solid var(--line);background:var(--surface-2);color:var(--text);font-size:9px;font-weight:800;letter-spacing:.06em;text-transform:uppercase}
+    .preview-button:hover,.approval-button:hover{border-color:var(--acid)}
+    .preview-status{color:var(--muted);font:9px var(--mono)}
+    .preview-video{display:block;width:100%;max-height:280px;margin-top:10px;background:#090a08;border:1px solid var(--line-soft)}
+    .review-check{display:flex;align-items:center;gap:8px;margin-top:10px;color:var(--muted);font-size:10px}
+    .review-check input{accent-color:var(--acid)}
+    .approval-bar{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-top:16px;padding:13px;border:1px solid var(--line-soft);background:rgba(255,255,255,.02)}
+    .approval-note{max-width:600px;color:var(--muted);font-size:10px;line-height:1.5}
+    .approval-actions{display:flex;gap:8px;flex-wrap:wrap}
+    .approval-button.primary{border-color:var(--acid);background:var(--acid);color:var(--acid-ink)}
+    .approval-button:disabled{opacity:.45;cursor:not-allowed}
     .creative-empty{padding:22px;text-align:center;color:var(--muted);font-size:11px;line-height:1.6}
     .creative-empty strong{display:block;margin-bottom:5px;color:var(--text)}
     .settings-panel{margin-top:18px}
@@ -263,7 +275,7 @@
 
       <section class="panel creative-panel">
         <div class="panel-head">
-          <div><p class="panel-kicker">Creative direction / human review</p><h2>Edit plan drafts</h2><p class="panel-description">Ask OpenRouter to arrange evidence-backed moments into a short-form edit proposal. Only candidate metadata is sent; footage, sampled frames and audio stay on the laptop.</p></div>
+          <div><p class="panel-kicker">Creative direction / human review</p><h2>Edit plan drafts</h2><p class="panel-description">OpenRouter receives candidate metadata only. The laptop creates low-resolution previews for proposed cuts; those short review proxies are stored privately on the control plane while original recordings remain untouched.</p></div>
           <span class="count-tag" id="creative-plan-count">0 DRAFTS</span>
         </div>
         <div class="creative-plan-list" id="creative-plans">
@@ -287,7 +299,7 @@
           </div>
           <div class="settings-column">
             <div class="field"><label for="quality">Export resolution</label><select id="quality"><option value="1080x1920">1080 × 1920 / Full HD</option><option value="720x1280">720 × 1280 / HD</option></select></div>
-            <div class="field"><label for="duration">Clip duration</label><input type="text" id="duration" value="AI selects per highlight" disabled><p class="field-note">Creative duration remains automatic; the AI director will choose based on each moment.</p></div>
+            <div class="field"><label for="duration">Target edit runtime</label><select id="duration"><option value="45">45 seconds</option><option value="60">60 seconds</option></select><p class="field-note">The AI will keep the complete sequence within this runtime. Individual cuts are constrained to short source moments.</p></div>
             <div class="integration-list" id="integrations">
               <div class="integration-row"><span>OpenRouter creative director</span><span class="integration-state">Checking</span></div>
               <div class="integration-row"><span>Jarvis notifications</span><span class="integration-state">Checking</span></div>
@@ -307,6 +319,7 @@
 
   <script>
     const $ = id => document.getElementById(id);
+    const reviewedCuts = new Set();
     const esc = value => String(value ?? "").replace(/[&<>"']/g, ch => ({
       "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"
     }[ch]));
@@ -428,14 +441,36 @@
         const record = job.creative_plan || null;
         const plan = record && record.plan ? record.plan : null;
         const usage = record && record.usage ? record.usage : {};
+        const previews = Array.isArray(job.previews) ? job.previews : [];
+        const approval = job.creative_plan_approval || "pending";
+        const clips = plan && Array.isArray(plan.clips) ? plan.clips : [];
+        const targetDuration = Number(settings.target_duration || "60");
+        const clipDurations = clips.map(clip => {
+          const declared = Number(clip.duration_seconds);
+          return Number.isFinite(declared) && declared > 0
+            ? declared
+            : Number(clip.source_end_seconds) - Number(clip.source_start_seconds);
+        });
+        const plannedRuntime = clipDurations.reduce((sum, duration) => sum + duration, 0);
+        const planCurrent = !!plan
+          && Number(plan.target_duration_seconds) === targetDuration
+          && clips.length > 0
+          && clipDurations.every(duration => Number.isFinite(duration) && duration >= 4 && duration <= 18)
+          && plannedRuntime >= targetDuration * 0.8
+          && plannedRuntime <= targetDuration + 0.5;
         const planButton = configured
           ? (plan ? "Regenerate draft" : "Generate edit plan")
           : "OpenRouter not configured";
-        const status = plan ? '<span class="creative-state">Draft / review required</span>' : "";
+        const stateLabel = plan && !planCurrent
+          ? "Regenerate / older policy"
+          : approval === "approved"
+            ? "Approved / render disabled"
+            : approval === "rejected" ? "Changes requested" : "Draft / review required";
+        const status = plan ? '<span class="creative-state">' + esc(stateLabel) + '</span>' : "";
         const statusText = configured
           ? (plan ? "Saved " + formatDate(record.generated_at) : "No draft saved")
           : "Configure OpenRouter to generate a draft";
-        let body = '<div class="creative-empty"><strong>Ready for creative direction</strong>The AI will select up to six distinct candidates and propose an ordered edit. Nothing will render automatically.</div>';
+        let body = '<div class="creative-empty"><strong>Ready for creative direction</strong>The AI will select up to six distinct candidates and propose a sequence targeting ' + esc(settings.target_duration || "60") + ' seconds. Nothing will render automatically.</div>';
 
         if (plan) {
           const platforms = (plan.target_platforms || []).map(value =>
@@ -449,10 +484,29 @@
             formatDate(record.generated_at),
             platforms,
             plan.output_resolution || "Output resolution",
+            (plan.target_duration_seconds || 60) + " sec target",
             usageParts.join(" / ")
           ].filter(Boolean);
-          const clips = Array.isArray(plan.clips) ? plan.clips : [];
           const clipMarkup = clips.map(clip => {
+            const preview = previews.find(item => item.candidate_id === clip.candidate_id) || null;
+            const previewReady = !!(preview && preview.status === "ready");
+            const reviewVersion = String(job.creative_plan_updated_at || record.generated_at || "");
+            const reviewKey = job.id + ":" + reviewVersion + ":" + clip.candidate_id;
+            const persistedReview = Array.isArray(job.creative_plan_reviewed_candidate_ids)
+              && job.creative_plan_reviewed_candidate_ids.includes(clip.candidate_id);
+            const checked = approval === "approved" || persistedReview || reviewedCuts.has(reviewKey);
+            const previewLabel = preview && preview.status === "building"
+              ? "Preview is being prepared on the laptop"
+              : preview && preview.status === "queued"
+                ? "Preview queued for the laptop worker"
+                : preview && preview.status === "failed"
+                  ? "Preview failed · " + (preview.error || "retry available")
+                  : "Generate a short source preview on the laptop";
+            const previewMarkup = !planCurrent
+              ? '<div class="preview-controls"><span class="preview-status">Regenerate this older draft before generating source previews.</span></div>'
+              : previewReady
+                ? '<video class="preview-video" controls preload="metadata" src="/api/previews/' + esc(preview.id) + '/file"></video>'
+                : '<div class="preview-controls"><button class="preview-button" type="button" data-request-preview data-preview-job="' + esc(job.id) + '" data-preview-candidate="' + esc(clip.candidate_id) + '">' + (preview && preview.status === "queued" || preview && preview.status === "building" ? "Check preview" : preview && preview.status === "failed" ? "Retry preview" : "Generate source preview") + '</button><span class="preview-status" id="preview-status-' + esc(job.id) + '-' + esc(clip.candidate_id) + '">' + esc(previewLabel) + '</span></div>';
             return '<article class="creative-clip">' +
               '<div class="creative-clip-top"><span>' + esc("CUT " + clip.order + " · " + clip.candidate_id) + '</span><span>' +
               esc(formatTimecode(clip.source_start_seconds) + "–" + formatTimecode(clip.source_end_seconds)) + '</span></div>' +
@@ -462,20 +516,45 @@
               '<div class="creative-clip-detail"><strong>Pacing</strong><br>' + esc(clip.pacing) + '</div>' +
               '<div class="creative-clip-detail"><strong>Caption / sound</strong><br>' + esc(clip.caption_overlay) + ' · ' + esc(clip.sound_design) + '</div>' +
               '<div class="creative-clip-detail"><strong>Transition</strong><br>' + esc(clip.transition) + '</div>' +
+              previewMarkup +
+              '<label class="review-check"><input type="checkbox" data-reviewed-job="' + esc(job.id) + '" data-reviewed-version="' + esc(reviewVersion) + '" data-reviewed-candidate="' + esc(clip.candidate_id) + '"' + (planCurrent && previewReady && approval === "pending" ? "" : " disabled") + (checked ? " checked" : "") + '> I reviewed this exact source cut</label>' +
               '</article>';
           }).join("");
           const hashtags = Array.isArray(plan.hashtags) ? plan.hashtags.join(" ") : "";
           const notes = Array.isArray(plan.review_notes) ? plan.review_notes : [];
+          const allPreviewsReady = planCurrent && clips.length > 0 && clips.every(clip =>
+            previews.some(item => item.candidate_id === clip.candidate_id && item.status === "ready")
+          );
+          const persistedReviewed = Array.isArray(job.creative_plan_reviewed_candidate_ids)
+            ? job.creative_plan_reviewed_candidate_ids
+            : [];
+          const allReviewed = clips.length > 0 && clips.every(clip =>
+            persistedReviewed.includes(clip.candidate_id)
+            || reviewedCuts.has(job.id + ":" + String(job.creative_plan_updated_at || record.generated_at || "") + ":" + clip.candidate_id)
+          );
+          let approvalMarkup = "";
+          if (!planCurrent) {
+            approvalMarkup = '<div class="approval-bar"><div class="approval-note"><strong>This saved draft predates the current short-form rules.</strong> It must be regenerated using the 45- or 60-second target before previews or approval are available.</div></div>';
+          } else if (approval === "approved") {
+            approvalMarkup = '<div class="approval-bar"><div class="approval-note"><strong>Approved for the future render milestone.</strong> This records human approval only. Rendering and publishing remain disabled; no job has been queued.</div></div>';
+          } else if (approval === "rejected") {
+            approvalMarkup = '<div class="approval-bar"><div class="approval-note"><strong>Changes requested.</strong> Regenerate the draft to submit a revised sequence for review.</div></div>';
+          } else {
+            approvalMarkup = '<div class="approval-bar"><div class="approval-note">Review every exact source cut above, generate all previews, and tick each acknowledgement before approving. Approval does not start rendering.</div>' +
+              '<div class="approval-actions"><button class="approval-button primary" type="button" data-approve-plan="' + esc(job.id) + '"' + (allPreviewsReady && allReviewed ? "" : " disabled") + '>Approve for future rendering</button>' +
+              '<button class="approval-button" type="button" data-reject-plan="' + esc(job.id) + '">Request changes</button></div></div>';
+          }
           body = '<div class="creative-plan-body">' +
             '<div class="creative-plan-meta">' + metadata.map(item => '<span>' + esc(item) + '</span>').join("") + '</div>' +
             '<span class="creative-plan-label">Creative direction</span>' +
             '<p class="creative-plan-direction">' + esc(plan.creative_direction) + '</p>' +
-            '<span class="creative-plan-label">Proposed clip sequence · ' + clips.length + ' cuts · ' + esc(Number(plan.total_source_duration_seconds || 0).toFixed(1)) + ' sec source time</span>' +
+            '<span class="creative-plan-label">Proposed clip sequence · ' + clips.length + ' cuts · ' + esc(Number(plan.total_source_duration_seconds || 0).toFixed(1)) + ' sec planned runtime</span>' +
             '<div class="creative-clip-grid">' + clipMarkup + '</div>' +
             '<div class="creative-plan-footer">' +
               '<div><span class="creative-plan-label">Post caption</span><p>' + esc(plan.post_caption) + '</p><p>' + esc(hashtags) + '</p></div>' +
               '<div><span class="creative-plan-label">Review notes</span><p>' + esc(notes.join(" · ") || "Review the source footage before approving any cut.") + '</p><p>' + esc(plan.closing_card || "") + '</p></div>' +
             '</div>' +
+            approvalMarkup +
           '</div>';
         }
 
@@ -509,6 +588,7 @@
         for (const key of ["queued","staging","staged","analyzing","analyzed","completed","failed"]) {
           $(key).textContent = data.counts[key] || 0;
         }
+        window.dashboardJobs = data.recent_jobs || [];
         renderWorkers(data.workers || []);
         renderJobs(data.recent_jobs || []);
         renderCandidates(data.recent_jobs || []);
@@ -517,6 +597,7 @@
         $("raw-folder").value = settings.raw_folder || "";
         $("output-folder").value = settings.output_folder || "";
         $("quality").value = settings.render_quality || "1080x1920";
+        $("duration").value = settings.target_duration || "60";
         const profiles = settings.output_profiles || ["tiktok","youtube_shorts"];
         $("profile-tiktok").checked = profiles.includes("tiktok");
         $("profile-youtube").checked = profiles.includes("youtube_shorts");
@@ -547,6 +628,7 @@
             raw_folder:$("raw-folder").value,
             output_folder:$("output-folder").value,
             render_quality:$("quality").value,
+            target_duration:$("duration").value,
             output_profiles:profiles
           })
         });
@@ -561,7 +643,95 @@
     });
 
 
+    $("creative-plans").addEventListener("change", event => {
+      const checkbox = event.target.closest("input[data-reviewed-job][data-reviewed-candidate]");
+      if (!checkbox) return;
+      const key = checkbox.getAttribute("data-reviewed-job") + ":" + checkbox.getAttribute("data-reviewed-version") + ":" + checkbox.getAttribute("data-reviewed-candidate");
+      if (checkbox.checked) reviewedCuts.add(key);
+      else reviewedCuts.delete(key);
+      refresh();
+    });
+
+    async function waitForPreview(previewId, statusElement) {
+      for (let attempt = 0; attempt < 30; attempt++) {
+        const response = await fetch("/api/previews/" + encodeURIComponent(previewId), {cache:"no-store"});
+        if (response.status === 401) { window.location.replace("/login"); return "failed"; }
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || "Preview status unavailable");
+        const preview = data.preview || {};
+        if (preview.status === "ready") {
+          if (statusElement) statusElement.textContent = "Source preview ready";
+          return "ready";
+        }
+        if (preview.status === "failed" || preview.status === "stale") {
+          if (statusElement) statusElement.textContent = preview.error || "Preview needs to be retried";
+          return preview.status;
+        }
+        if (statusElement) statusElement.textContent = preview.status === "building"
+          ? "Laptop worker is preparing this cut…"
+          : "Queued for the laptop worker…";
+        await new Promise(resolve => window.setTimeout(resolve, 2000));
+      }
+      if (statusElement) statusElement.textContent = "Still queued or building; use Check preview to continue.";
+      return "pending";
+    }
+
     $("creative-plans").addEventListener("click", async event => {
+      const previewButton = event.target.closest("button[data-request-preview]");
+      if (previewButton && !previewButton.disabled) {
+        const jobId = previewButton.getAttribute("data-preview-job");
+        const candidateId = previewButton.getAttribute("data-preview-candidate");
+        const status = $("preview-status-" + jobId + "-" + candidateId);
+        previewButton.disabled = true;
+        previewButton.textContent = "Requesting…";
+        try {
+          const response = await fetch("/api/jobs/" + encodeURIComponent(jobId) + "/previews", {
+            method:"POST",
+            headers:{"Content-Type":"application/json"},
+            body:JSON.stringify({candidate_id:candidateId})
+          });
+          const data = await response.json();
+          if (response.status === 401) { window.location.replace("/login"); return; }
+          if (!response.ok) throw new Error(data.detail || "Unable to request source preview");
+          await waitForPreview(data.preview.id, status);
+          await refresh();
+        } catch (error) {
+          if (status) status.textContent = error.message || "Preview request failed";
+          previewButton.disabled = false;
+          previewButton.textContent = "Retry preview";
+        }
+        return;
+      }
+
+      const approvalButton = event.target.closest("button[data-approve-plan],button[data-reject-plan]");
+      if (approvalButton && !approvalButton.disabled) {
+        const jobId = approvalButton.getAttribute("data-approve-plan") || approvalButton.getAttribute("data-reject-plan");
+        const decision = approvalButton.hasAttribute("data-approve-plan") ? "approved" : "rejected";
+        const currentJob = (window.dashboardJobs || []).find(job => job.id === jobId);
+        const reviewVersion = String(currentJob && currentJob.creative_plan_updated_at || "");
+        const reviewPrefix = jobId + ":" + reviewVersion + ":";
+        const reviewedCandidateIds = Array.from(reviewedCuts)
+          .filter(key => key.startsWith(reviewPrefix))
+          .map(key => key.slice(reviewPrefix.length));
+        approvalButton.disabled = true;
+        try {
+          const response = await fetch("/api/jobs/" + encodeURIComponent(jobId) + "/creative-plan/approval", {
+            method:"POST",
+            headers:{"Content-Type":"application/json"},
+            body:JSON.stringify({decision:decision,reviewed_candidate_ids:reviewedCandidateIds})
+          });
+          const data = await response.json();
+          if (response.status === 401) { window.location.replace("/login"); return; }
+          if (!response.ok) throw new Error(data.detail || "Creative plan review failed");
+          await refresh();
+        } catch (error) {
+          const status = $("creative-status-" + jobId);
+          if (status) status.textContent = error.message || "Review action failed";
+          approvalButton.disabled = false;
+        }
+        return;
+      }
+
       const button = event.target.closest("button[data-create-plan]");
       if (!button || button.disabled) return;
       const jobId = button.getAttribute("data-create-plan");
@@ -578,6 +748,9 @@
         const data = await response.json();
         if (response.status === 401) { window.location.replace("/login"); return; }
         if (!response.ok) throw new Error(data.detail || "Creative plan generation failed");
+        for (const key of Array.from(reviewedCuts)) {
+          if (key.startsWith(jobId + ":")) reviewedCuts.delete(key);
+        }
         if (status) status.textContent = "Draft saved · review required";
         await refresh();
       } catch (error) {
@@ -594,7 +767,10 @@
     });
 
     refresh();
-    window.setInterval(refresh, 15000);
+    window.setInterval(() => {
+      const videos = Array.from($("creative-plans").querySelectorAll("video"));
+      if (!videos.some(video => !video.paused)) refresh();
+    }, 15000);
   </script>
 </body>
 </html>

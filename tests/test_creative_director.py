@@ -60,6 +60,18 @@ def sample_report():
                 "audio_peaks": [{"timestamp_seconds": 264.0, "confidence": 0.68}],
                 "scene_changes": [],
             },
+            {
+                "candidate_id": "H003",
+                "title": "MLBB Has Slain moment",
+                "start_seconds": 320.0,
+                "end_seconds": 350.0,
+                "peak_seconds": 334.0,
+                "confidence": 0.76,
+                "evidence_types": ["mlbb_ocr"],
+                "ocr_events": [{"label": "HAS SLAIN", "timestamp_seconds": 334.0, "weight": 0.76}],
+                "audio_peaks": [],
+                "scene_changes": [],
+            },
         ],
     }
 
@@ -75,7 +87,7 @@ def sample_raw_plan():
                 "clip_title": "The Savage Moment",
                 "hook": "One fight. Everything changes.",
                 "source_start_seconds": 104.0,
-                "source_end_seconds": 127.0,
+                "source_end_seconds": 122.0,
                 "rationale": "The candidate has the strongest OCR and corroborating audio evidence.",
                 "pacing": "Start immediately before the peak and keep the payoff readable.",
                 "caption_overlay": "SAVAGE?",
@@ -88,12 +100,25 @@ def sample_raw_plan():
                 "clip_title": "Keep the Pressure",
                 "hook": "The fight is not over.",
                 "source_start_seconds": 256.0,
-                "source_end_seconds": 276.0,
+                "source_end_seconds": 274.0,
                 "rationale": "A separate audio-activity moment provides a follow-up beat.",
                 "pacing": "Use a tight build and avoid over-editing uncertain action.",
                 "caption_overlay": "STAY IN THE FIGHT",
                 "sound_design": "Keep original gameplay audio prominent.",
                 "transition": "Short dip to the closing card.",
+            },
+            {
+                "candidate_id": "H003",
+                "order": 3,
+                "clip_title": "Late Kill Feed",
+                "hook": "Another fight turns.",
+                "source_start_seconds": 328.0,
+                "source_end_seconds": 340.0,
+                "rationale": "A distinct MLBB OCR cue provides another narrative beat.",
+                "pacing": "Keep the cue and immediate aftermath together.",
+                "caption_overlay": "HAS SLAIN",
+                "sound_design": "Preserve the original game audio.",
+                "transition": "Cut to the closing card.",
             },
         ],
         "closing_card": "More moments from the match.",
@@ -126,7 +151,7 @@ class CreativeDirectorValidationTests(unittest.TestCase):
         self.assertIn("SAVAGE", encoded)
         self.assertNotIn("PRIVATE RAW OCR STRING", encoded)
         self.assertNotIn("video_bytes", encoded)
-        self.assertEqual(evidence["candidate_count"], 2)
+        self.assertEqual(evidence["candidate_count"], 3)
 
     def test_plan_is_grounded_and_uses_persisted_delivery_settings(self):
         plan = validate_edit_plan(
@@ -138,11 +163,41 @@ class CreativeDirectorValidationTests(unittest.TestCase):
 
         self.assertEqual(plan["target_platforms"], ["tiktok", "youtube_shorts"])
         self.assertEqual(plan["output_resolution"], "1080x1920")
-        self.assertEqual([clip["candidate_id"] for clip in plan["clips"]], ["H001", "H002"])
-        self.assertEqual(plan["total_source_duration_seconds"], 43.0)
+        self.assertEqual([clip["candidate_id"] for clip in plan["clips"]], ["H001", "H002", "H003"])
+        self.assertEqual(plan["total_source_duration_seconds"], 48.0)
+        self.assertEqual(plan["target_duration_seconds"], 60)
         self.assertTrue(plan["approval_required"])
         self.assertFalse(plan["rendering_enabled"])
         self.assertEqual(plan["hashtags"], ["#MobileLegends", "#MLBB"])
+
+    def test_plan_respects_45_second_target_runtime(self):
+        raw = sample_raw_plan()
+        raw["clips"][2]["source_end_seconds"] = 334.0
+        plan = validate_edit_plan(
+            raw, sample_report(), ["tiktok"], "1080x1920", target_duration_seconds=45
+        )
+        self.assertEqual(plan["total_source_duration_seconds"], 42.0)
+        self.assertEqual(plan["target_duration_seconds"], 45)
+
+    def test_plan_rejects_total_runtime_above_target(self):
+        with self.assertRaisesRegex(CreativeDirectorError, "Planned runtime"):
+            validate_edit_plan(
+                sample_raw_plan(), sample_report(), ["tiktok"], "1080x1920",
+                target_duration_seconds=45,
+            )
+
+    def test_plan_rejects_individual_cut_longer_than_18_seconds(self):
+        raw = sample_raw_plan()
+        raw["clips"][0]["source_end_seconds"] = 123.0
+        with self.assertRaisesRegex(CreativeDirectorError, "between 4 and 18 seconds"):
+            validate_edit_plan(raw, sample_report(), ["tiktok"], "1080x1920")
+
+    def test_plan_rejects_unsupported_target_runtime(self):
+        with self.assertRaisesRegex(CreativeDirectorError, "Target edit duration"):
+            validate_edit_plan(
+                sample_raw_plan(), sample_report(), ["tiktok"], "1080x1920",
+                target_duration_seconds=30,
+            )
 
     def test_plan_rejects_unknown_candidate(self):
         raw = sample_raw_plan()

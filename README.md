@@ -28,7 +28,7 @@ The browser dashboard uses a shared-password login, matching the application aut
 
 ## Repository status
 
-The control plane, ingestion, leased job claiming, verified local source staging, and local gameplay analysis are implemented. The worker generates an evidence-backed candidate timeline (MLBB OCR, scene changes and audio activity) and stores it in SQLite. AI creative decisions, rendering, verified output upload, and completion notifications remain future milestones.
+The control plane, ingestion, leased job claiming, verified local source staging, local gameplay analysis, and OpenRouter creative planning are implemented. The creative director proposes a bounded 45- or 60-second edit from compact candidate metadata only. The laptop worker creates short low-resolution source previews on demand; operators review each cut and explicitly approve the saved plan. Approval does not enable rendering: final rendering, verified export upload, and completion notifications remain future milestones.
 
 See [docs/architecture.md](docs/architecture.md) and [docs/roadmap.md](docs/roadmap.md).
 

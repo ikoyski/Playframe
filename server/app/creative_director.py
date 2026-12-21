@@ -12,8 +12,8 @@ from urllib.request import Request, urlopen
 OPENROUTER_CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
 PLAN_SCHEMA_VERSION = 1
 MAX_PLAN_CLIPS = 6
-MIN_CLIP_SECONDS = 6.0
-MAX_CLIP_SECONDS = 45.0
+MIN_CLIP_SECONDS = 4.0
+MAX_CLIP_SECONDS = 18.0
 
 
 class CreativeDirectorError(RuntimeError):
@@ -168,10 +168,13 @@ def validate_edit_plan(
     analysis_report: dict[str, Any],
     target_platforms: list[str],
     output_resolution: str,
+    target_duration_seconds: int = 60,
 ) -> dict[str, Any]:
     """Reject model output that references unknown candidates or invents source timecodes."""
     if not isinstance(raw_plan, dict):
         raise CreativeDirectorError("Creative Director returned a non-object plan")
+    if target_duration_seconds not in {45, 60}:
+        raise CreativeDirectorError("Target edit duration must be 45 or 60 seconds")
 
     source_candidates = analysis_report.get("candidates", [])
     candidate_by_id = {
@@ -265,8 +268,14 @@ def validate_edit_plan(
         raise CreativeDirectorError("Select at least one publishing target in Production settings")
 
     total_duration = round(sum(item["duration_seconds"] for item in validated_clips), 2)
+    minimum_total = round(target_duration_seconds * 0.8, 2)
+    if total_duration < minimum_total or total_duration > target_duration_seconds + 0.5:
+        raise CreativeDirectorError(
+            f"Planned runtime must be between {minimum_total:g} and {target_duration_seconds:g} seconds"
+        )
     return {
         "schema_version": PLAN_SCHEMA_VERSION,
+        "target_duration_seconds": target_duration_seconds,
         "plan_title": _bounded_text(raw_plan.get("plan_title"), "plan_title", 100),
         "creative_direction": _bounded_text(raw_plan.get("creative_direction"), "creative_direction", 700),
         "target_platforms": platforms,
@@ -320,16 +329,25 @@ def generate_edit_plan(
     if not isinstance(target_platforms, list):
         target_platforms = []
     output_resolution = str(settings.get("render_quality", "1080x1920"))
+    try:
+        target_duration_seconds = int(str(settings.get("target_duration", "60")))
+    except (TypeError, ValueError):
+        target_duration_seconds = 60
+    if target_duration_seconds not in {45, 60}:
+        target_duration_seconds = 60
 
     system_prompt = (
         "You are SavageEditor, a gameplay short-form creative director. "
         "Create a concise, coherent edit plan using only the supplied candidate evidence. "
         "Do not invent gameplay actions, outcomes, dialogue, or visual details that are not present in the evidence. "
         "OCR labels can be wrong and confidence scores are heuristic; express uncertainty in rationale when appropriate. "
-        "Select the strongest 1 to 6 distinct candidates. Prioritize meaningful MLBB multi-kill events when supported, "
-        "then strong corroborating audio/scene evidence and narrative flow. Avoid duplicate or overlapping moments. "
-        "For each clip, choose source_start_seconds and source_end_seconds strictly inside that candidate's source window; "
-        "keep each clip 6 to 45 seconds. Arrange selected clips in a compelling sequence, not necessarily source order. "
+        "Select the strongest 3 to 6 distinct candidates when enough evidence exists. Prioritize meaningful MLBB multi-kill events when supported, "
+        "then corroborated kill-feed cues, audio/scene evidence and narrative flow. Avoid repetitive events and weak filler. "
+        "For each clip, choose a tight source range strictly inside that candidate's source window, centered on the evidence peak; "
+        "each clip must be 4 to 18 seconds. The complete sequence must total at least 80 percent of the requested runtime and must never exceed it. "
+        f"The requested total runtime is {target_duration_seconds} seconds. "
+        "Prefer 8 to 14 second cuts, using longer holds only when the supplied window supports a sustained moment. "
+        "Arrange selected clips in a compelling sequence, not necessarily source order. "
         "Write a strong opening hook, short readable overlays, restrained sound notes and simple transitions. "
         "Treat this as a DRAFT for a human editor. Do not claim it has been rendered, approved, or published. "
         "Return only the JSON object matching the supplied schema."
@@ -341,12 +359,15 @@ def generate_edit_plan(
             "target_platforms": target_platforms,
             "output_resolution": output_resolution,
             "aspect_ratio": "9:16",
+            "target_runtime_seconds": target_duration_seconds,
             "style": "high-energy but legible; preserve gameplay HUD and important action",
             "music": "do not select copyrighted tracks; provide only a generic mood or timing cue",
         },
         "constraints": [
             "Use only supplied candidate IDs and timestamp ranges.",
             "Use timestamps relative to the original recording.",
+            "Keep the complete sequence within the selected target runtime and at least 80 percent of that runtime.",
+            "Keep every individual cut between 4 and 18 seconds; prefer tight 8 to 14 second selections around the evidence peak.",
             "Do not create a clip from scene-change evidence alone if it has no candidate.",
             "Do not state that an OCR label proves an event happened.",
             "Keep overlays short and avoid covering the gameplay HUD.",
@@ -407,6 +428,7 @@ def generate_edit_plan(
         analysis_report,
         target_platforms,
         output_resolution,
+        target_duration_seconds,
     )
     usage = response_payload.get("usage", {})
     usage_summary: dict[str, Any] = {}
