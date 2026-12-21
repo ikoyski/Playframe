@@ -10,6 +10,8 @@ import textwrap
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
+from .music_library import read_track_metadata
+
 RENDER_ID_PATTERN = re.compile(r"^[0-9a-f]{32}$")
 JOB_ID_PATTERN = re.compile(r"^[0-9a-f]{24}$")
 SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
@@ -299,6 +301,10 @@ def validate_render_payload(payload: dict[str, Any]) -> dict[str, Any]:
                 or volume < 0.01 or volume > 0.35
                 or not segment.get("rights_verified")
                 or not str(segment.get("license_name", "")).strip()
+                or not str(segment.get("rights_holder", "")).strip()
+                or not str(segment.get("attribution", "")).strip()
+                or not isinstance(segment.get("allowed_platforms"), list)
+                or not set(platforms).issubset(set(segment.get("allowed_platforms", [])))
                 or int(segment.get("file_size", 0)) <= 0
                 or int(segment.get("mtime_ns", -1)) < 0
             ):
@@ -349,7 +355,12 @@ def _run(command: list[str], timeout: int = 900) -> None:
         raise RenderError("FFmpeg render timed out") from exc
 
 
-def resolve_music_segments(music_selection: dict[str, Any], music_dir: Path | None) -> list[tuple[Path, dict[str, Any]]]:
+def resolve_music_segments(
+    music_selection: dict[str, Any],
+    music_dir: Path | None,
+    *,
+    required_platforms: list[str] | None = None,
+) -> list[tuple[Path, dict[str, Any]]]:
     segments = music_selection.get("segments", [])
     if not music_selection.get("enabled") or not segments:
         return []
@@ -385,6 +396,24 @@ def resolve_music_segments(music_selection: dict[str, Any], music_dir: Path | No
             raise RenderError("Selected music track is not a regular file")
         if stat.st_size != int(segment["file_size"]) or stat.st_mtime_ns != int(segment["mtime_ns"]):
             raise RenderError("Selected music track changed after the catalog was synchronized")
+
+        # Re-read the sidecar immediately before use. The database's last
+        # catalog snapshot is not sufficient if rights metadata was edited
+        # after machine approval or while the render was queued.
+        metadata = read_track_metadata(resolved)
+        if (
+            not metadata.get("rights_verified")
+            or metadata.get("metadata_error")
+            or metadata.get("commercial_use") is not True
+            or metadata.get("license_name") != segment.get("license_name")
+            or metadata.get("rights_holder") != segment.get("rights_holder")
+            or metadata.get("attribution") != segment.get("attribution")
+            or metadata.get("license_url") != segment.get("license_url")
+        ):
+            raise RenderError("Selected music rights sidecar is missing, changed, or no longer eligible")
+        allowed_platforms = set(metadata.get("allowed_platforms") or [])
+        if not set(required_platforms or []).issubset(allowed_platforms):
+            raise RenderError("Selected music license does not cover every export platform")
         resolved_segments.append((resolved, segment))
     return resolved_segments
 
@@ -599,7 +628,11 @@ def build_render_file(
     if not output.is_file():
         raise RenderError("FFmpeg did not produce the final export")
 
-    music_tracks = resolve_music_segments(validated["music_selection"], music_dir)
+    music_tracks = resolve_music_segments(
+        validated["music_selection"],
+        music_dir,
+        required_platforms=validated["platforms"],
+    )
     music_applied = bool(music_tracks)
     if music_applied:
         reporter(82, "Mixing selected licensed music with gameplay audio")
