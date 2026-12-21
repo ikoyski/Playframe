@@ -151,7 +151,7 @@ class WorkerRendererTests(unittest.TestCase):
         def fake_run(command, **kwargs):
             if Path(command[0]).name == "ffprobe":
                 if "-select_streams" in command:
-                    return subprocess.CompletedProcess(command, 0, stdout="1\\n", stderr="")
+                    return subprocess.CompletedProcess(command, 0, stdout="1\n", stderr="")
                 data = json.loads(self.fake_ffprobe(command, **kwargs).stdout)
                 data["streams"][0]["duration"] = str(video_duration)
                 data["streams"][1]["duration"] = str(audio_duration)
