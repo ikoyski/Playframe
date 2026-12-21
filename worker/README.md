@@ -17,8 +17,12 @@ The worker runs on the Ryzen laptop, initiates outbound requests to the SavageEd
 - Uses Tesseract OCR to detect MLBB announcements such as Savage, Maniac, Legendary, multi-kills and match-result text.
 - Measures one-second audio activity windows and combines independent signals into timestamped highlight candidates.
 - Saves the structured candidate timeline in the control-plane SQLite database.
+- Polls for preview requests for its own staged jobs after analysis.
+- Revalidates the job-scoped scratch path and source file size, then uses FFmpeg to create a 4–18-second, 640×360 review proxy.
+- Uploads only the low-resolution proxy through the worker-authenticated API; the control plane stores it under the persistent application data volume for authenticated browser playback.
+- Removes the temporary local preview after upload. Raw SMB recordings remain read-only and are never sent to the AI provider or served from the control plane.
 
-**This milestone generates reviewable analysis candidates only.** It does not approve highlights, call an AI model, render videos, upload exports, or mark jobs completed.
+**This milestone supports analysis, creative planning and source-cut review only.** It records explicit human approval but does not render final videos, upload exports, or mark jobs completed.
 
 ## Native run (Windows or Linux)
 
