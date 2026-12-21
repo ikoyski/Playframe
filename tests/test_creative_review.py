@@ -79,7 +79,21 @@ class CreativeReviewTests(unittest.TestCase):
                             "end_seconds": 130.0,
                             "confidence": 0.9,
                             "evidence_types": ["mlbb_ocr", "audio_peak"],
-                        }
+                        },
+                        {
+                            "candidate_id": "H002",
+                            "start_seconds": 200.0,
+                            "end_seconds": 230.0,
+                            "confidence": 0.8,
+                            "evidence_types": ["mlbb_ocr"],
+                        },
+                        {
+                            "candidate_id": "H003",
+                            "start_seconds": 300.0,
+                            "end_seconds": 330.0,
+                            "confidence": 0.7,
+                            "evidence_types": ["audio_peak"],
+                        },
                     ],
                 },
             ),
@@ -94,14 +108,30 @@ class CreativeReviewTests(unittest.TestCase):
             "usage": {"total_tokens": 100},
             "plan": {
                 "plan_title": "Test highlight",
+                "target_duration_seconds": 60,
+                "total_source_duration_seconds": 48.0,
                 "clips": [
                     {
                         "candidate_id": "H001",
                         "order": 1,
                         "source_start_seconds": 108.0,
-                        "source_end_seconds": 118.0,
-                        "duration_seconds": 10.0,
-                    }
+                        "source_end_seconds": 124.0,
+                        "duration_seconds": 16.0,
+                    },
+                    {
+                        "candidate_id": "H002",
+                        "order": 2,
+                        "source_start_seconds": 208.0,
+                        "source_end_seconds": 224.0,
+                        "duration_seconds": 16.0,
+                    },
+                    {
+                        "candidate_id": "H003",
+                        "order": 3,
+                        "source_start_seconds": 308.0,
+                        "source_end_seconds": 324.0,
+                        "duration_seconds": 16.0,
+                    },
                 ],
                 "approval_required": True,
                 "rendering_enabled": False,
@@ -112,16 +142,17 @@ class CreativeReviewTests(unittest.TestCase):
                 """
                 UPDATE jobs
                    SET creative_plan_json=?, creative_plan_updated_at=?,
-                       creative_plan_approval='pending', creative_plan_approved_at=NULL
+                       creative_plan_approval='pending', creative_plan_reviewed_json='[]',
+                       creative_plan_approved_at=NULL
                  WHERE id=?
                 """,
                 (json.dumps(record), now, self.job_id),
             )
 
-    def request_preview(self):
+    def request_preview(self, candidate_id="H001"):
         return main.request_job_clip_preview(
             self.job_id,
-            main.PreviewRequestPayload(candidate_id="H001"),
+            main.PreviewRequestPayload(candidate_id=candidate_id),
         )["preview"]
 
     def make_preview_ready(self, preview):
@@ -134,14 +165,41 @@ class CreativeReviewTests(unittest.TestCase):
         result = main.save_preview_bytes(preview["id"], self.worker_id, fake_mp4)
         self.assertEqual(result["status"], "ready")
 
+    def make_all_previews_ready(self):
+        previews = [
+            self.request_preview(candidate_id)
+            for candidate_id in ["H001", "H002", "H003"]
+        ]
+        for preview in previews:
+            self.make_preview_ready(preview)
+        return previews
+
     def test_preview_request_uses_exact_plan_cut_bounds(self):
         preview = self.request_preview()
         self.assertEqual(preview["status"], "queued")
         self.assertEqual(preview["source_start_seconds"], 108.0)
-        self.assertEqual(preview["source_end_seconds"], 118.0)
+        self.assertEqual(preview["source_end_seconds"], 124.0)
 
         repeated = self.request_preview()
         self.assertEqual(repeated["id"], preview["id"])
+
+    def test_legacy_plan_must_be_regenerated_before_preview(self):
+        with main.connect_db() as db:
+            row = db.execute(
+                "SELECT creative_plan_json FROM jobs WHERE id=?", (self.job_id,)
+            ).fetchone()
+            record = json.loads(row["creative_plan_json"])
+            record["plan"].pop("target_duration_seconds")
+            record["plan"]["clips"][0]["source_end_seconds"] = 132.0
+            db.execute(
+                "UPDATE jobs SET creative_plan_json=? WHERE id=?",
+                (json.dumps(record), self.job_id),
+            )
+
+        with self.assertRaises(HTTPException) as outdated:
+            self.request_preview("H001")
+        self.assertEqual(outdated.exception.status_code, 409)
+        self.assertIn("regenerate", outdated.exception.detail)
 
     def test_worker_claims_and_completes_preview(self):
         preview = self.request_preview()
@@ -161,8 +219,9 @@ class CreativeReviewTests(unittest.TestCase):
 
     def test_preview_upload_requires_current_worker_lease_and_mp4(self):
         preview = self.request_preview()
+        fake_mp4 = b"\x00\x00\x00\x18ftypisom\x00\x00\x00\x00"
         with self.assertRaises(HTTPException) as unclaimed:
-            main.save_preview_bytes(preview["id"], self.worker_id, b"\x00\x00\x00\x18ftypisom\x00\x00\x00\x00")
+            main.save_preview_bytes(preview["id"], self.worker_id, fake_mp4)
         self.assertEqual(unclaimed.exception.status_code, 409)
 
         main.claim_next_preview(main.WorkerPreviewClaimRequest(worker_id=self.worker_id))
@@ -171,18 +230,18 @@ class CreativeReviewTests(unittest.TestCase):
         self.assertEqual(invalid.exception.status_code, 422)
 
     def test_approval_requires_all_previews_and_explicit_review_acknowledgements(self):
+        all_ids = ["H001", "H002", "H003"]
         with self.assertRaises(HTTPException) as no_preview:
             main.update_job_creative_plan_approval(
                 self.job_id,
                 main.CreativePlanApprovalRequest(
                     decision="approved",
-                    reviewed_candidate_ids=["H001"],
+                    reviewed_candidate_ids=all_ids,
                 ),
             )
         self.assertEqual(no_preview.exception.status_code, 409)
 
-        preview = self.request_preview()
-        self.make_preview_ready(preview)
+        self.make_all_previews_ready()
 
         with self.assertRaises(HTTPException) as no_acknowledgement:
             main.update_job_creative_plan_approval(
@@ -198,39 +257,42 @@ class CreativeReviewTests(unittest.TestCase):
             self.job_id,
             main.CreativePlanApprovalRequest(
                 decision="approved",
-                reviewed_candidate_ids=["H001"],
+                reviewed_candidate_ids=all_ids,
             ),
         )
         self.assertEqual(result["job"]["creative_plan_approval"], "approved")
-        self.assertEqual(result["job"]["creative_plan_reviewed_candidate_ids"], ["H001"])
+        self.assertEqual(result["job"]["creative_plan_reviewed_candidate_ids"], all_ids)
         self.assertIsNotNone(result["job"]["creative_plan_approved_at"])
         self.assertFalse(result["job"]["creative_plan"]["plan"]["rendering_enabled"])
 
     def test_rejecting_plan_does_not_require_preview(self):
         result = main.update_job_creative_plan_approval(
             self.job_id,
-            main.CreativePlanApprovalRequest(decision="rejected"),
+            main.CreativePlanApprovalRequest(
+                decision="rejected",
+                reviewed_candidate_ids=["H001"],
+            ),
         )
         self.assertEqual(result["job"]["creative_plan_approval"], "rejected")
+        self.assertEqual(result["job"]["creative_plan_reviewed_candidate_ids"], ["H001"])
         self.assertIsNone(result["job"]["creative_plan_approved_at"])
         with self.assertRaises(HTTPException) as reapproval:
             main.update_job_creative_plan_approval(
                 self.job_id,
                 main.CreativePlanApprovalRequest(
                     decision="approved",
-                    reviewed_candidate_ids=["H001"],
+                    reviewed_candidate_ids=["H001", "H002", "H003"],
                 ),
             )
         self.assertEqual(reapproval.exception.status_code, 409)
 
     def test_regenerating_plan_resets_approval_and_stales_old_previews(self):
-        preview = self.request_preview()
-        self.make_preview_ready(preview)
+        previews = self.make_all_previews_ready()
         main.update_job_creative_plan_approval(
             self.job_id,
             main.CreativePlanApprovalRequest(
                 decision="approved",
-                reviewed_candidate_ids=["H001"],
+                reviewed_candidate_ids=["H001", "H002", "H003"],
             ),
         )
 
@@ -253,11 +315,15 @@ class CreativeReviewTests(unittest.TestCase):
         self.assertEqual(result["job"]["creative_plan_approval"], "pending")
         self.assertEqual(result["job"]["creative_plan_reviewed_candidate_ids"], [])
         with main.connect_db() as db:
-            status = db.execute(
-                "SELECT status FROM preview_requests WHERE id=?", (preview["id"],)
-            ).fetchone()["status"]
-        self.assertEqual(status, "stale")
-        self.assertFalse((main.PREVIEW_ROOT / f"{preview['id']}.mp4").exists())
+            statuses = {
+                row["id"]: row["status"]
+                for row in db.execute(
+                    "SELECT id, status FROM preview_requests WHERE job_id=?", (self.job_id,)
+                ).fetchall()
+            }
+        for preview in previews:
+            self.assertEqual(statuses[preview["id"]], "stale")
+            self.assertFalse((main.PREVIEW_ROOT / f"{preview['id']}.mp4").exists())
 
 
 if __name__ == "__main__":
