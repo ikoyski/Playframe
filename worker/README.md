@@ -21,8 +21,12 @@ The worker runs on the Ryzen laptop, initiates outbound requests to the SavageEd
 - Revalidates the job-scoped scratch path and source file size, then uses FFmpeg to create a 4–18-second review proxy with its longest edge capped at 640 pixels, preserving portrait or landscape orientation.
 - Uploads only the low-resolution proxy through the worker-authenticated API; the control plane stores it under the persistent application data volume for authenticated browser playback.
 - Removes the temporary local preview after upload. Raw SMB recordings remain read-only and are never sent to the AI provider or served from the control plane.
+- Polls for final render requests only when `/media/output` is a writable mounted volume. The server independently keeps this queue disabled unless `SAVAGE_RENDERING_ENABLED=true` is explicitly configured.
+- Before rendering, revalidates the job-scoped staged path, source size and SHA-256, then rechecks every approved cut and runtime constraint.
+- Produces one 9:16 H.264 master MP4 using FFmpeg. The full gameplay image is fitted over a blurred background to avoid cropping HUD elements; original game audio is retained. NVENC is tried only when available, with CPU x264 fallback.
+- Copies the completed export into `.savageeditor-staging/<render_id>` on shared output, verifies the copy's byte count and SHA-256, reports a validated manifest, then promotes it into `<job_id>/<render_id>/`. The server marks completion only after final plan-version and approval checks.
 
-**This milestone supports analysis, creative planning and source-cut review only.** It records explicit human approval but does not render final videos, upload exports, or mark jobs completed.
+**The first rendering slice creates a single master MP4 only.** Captions, title cards, transitions, music, thumbnails and platform-specific transcodes are not part of this increment. The server-side rendering switch defaults to off; approval alone never queues a render.
 
 ## Native run (Windows or Linux)
 
@@ -45,6 +49,17 @@ Use a unique, stable `SAVAGE_WORKER_NAME` for each machine. The generated worker
 
 ## Container run
 
-The included Dockerfile is a Linux worker image. Mount the host's SMB mount into `/media/raw:ro` and a local SSD directory into `/scratch`. Set `SAVAGE_MIN_FREE_BYTES` to adjust the default 512 MiB scratch reserve when needed.
+The included Dockerfile is a Linux worker image. Mount the host's SMB raw folder into `/media/raw:ro`, a local SSD directory into `/scratch`, and the shared `gameplay-channel/output` directory read-write into `/media/output`. Set `SAVAGE_OUTPUT_DIR=/media/output`. The worker refuses to claim final render work unless this output mount is present and writable, so it cannot accidentally save exports into ephemeral container storage. The WSL systemd unit should continue to verify `/mnt/shared-pve` is mounted before starting Docker.
+
+Example Compose mounts (retain the existing service name, environment and other mounts):
+
+```yaml
+volumes:
+  - /mnt/shared-pve/gameplay-channel/raw:/media/raw:ro
+  - /home/ikoyski/savage-editor/scratch:/scratch
+  - /mnt/shared-pve/gameplay-channel/output:/media/output
+```
+
+Set `SAVAGE_MIN_FREE_BYTES` to adjust the default 512 MiB scratch reserve when needed. The final-render queue is controlled separately by `SAVAGE_RENDERING_ENABLED` on the server and remains disabled by default.
 
 Keep the existing Ollama service unchanged. This worker does not load local AI models or connect to Ollama. GPU passthrough and NVENC encoding are not used by the analysis milestone.

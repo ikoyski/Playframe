@@ -46,11 +46,15 @@ The laptop mounts the share and exposes the raw and output locations to its work
 12. For each proposed cut, the control plane queues a preview request. The laptop worker claims it using its existing authenticated outbound connection, reads only the verified local SSD staging copy, and uses FFmpeg to create a low-resolution review proxy with its longest edge capped at 640 pixels, preserving source orientation. The proxy is uploaded to the control plane (16 MiB maximum); the raw source and full staged recording are never exposed through a browser endpoint.
 13. The dashboard serves each proxy through the authenticated application session. The operator must review every cut and acknowledge each one. Approval is rejected by the API until all proposed cuts have a ready preview and every candidate ID is explicitly acknowledged. A rejected plan must be regenerated before it can be approved.
 14. Review state is persisted separately from the AI plan. Regenerating a plan resets approval and marks older preview requests stale, preventing approval against previews from a different edit.
-15. Approval is a human review record only. It does not create a render job, enable rendering, or publish anything. The future deterministic FFmpeg pipeline will execute only a current approved plan and create platform-specific exports.
-16. The worker will upload final exports to output, verify size/checksum, then report completion.
-17. The control plane will emit a durable notification event; Jarvis delivery is optional and retryable.
+15. Approval is a human review record only. It does not itself queue a render. Final rendering has a separate server-wide feature gate, `SAVAGE_RENDERING_ENABLED`, which defaults to `false`; the API rejects render queue requests and workers cannot claim renders while it is off.
+16. When an operator deliberately enables the server gate and queues a render, the control plane revalidates the exact current approved plan, saved reviewer acknowledgements, ready previews, target runtime, candidate IDs and source timecodes. It snapshots the plan and approval timestamp in a durable render request tied to that plan version.
+17. The same laptop worker that owns the verified staged source claims the render through its outbound bearer-authenticated connection. The worker rechecks the job-scoped scratch path, file size and SHA-256 before invoking FFmpeg. A plan regeneration, rejection, approval timestamp change or expired worker lease prevents a stale render from being finalized.
+18. The first renderer creates a single vertical 9:16 H.264 MP4 master using the approved cuts in plan order. The full gameplay frame is fitted over a blurred background rather than cropped, preserving the HUD; original source audio is retained. CPU x264 is the fallback; NVENC is attempted only when the worker reports support. The output is probed for codec, dimensions and duration.
+19. The worker copies the export to a temporary directory on the shared output mount, verifies its byte count and SHA-256, reports its manifest to the authenticated control plane, then atomically promotes it to `output/<job_id>/<render_id>/`. Only after the promotion and final plan/approval checks does the server mark the render complete. The original raw recording is never modified.
+20. The initial renderer does not yet add captions, title cards, game labels, transitions, music, thumbnails, or separate TikTok/YouTube encode variants. Those are subsequent creative-production increments. The output is one master MP4 with the selected platform targets recorded in its manifest.
+21. The control plane will emit a durable completion notification event; Jarvis delivery is optional and retryable.
 
-The current implementation covers steps 1–14. A `staged` job means only that a verified source copy exists on local scratch. An `analyzed` job has a heuristic candidate report. A creative plan remains a proposal until its preview clips are reviewed and the operator approves it. Even an approved plan is not a rendered output; rendering and publishing remain disabled.
+The current implementation covers steps 1–20, with the final-render server gate off by default. A `staged` job means only that a verified source copy exists on local scratch. An `analyzed` job has a heuristic candidate report. A creative plan remains untrusted until all source previews are ready and an operator approves the exact plan. A completed render means the shared output copy was checksum-verified by the worker and its manifest accepted by the control plane; it does not mean the video was published.
 
 ## Game profiles
 
@@ -72,9 +76,13 @@ Detectors produce timestamped evidence and confidence. The AI chooses moments; p
 - OpenRouter creative-plan requests contain candidate metadata and short OCR labels only, not entire raw recordings, frames, images or audio. The control plane validates every proposed clip against the saved candidate window and target runtime before persistence.
 - Source-cut previews are rendered on the laptop from its local staged copy, then uploaded as low-resolution proxies. Preview files are served only through the authenticated dashboard; raw footage is never proxied or exposed by the control plane.
 - Preview uploads require the worker bearer token, a live worker lease, the current plan version and an MP4 payload no larger than 16 MiB.
+- Final render queueing is a separate server-side feature flag and is disabled by default. Approval alone never starts work.
+- Only the worker currently owning the verified local staged source can claim the render. Before encoding it rehashes the source; before finalization the server checks the exact plan version and approval timestamp again.
+- The worker requires the shared `gameplay-channel/output` mount to be available and writable at `/media/output`. It will not claim a render if this bind mount is absent, avoiding accidental writes to ephemeral container storage.
+- Render outputs are staged on shared storage, checksum-compared after copying, and promoted into a job/render-specific directory before the server marks completion.
 - Check scratch free space before copying.
 - Prefer NVENC when the installed FFmpeg build and NVIDIA driver expose it; fall back to CPU encoding.
-- Worker reports capabilities (OS, FFmpeg, FFprobe, NVENC availability, free scratch space) to the control plane.
+- Worker reports capabilities (OS, FFmpeg, FFprobe, NVENC availability, free scratch space and output-mount state) to the control plane.
 - If the worker is offline, raw footage remains untouched and queued work waits.
 
 ## Security and reliability
@@ -86,6 +94,7 @@ Detectors produce timestamped evidence and confidence. The AI chooses moments; p
 - Job claims are serialized in SQLite; each active staging job is owned by one worker and protected by an expiring lease.
 - Progress updates renew leases and refresh worker presence. Expired staging leases return to the intake queue; expired analysis leases return to staged on the same worker, because scratch files are machine-local.
 - Worker source paths are resolved beneath the configured raw root; symlinks escaping that root are rejected.
-- Browser preview and approval APIs use the dashboard's authenticated session; worker preview claim/upload APIs require the independent worker bearer token.
-- Preview workers validate job-scoped scratch paths, cut duration and source file size before invoking FFmpeg.
+- Browser preview, approval and render-queue APIs use the dashboard's authenticated session; worker preview and render claim/update APIs require the independent worker bearer token.
+- Preview and render workers validate job-scoped scratch paths, cut durations and source file size before invoking FFmpeg. Final renders also require SHA-256 equality with the staged-source record.
+- Output manifests are constrained to the matching job/render directory and validated for size, checksum format, H.264 codec, approved dimensions, duration and selected platform list.
 - Never delete source recordings automatically.

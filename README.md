@@ -28,7 +28,7 @@ The browser dashboard uses a shared-password login, matching the application aut
 
 ## Repository status
 
-The control plane, ingestion, leased job claiming, verified local source staging, local gameplay analysis, and OpenRouter creative planning are implemented. The creative director proposes a bounded 45- or 60-second edit from compact candidate metadata only. The laptop worker creates short low-resolution source previews on demand; operators review each cut and explicitly approve the saved plan. Approval does not enable rendering: final rendering, verified export upload, and completion notifications remain future milestones.
+The control plane, ingestion, local gameplay analysis, creative planning, source-cut review and explicit human approval are implemented. An initial deterministic FFmpeg renderer now supports one vertical H.264 master export per approved plan, with verified output promotion to shared storage. Final rendering remains disabled by default behind `SAVAGE_RENDERING_ENABLED=false`; enabling it is a deliberate operator action after the laptop output mount is configured. Captions, title cards, music, thumbnails, separate platform encodes and completion notifications remain future work.
 
 See [docs/architecture.md](docs/architecture.md) and [docs/roadmap.md](docs/roadmap.md).
 
@@ -37,7 +37,7 @@ See [docs/architecture.md](docs/architecture.md) and [docs/roadmap.md](docs/road
 GitHub Actions builds and publishes two images to Docker Hub:
 
 - `ikoyski/savage-editor-server` — util-pve control plane and dashboard.
-- `ikoyski/savage-editor-worker` — laptop-side scanner and future rendering worker.
+- `ikoyski/savage-editor-worker` — laptop-side scanner, analyzer, preview worker and approval-gated renderer.
 
 Each successful push to `main` publishes `latest`, `main`, and `sha-<short-commit>` tags. Pull requests build both images for validation without publishing them.
 

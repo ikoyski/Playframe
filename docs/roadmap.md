@@ -15,8 +15,8 @@
 - [x] Worker job claiming with expiring leases and heartbeat recovery.
 - [x] Local SSD scratch-space checks and temporary-copy cleanup on failure.
 - [x] Copy source to scratch; verify source stability, byte count, and SHA-256.
-- [ ] Output upload to shared-pve; verify before completion.
-- [ ] CPU-only render smoke test and NVENC capability test.
+- [x] Promote an approved render to shared-pve output using a staged copy and byte-count/SHA-256 verification before completion.
+- [ ] CPU-only real-footage render smoke test and NVENC hardware capability test.
 - [x] Linux-container worker install path.
 - [ ] Windows-native worker install path.
 
@@ -49,12 +49,16 @@
 
 ## Milestone 5 — Automated editing and rendering
 
-- 9:16 reframing with HUD-safe crop rules.
-- FFmpeg composition and per-clip effects.
-- Captions, title cards, game labels and channel branding.
-- Licensed/user-supplied music and sound-effect library.
-- Separate TikTok and YouTube Shorts export presets.
-- Quality validation and thumbnail generation.
+- [x] Server-side rendering feature gate, disabled by default; only a current approved plan can enter the render queue.
+- [x] Worker verifies the staged source checksum again before rendering.
+- [x] Initial FFmpeg 9:16 H.264 master export with HUD-safe fit over a blurred background and original game audio.
+- [x] Validate export codec, dimensions and duration; verify shared-output copy checksum before promotion and completion.
+- [ ] Real-footage CPU render smoke test and NVENC hardware test on SAM-LAPTOP.
+- [ ] Per-clip effects, transitions and configurable motion treatment.
+- [ ] Captions, title cards, game labels and channel branding.
+- [ ] Licensed/user-supplied music and sound-effect library.
+- [ ] Separate platform-specific TikTok and YouTube Shorts encodes.
+- [ ] Thumbnail generation and visual export review.
 
 ## Milestone 6 — Notifications and operations
 
