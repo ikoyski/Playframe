@@ -42,12 +42,15 @@ The laptop mounts the share and exposes the raw and output locations to its work
 8. Worker hashes the source stream and independently hashes the staged copy. It reports `staged` only after byte count and SHA-256 match. Progress updates renew the lease; expired leases return abandoned staging jobs to the queue.
 9. Analysis extracts sparse frames, FFmpeg scene-change timestamps, audio activity peaks and MLBB UI evidence with Tesseract OCR. Heuristic candidates combine timestamped signals and are stored as structured JSON in SQLite.
 10. When an operator explicitly requests a plan from the dashboard, the control plane sends compact candidate metadata to OpenRouter. The request excludes video, sampled frames, images and audio. OpenRouter returns a strict JSON edit-plan draft; the control plane validates candidate IDs and every source cut range against the original analysis before saving the plan and provider usage metadata in SQLite.
-11. An operator reviews the draft. It is not an approval or a render instruction.
-12. The future deterministic FFmpeg pipeline will execute an approved plan and create platform-specific exports.
-13. The worker will upload exports to output, verify size/checksum, then report completion.
-14. The control plane will emit a durable notification event; Jarvis delivery is optional and retryable.
+11. The operator chooses a 45- or 60-second target. The Creative Director proposes a sequence with 4–18-second cuts, validates every cut against its source candidate window, and constrains total planned runtime to 80–100% of the selected target.
+12. For each proposed cut, the control plane queues a preview request. The laptop worker claims it using its existing authenticated outbound connection, reads only the verified local SSD staging copy, and uses FFmpeg to create a 640×360 low-resolution review proxy. The proxy is uploaded to the control plane (16 MiB maximum); the raw source and full staged recording are never exposed through a browser endpoint.
+13. The dashboard serves each proxy through the authenticated application session. The operator must review every cut and acknowledge each one. Approval is rejected by the API until all proposed cuts have a ready preview and every candidate ID is explicitly acknowledged. A rejected plan must be regenerated before it can be approved.
+14. Review state is persisted separately from the AI plan. Regenerating a plan resets approval and marks older preview requests stale, preventing approval against previews from a different edit.
+15. Approval is a human review record only. It does not create a render job, enable rendering, or publish anything. The future deterministic FFmpeg pipeline will execute only a current approved plan and create platform-specific exports.
+16. The worker will upload final exports to output, verify size/checksum, then report completion.
+17. The control plane will emit a durable notification event; Jarvis delivery is optional and retryable.
 
-The current implementation covers steps 1–10. A `staged` job means only that a verified source copy exists on local scratch. An `analyzed` job has a heuristic candidate report. A saved creative plan is a proposal that still requires human review. None of these states means a video has been rendered or published.
+The current implementation covers steps 1–14. A `staged` job means only that a verified source copy exists on local scratch. An `analyzed` job has a heuristic candidate report. A creative plan remains a proposal until its preview clips are reviewed and the operator approves it. Even an approved plan is not a rendered output; rendering and publishing remain disabled.
 
 ## Game profiles
 
@@ -66,7 +69,9 @@ Detectors produce timestamped evidence and confidence. The AI chooses moments; p
 
 - One active render per laptop by default.
 - No local LLM is required. Do not start, stop, unload or reconfigure the user's existing Ollama service.
-- OpenRouter creative-plan requests contain candidate metadata and short OCR labels only, not entire raw recordings, frames, images or audio. The control plane validates every proposed clip against the saved candidate window before persistence.
+- OpenRouter creative-plan requests contain candidate metadata and short OCR labels only, not entire raw recordings, frames, images or audio. The control plane validates every proposed clip against the saved candidate window and target runtime before persistence.
+- Source-cut previews are rendered on the laptop from its local staged copy, then uploaded as low-resolution proxies. Preview files are served only through the authenticated dashboard; raw footage is never proxied or exposed by the control plane.
+- Preview uploads require the worker bearer token, a live worker lease, the current plan version and an MP4 payload no larger than 16 MiB.
 - Check scratch free space before copying.
 - Prefer NVENC when the installed FFmpeg build and NVIDIA driver expose it; fall back to CPU encoding.
 - Worker reports capabilities (OS, FFmpeg, FFprobe, NVENC availability, free scratch space) to the control plane.
@@ -81,4 +86,6 @@ Detectors produce timestamped evidence and confidence. The AI chooses moments; p
 - Job claims are serialized in SQLite; each active staging job is owned by one worker and protected by an expiring lease.
 - Progress updates renew leases and refresh worker presence. Expired staging leases return to the intake queue; expired analysis leases return to staged on the same worker, because scratch files are machine-local.
 - Worker source paths are resolved beneath the configured raw root; symlinks escaping that root are rejected.
+- Browser preview and approval APIs use the dashboard's authenticated session; worker preview claim/upload APIs require the independent worker bearer token.
+- Preview workers validate job-scoped scratch paths, cut duration and source file size before invoking FFmpeg.
 - Never delete source recordings automatically.
