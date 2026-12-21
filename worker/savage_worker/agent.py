@@ -21,7 +21,7 @@ from .renderer import RenderError, build_render_file, sha256_file
 
 LOG = logging.getLogger("savage-worker")
 VIDEO_EXTENSIONS = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v"}
-AGENT_VERSION = "0.4.0"
+AGENT_VERSION = "0.5.0"
 
 
 class Worker:

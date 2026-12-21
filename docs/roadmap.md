@@ -54,8 +54,10 @@
 - [x] Initial FFmpeg 9:16 H.264 master export with HUD-safe fit over a blurred background and original game audio.
 - [x] Validate export codec, dimensions and duration; verify shared-output copy checksum before promotion and completion.
 - [ ] Real-footage CPU render smoke test and NVENC hardware test on SAM-LAPTOP.
-- [ ] Per-clip effects, transitions and configurable motion treatment.
-- [ ] Captions, title cards, game labels and channel branding.
+- [x] Per-clip clean/punch/cinematic grading and HUD-safe sharpening.
+- [x] Plan-driven caption overlays, SavageEditor label, opening title and closing-card overlay.
+- [x] Whitelisted cut, crossfade, flash, wipe and dip-to-black transitions.
+- [x] Normalize/fade original gameplay audio and crossfade audio at transitions.
 - [ ] Licensed/user-supplied music and sound-effect library.
 - [ ] Separate platform-specific TikTok and YouTube Shorts encodes.
 - [ ] Thumbnail generation and visual export review.

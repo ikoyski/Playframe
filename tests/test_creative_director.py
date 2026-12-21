@@ -93,6 +93,8 @@ def sample_raw_plan():
                 "caption_overlay": "SAVAGE?",
                 "sound_design": "Retain game audio; use a subtle impact accent at the peak.",
                 "transition": "Hard cut into the next beat.",
+                "transition_effect": "cut",
+                "visual_effect": "punch",
             },
             {
                 "candidate_id": "H002",
@@ -106,6 +108,8 @@ def sample_raw_plan():
                 "caption_overlay": "STAY IN THE FIGHT",
                 "sound_design": "Keep original gameplay audio prominent.",
                 "transition": "Short dip to the closing card.",
+                "transition_effect": "dip_to_black",
+                "visual_effect": "clean",
             },
             {
                 "candidate_id": "H003",
@@ -119,6 +123,8 @@ def sample_raw_plan():
                 "caption_overlay": "HAS SLAIN",
                 "sound_design": "Preserve the original game audio.",
                 "transition": "Cut to the closing card.",
+                "transition_effect": "crossfade",
+                "visual_effect": "cinematic",
             },
         ],
         "closing_card": "More moments from the match.",
@@ -169,6 +175,17 @@ class CreativeDirectorValidationTests(unittest.TestCase):
         self.assertTrue(plan["approval_required"])
         self.assertFalse(plan["rendering_enabled"])
         self.assertEqual(plan["hashtags"], ["#MobileLegends", "#MLBB"])
+
+    def test_plan_rejects_unsupported_visual_or_transition_effect(self):
+        raw = sample_raw_plan()
+        raw["clips"][0]["visual_effect"] = "crop_zoom"
+        with self.assertRaisesRegex(CreativeDirectorError, "unsupported visual effect"):
+            validate_edit_plan(raw, sample_report(), ["tiktok"], "1080x1920")
+
+        raw = sample_raw_plan()
+        raw["clips"][0]["transition_effect"] = "run_untrusted_filter"
+        with self.assertRaisesRegex(CreativeDirectorError, "unsupported transition effect"):
+            validate_edit_plan(raw, sample_report(), ["tiktok"], "1080x1920")
 
     def test_plan_respects_45_second_target_runtime(self):
         raw = sample_raw_plan()

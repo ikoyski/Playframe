@@ -10,7 +10,7 @@ from urllib.request import Request, urlopen
 
 
 OPENROUTER_CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
-PLAN_SCHEMA_VERSION = 1
+PLAN_SCHEMA_VERSION = 2
 MAX_PLAN_CLIPS = 6
 MIN_CLIP_SECONDS = 4.0
 MAX_CLIP_SECONDS = 18.0
@@ -43,6 +43,8 @@ PLAN_JSON_SCHEMA: dict[str, Any] = {
                     "caption_overlay": {"type": "string"},
                     "sound_design": {"type": "string"},
                     "transition": {"type": "string"},
+                    "transition_effect": {"type": "string", "enum": ["cut", "crossfade", "flash", "wipe", "dip_to_black"]},
+                    "visual_effect": {"type": "string", "enum": ["clean", "punch", "cinematic"]},
                 },
                 "required": [
                     "candidate_id",
@@ -56,6 +58,8 @@ PLAN_JSON_SCHEMA: dict[str, Any] = {
                     "caption_overlay",
                     "sound_design",
                     "transition",
+                    "transition_effect",
+                    "visual_effect",
                 ],
             },
         },
@@ -225,6 +229,13 @@ def validate_edit_plan(
                 f"Clip {candidate_id} duration must be between {MIN_CLIP_SECONDS:g} and {MAX_CLIP_SECONDS:g} seconds"
             )
 
+        transition_effect = _bounded_text(clip.get("transition_effect"), "transition_effect", 32)
+        visual_effect = _bounded_text(clip.get("visual_effect"), "visual_effect", 32)
+        if transition_effect not in {"cut", "crossfade", "flash", "wipe", "dip_to_black"}:
+            raise CreativeDirectorError("Creative plan contains an unsupported transition effect")
+        if visual_effect not in {"clean", "punch", "cinematic"}:
+            raise CreativeDirectorError("Creative plan contains an unsupported visual effect")
+
         validated_clips.append({
             "candidate_id": candidate_id,
             "order": order_value,
@@ -238,6 +249,8 @@ def validate_edit_plan(
             "caption_overlay": _bounded_text(clip.get("caption_overlay"), "caption_overlay", 180),
             "sound_design": _bounded_text(clip.get("sound_design"), "sound_design", 300),
             "transition": _bounded_text(clip.get("transition"), "transition", 180),
+            "transition_effect": transition_effect,
+            "visual_effect": visual_effect,
             "candidate_confidence": round(
                 max(0.0, min(1.0, _finite_number(candidate.get("confidence", 0.0), "candidate.confidence"))), 3
             ),
@@ -348,7 +361,10 @@ def generate_edit_plan(
         f"The requested total runtime is {target_duration_seconds} seconds. "
         "Prefer 8 to 14 second cuts, using longer holds only when the supplied window supports a sustained moment. "
         "Arrange selected clips in a compelling sequence, not necessarily source order. "
-        "Write a strong opening hook, short readable overlays, restrained sound notes and simple transitions. "
+        "Write a strong opening hook and short readable overlays. For each clip, select visual_effect "
+        "from clean, punch, cinematic and transition_effect from cut, crossfade, flash, wipe, dip_to_black. "
+        "Use clean when evidence is uncertain; use punch sparingly for strong action; never crop gameplay or obscure the HUD. "
+        "Sound-design text is a production note only; preserve source audio and do not request copyrighted music. "
         "Treat this as a DRAFT for a human editor. Do not claim it has been rendered, approved, or published. "
         "Return only the JSON object matching the supplied schema."
     )
@@ -371,6 +387,7 @@ def generate_edit_plan(
             "Do not create a clip from scene-change evidence alone if it has no candidate.",
             "Do not state that an OCR label proves an event happened.",
             "Keep overlays short and avoid covering the gameplay HUD.",
+            "Use only the supported visual_effect and transition_effect enum values in the schema.",
             "This request contains metadata only, not video, frames, images, or audio.",
         ],
     }

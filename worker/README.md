@@ -23,10 +23,12 @@ The worker runs on the Ryzen laptop, initiates outbound requests to the SavageEd
 - Removes the temporary local preview after upload. Raw SMB recordings remain read-only and are never sent to the AI provider or served from the control plane.
 - Polls for final render requests only when `/media/output` is a writable mounted volume. The server independently keeps this queue disabled unless `SAVAGE_RENDERING_ENABLED=true` is explicitly configured.
 - Before rendering, revalidates the job-scoped staged path, source size and SHA-256, then rechecks every approved cut and runtime constraint.
-- Produces one 9:16 H.264 master MP4 using FFmpeg. The full gameplay image is fitted over a blurred background to avoid cropping HUD elements; original game audio is retained. NVENC is tried only when available, with CPU x264 fallback.
+- Produces one 9:16 H.264 master MP4 using FFmpeg. The full gameplay image is fitted over a blurred background to avoid cropping HUD elements; approved clean/punch/cinematic grading, readable text overlays and cut/crossfade/flash/wipe/dip transitions are applied without accepting arbitrary filter commands.
+- Adds the plan title, per-cut caption overlays and a cleaned closing-card suggestion when supplied. Original gameplay audio is loudness-normalized with short fades and transition crossfades; no music or synthetic sound effects are inserted.
+- NVENC is tried only when available, with CPU x264 fallback. The worker image includes DejaVu Sans for deterministic FFmpeg text rendering.
 - Copies the completed export into `.savageeditor-staging/<render_id>` on shared output, verifies the copy's byte count and SHA-256, reports a validated manifest, then promotes it into `<job_id>/<render_id>/`. The server marks completion only after final plan-version and approval checks.
 
-**The first rendering slice creates a single master MP4 only.** Captions, title cards, transitions, music, thumbnails and platform-specific transcodes are not part of this increment. The server-side rendering switch defaults to off; approval alone never queues a render.
+**The creative-effects renderer still creates a single master MP4.** It applies whitelisted visual presets, plan-driven captions, opening/closing text, approved transitions and processing to the original gameplay audio. It does not add music or synthetic sound effects; use only user-supplied/licensed assets in a later increment. Thumbnails and platform-specific transcodes remain future work. The server-side rendering switch defaults to off; approval alone never queues a render.
 
 ## Native run (Windows or Linux)
 

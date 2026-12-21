@@ -32,10 +32,12 @@ class WorkerRendererTests(unittest.TestCase):
                 "target_duration_seconds": 60,
                 "output_resolution": "720x1280",
                 "target_platforms": ["tiktok", "youtube_shorts"],
+                "plan_title": "Savage to the Finish",
+                "closing_card": "GG — FULL RUN IN BIO",
                 "clips": [
-                    {"candidate_id": "H001", "source_start_seconds": 100, "source_end_seconds": 118},
-                    {"candidate_id": "H002", "source_start_seconds": 208, "source_end_seconds": 226},
-                    {"candidate_id": "H003", "source_start_seconds": 310, "source_end_seconds": 322},
+                    {"candidate_id": "H001", "source_start_seconds": 100, "source_end_seconds": 118, "caption_overlay": "SAVAGE?", "visual_effect": "punch", "transition_effect": "cut"},
+                    {"candidate_id": "H002", "source_start_seconds": 208, "source_end_seconds": 226, "caption_overlay": "KEEP THE PRESSURE", "visual_effect": "clean", "transition_effect": "crossfade"},
+                    {"candidate_id": "H003", "source_start_seconds": 310, "source_end_seconds": 322, "caption_overlay": "HAS SLAIN", "visual_effect": "cinematic", "transition_effect": "flash"},
                 ],
             },
         }
@@ -51,9 +53,10 @@ class WorkerRendererTests(unittest.TestCase):
 
     def fake_ffprobe(self, command, **kwargs):
         payload = {
-            "format": {"duration": "48.0"},
+            "format": {"duration": "47.5"},
             "streams": [
-                {"codec_type": "video", "codec_name": "h264", "width": 720, "height": 1280}
+                {"codec_type": "video", "codec_name": "h264", "width": 720, "height": 1280},
+                {"codec_type": "audio", "codec_name": "aac"}
             ],
         }
         return subprocess.CompletedProcess(command, 0, stdout=json.dumps(payload), stderr="")
@@ -67,6 +70,12 @@ class WorkerRendererTests(unittest.TestCase):
         too_long["plan"]["clips"][0]["source_end_seconds"] = 130
         with self.assertRaisesRegex(renderer.RenderError, "between 4 and 18"):
             renderer.validate_render_payload(too_long)
+
+    def test_payload_rejects_unapproved_effect_values(self):
+        unsafe = json.loads(json.dumps(self.payload))
+        unsafe["plan"]["clips"][0]["visual_effect"] = "arbitrary_crop"
+        with self.assertRaisesRegex(renderer.RenderError, "unsupported visual effect"):
+            renderer.validate_render_payload(unsafe)
 
     def test_source_must_still_match_verified_staging_checksum(self):
         resolved = renderer.resolve_verified_source(self.payload, self.scratch)
@@ -83,6 +92,8 @@ class WorkerRendererTests(unittest.TestCase):
 
         def fake_run(command, **kwargs):
             if Path(command[0]).name == "ffprobe":
+                if "-select_streams" in command:
+                    return subprocess.CompletedProcess(command, 0, stdout="1\n", stderr="")
                 return self.fake_ffprobe(command, **kwargs)
             return self.fake_ffmpeg(command, **kwargs)
 
@@ -98,7 +109,8 @@ class WorkerRendererTests(unittest.TestCase):
         self.assertTrue(result["path"].is_file())
         self.assertEqual(result["width"], 720)
         self.assertEqual(result["height"], 1280)
-        self.assertEqual(result["duration_seconds"], 48.0)
+        self.assertEqual(result["duration_seconds"], 47.5)
+        self.assertEqual(result["audio_codec"], "aac")
         self.assertEqual(result["codec"], "h264")
         self.assertEqual(result["platforms"], ["tiktok", "youtube_shorts"])
         self.assertEqual(len(result["sha256"]), 64)
@@ -110,7 +122,10 @@ class WorkerRendererTests(unittest.TestCase):
         self.assertTrue(all("boxblur=18:2" in " ".join(command) for command in ffmpeg_calls[:3]))
         self.assertTrue(all("force_original_aspect_ratio=decrease" in " ".join(command) for command in ffmpeg_calls[:3]))
         self.assertTrue(all("libx264" in command for command in ffmpeg_calls[:3]))
-        self.assertTrue(any("concat" in command for command in ffmpeg_calls))
+        self.assertTrue(any("xfade=transition=fade" in " ".join(command) for command in ffmpeg_calls))
+        self.assertTrue(any("acrossfade" in " ".join(command) for command in ffmpeg_calls))
+        self.assertTrue(any("textfile=" in " ".join(command) for command in ffmpeg_calls[:3]))
+        self.assertTrue(any("loudnorm=I=-16" in " ".join(command) for command in ffmpeg_calls[:3]))
         self.assertTrue(progress)
 
     def test_worker_does_not_claim_render_without_shared_output_mount(self):
@@ -131,6 +146,8 @@ class WorkerRendererTests(unittest.TestCase):
         seen = []
         def fake_run(command, **kwargs):
             if Path(command[0]).name == "ffprobe":
+                if "-select_streams" in command:
+                    return subprocess.CompletedProcess(command, 0, stdout="1\n", stderr="")
                 return self.fake_ffprobe(command, **kwargs)
             seen.append(command)
             if "h264_nvenc" in command:
