@@ -55,8 +55,8 @@ class WorkerRendererTests(unittest.TestCase):
         payload = {
             "format": {"duration": "47.5"},
             "streams": [
-                {"codec_type": "video", "codec_name": "h264", "width": 720, "height": 1280},
-                {"codec_type": "audio", "codec_name": "aac"}
+                {"codec_type": "video", "codec_name": "h264", "width": 720, "height": 1280, "duration": "47.5"},
+                {"codec_type": "audio", "codec_name": "aac", "duration": "47.5"}
             ],
         }
         return subprocess.CompletedProcess(command, 0, stdout=json.dumps(payload), stderr="")
@@ -94,11 +94,11 @@ class WorkerRendererTests(unittest.TestCase):
 
         self.assertIn("[1:v]setpts=PTS-STARTPTS,fps=30,format=yuv420p,settb=AVTB[v1]", graph)
         self.assertIn("[2:v]setpts=PTS-STARTPTS,fps=30,format=yuv420p,settb=AVTB[v2]", graph)
-        self.assertIn("[v0][v1]xfade=", graph)
+        self.assertIn("[v0][v1]concat=n=2:v=1:a=0[vx1]", graph)
         self.assertIn("[vx1][v2]xfade=", graph)
         self.assertIn("[1:a]asetpts=PTS-STARTPTS[a1]", graph)
         self.assertIn("[2:a]asetpts=PTS-STARTPTS[a2]", graph)
-        self.assertIn("[a0][a1]acrossfade=", graph)
+        self.assertIn("[a0][a1]concat=n=2:v=0:a=1[ax1]", graph)
         self.assertIn("[ax1][a2]acrossfade=", graph)
         self.assertEqual(video_label, "vx2")
         self.assertEqual(audio_label, "ax2")
@@ -146,6 +146,30 @@ class WorkerRendererTests(unittest.TestCase):
         self.assertTrue(any("textfile=" in " ".join(command) for command in ffmpeg_calls[:3]))
         self.assertTrue(any("loudnorm=I=-16" in " ".join(command) for command in ffmpeg_calls[:3]))
         self.assertTrue(progress)
+
+    def _render_with_probe_stream_durations(self, video_duration, audio_duration):
+        def fake_run(command, **kwargs):
+            if Path(command[0]).name == "ffprobe":
+                if "-select_streams" in command:
+                    return subprocess.CompletedProcess(command, 0, stdout="1\\n", stderr="")
+                data = json.loads(self.fake_ffprobe(command, **kwargs).stdout)
+                data["streams"][0]["duration"] = str(video_duration)
+                data["streams"][1]["duration"] = str(audio_duration)
+                return subprocess.CompletedProcess(
+                    command, 0, stdout=json.dumps(data), stderr=""
+                )
+            return self.fake_ffmpeg(command, **kwargs)
+
+        with patch.object(renderer.subprocess, "run", side_effect=fake_run):
+            return renderer.build_render_file(self.payload, self.scratch)
+
+    def test_rejects_export_when_video_stream_is_short_even_if_container_is_long(self):
+        with self.assertRaisesRegex(renderer.RenderError, "video stream duration"):
+            self._render_with_probe_stream_durations("33.4", "47.5")
+
+    def test_rejects_export_when_audio_stream_is_short_even_if_container_is_long(self):
+        with self.assertRaisesRegex(renderer.RenderError, "audio stream duration"):
+            self._render_with_probe_stream_durations("47.5", "33.4")
 
     def test_worker_does_not_claim_render_without_shared_output_mount(self):
         from savage_worker import agent
