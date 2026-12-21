@@ -202,6 +202,7 @@ class CreativeReviewTests(unittest.TestCase):
             ),
         )
         self.assertEqual(result["job"]["creative_plan_approval"], "approved")
+        self.assertEqual(result["job"]["creative_plan_reviewed_candidate_ids"], ["H001"])
         self.assertIsNotNone(result["job"]["creative_plan_approved_at"])
         self.assertFalse(result["job"]["creative_plan"]["plan"]["rendering_enabled"])
 
@@ -212,6 +213,15 @@ class CreativeReviewTests(unittest.TestCase):
         )
         self.assertEqual(result["job"]["creative_plan_approval"], "rejected")
         self.assertIsNone(result["job"]["creative_plan_approved_at"])
+        with self.assertRaises(HTTPException) as reapproval:
+            main.update_job_creative_plan_approval(
+                self.job_id,
+                main.CreativePlanApprovalRequest(
+                    decision="approved",
+                    reviewed_candidate_ids=["H001"],
+                ),
+            )
+        self.assertEqual(reapproval.exception.status_code, 409)
 
     def test_regenerating_plan_resets_approval_and_stales_old_previews(self):
         preview = self.request_preview()
@@ -241,6 +251,7 @@ class CreativeReviewTests(unittest.TestCase):
                 result = main.create_job_creative_plan(self.job_id)
 
         self.assertEqual(result["job"]["creative_plan_approval"], "pending")
+        self.assertEqual(result["job"]["creative_plan_reviewed_candidate_ids"], [])
         with main.connect_db() as db:
             status = db.execute(
                 "SELECT status FROM preview_requests WHERE id=?", (preview["id"],)
