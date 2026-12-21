@@ -50,6 +50,8 @@
     .phase-box.is-active strong{color:var(--acid)}
     .phase-box.is-waiting{border-color:rgba(255,159,84,.6);border-left-color:var(--orange);box-shadow:0 0 14px rgba(255,159,84,.08)}
     .phase-box.is-waiting strong{color:var(--orange)}
+    .phase-box.is-complete{border-color:rgba(169,220,138,.65);border-left-color:var(--green);box-shadow:0 0 16px rgba(169,220,138,.09)}
+    .phase-box.is-complete strong{color:var(--green)}
     @keyframes phase-pulse{0%,100%{box-shadow:0 0 0 1px rgba(217,255,96,.06),0 0 12px rgba(217,255,96,.08)}50%{box-shadow:0 0 0 1px rgba(217,255,96,.16),0 0 24px rgba(217,255,96,.2)}}
     @keyframes border-scan{from{background-position:100% 50%}to{background-position:-150% 50%}}
     .pipeline{display:grid;grid-template-columns:repeat(4,1fr);border:1px solid var(--line);background:rgba(25,28,23,.65)}
@@ -264,9 +266,9 @@
         <div class="metric"><span class="metric-label">Staged</span><strong class="metric-value" id="staged">—</strong><span class="metric-note">Source checksum verified</span></div>
         <div class="metric" data-tone="orange"><span class="metric-label">Analyzing</span><strong class="metric-value" id="analyzing">—</strong><span class="metric-note">Extracting gameplay evidence</span></div>
         <div class="metric"><span class="metric-label">Analyzed</span><strong class="metric-value" id="analyzed">—</strong><span class="metric-note">Candidate timeline saved</span></div>
-        <div class="metric"><span class="metric-label">Completed</span><strong class="metric-value" id="completed">—</strong><span class="metric-note">Verified final outputs</span></div>
         <div class="metric" data-tone="orange"><span class="metric-label">Render queue</span><strong class="metric-value" id="render-queue">0</strong><span class="metric-note">Queued / rendering / publishing</span></div>
-        <div class="metric" data-tone="red"><span class="metric-label">Failed</span><strong class="metric-value" id="failed">—</strong><span class="metric-note">Jobs needing attention</span></div>
+        <div class="metric"><span class="metric-label">Rendered</span><strong class="metric-value" id="rendered">0</strong><span class="metric-note">Verified MP4 exports saved</span></div>
+        <div class="metric" data-tone="red"><span class="metric-label">Failures</span><strong class="metric-value" id="failed">—</strong><span class="metric-note">Source or render jobs needing attention</span></div>
       </section>
 
       <section class="content-grid">
@@ -396,7 +398,7 @@
       }
     }
 
-    function renderSystemState(jobs) {
+    function renderSystemState(jobs, counts = {}) {
       const activeStatuses = ["staging","analyzing"];
       const waitingStatuses = ["queued","staged"];
       const activeJobs = jobs.filter(job => activeStatuses.includes(String(job.status || "").toLowerCase()));
@@ -407,8 +409,19 @@
       })).filter(item => item.render);
       const queuedRenders = renderRecords.filter(item => String(item.render.status || "").toLowerCase() === "queued");
       const activeRenders = renderRecords.filter(item => ["rendering","publishing"].includes(String(item.render.status || "").toLowerCase()));
-      const pendingRenders = [...queuedRenders, ...activeRenders];
       const latestRender = activeRenders[0] || queuedRenders[0] || null;
+      const queuedCount = Number(counts.render_queued ?? queuedRenders.length);
+      const renderingCount = Number(counts.rendering ?? activeRenders.filter(item => String(item.render.status || "").toLowerCase() === "rendering").length);
+      const publishingCount = Number(counts.publishing ?? activeRenders.filter(item => String(item.render.status || "").toLowerCase() === "publishing").length);
+      const renderQueueCount = Number(counts.render_queue ?? queuedCount + renderingCount + publishingCount);
+      const hasPendingRenders = renderQueueCount > 0;
+      const hasActiveRenders = renderingCount + publishingCount > 0;
+      const latestJob = jobs.length ? jobs[0] : null;
+      const latestJobRender = latestJob && Array.isArray(latestJob.renders) && latestJob.renders.length
+        ? latestJob.renders[0]
+        : null;
+      const hasCompletedRender = !hasPendingRenders && !activeJobs.length && !waitingJobs.length &&
+        String(latestJobRender && latestJobRender.status || "").toLowerCase() === "completed";
       const box = $("phase-box");
       const label = $("phase-label");
       const title = $("phase-title");
@@ -416,19 +429,20 @@
       const executionStage = $("execution-stage");
       const deliveryStage = $("delivery-stage");
 
-      $("render-queue").textContent = String(pendingRenders.length);
-      box.classList.toggle("is-active", activeRenders.length > 0 || (queuedRenders.length === 0 && activeJobs.length > 0));
-      box.classList.toggle("is-waiting", activeRenders.length === 0 && (queuedRenders.length > 0 || (activeJobs.length === 0 && waitingJobs.length > 0)));
+      $("render-queue").textContent = String(renderQueueCount);
+      box.classList.toggle("is-active", hasActiveRenders || (!hasPendingRenders && activeJobs.length > 0));
+      box.classList.toggle("is-waiting", !hasActiveRenders && (queuedCount > 0 || (!hasPendingRenders && activeJobs.length === 0 && waitingJobs.length > 0)));
+      box.classList.toggle("is-complete", hasCompletedRender);
       executionStage.classList.toggle("is-active", activeJobs.length > 0);
-      deliveryStage.classList.toggle("is-active", activeRenders.length > 0);
-      deliveryStage.classList.toggle("is-waiting-delivery", activeRenders.length === 0 && queuedRenders.length > 0);
+      deliveryStage.classList.toggle("is-active", hasActiveRenders);
+      deliveryStage.classList.toggle("is-waiting-delivery", !hasActiveRenders && queuedCount > 0);
+      deliveryStage.classList.toggle("is-connected", hasCompletedRender);
 
-      if (activeRenders.length || queuedRenders.length) {
-        const publishingCount = activeRenders.filter(item => String(item.render.status || "").toLowerCase() === "publishing").length;
-        const renderingCount = activeRenders.filter(item => String(item.render.status || "").toLowerCase() === "rendering").length;
-        const queuedCount = queuedRenders.length;
-        const currentRender = latestRender.render;
-        const progress = Math.max(0, Math.min(100, Math.round(Number(currentRender.progress) || 0)));
+      if (hasPendingRenders) {
+        const currentRender = latestRender && latestRender.render;
+        const progress = currentRender && ["rendering","publishing"].includes(String(currentRender.status || "").toLowerCase())
+          ? " · " + Math.max(0, Math.min(100, Math.round(Number(currentRender.progress) || 0))) + "% complete"
+          : "";
         const activity = [
           queuedCount ? queuedCount + " queued" : "",
           renderingCount ? renderingCount + " rendering" : "",
@@ -437,8 +451,8 @@
         label.textContent = "Current state";
         title.textContent = publishingCount > 0 ? "04 / PUBLISHING EXPORT" :
           renderingCount > 0 ? "04 / FINAL RENDER" : "04 / RENDER QUEUED";
-        const progressText = activeRenders.length ? " · " + progress + "% complete" : "";
-        description.textContent = activity + progressText + " · " + (currentRender.message || "SAM-LAPTOP render worker");
+        description.textContent = activity + progress + " · " +
+          (currentRender && currentRender.message || "SAM-LAPTOP render worker is processing final exports.");
       } else if (activeJobs.length) {
         const stagingCount = activeJobs.filter(job => String(job.status).toLowerCase() === "staging").length;
         const analyzingCount = activeJobs.filter(job => String(job.status).toLowerCase() === "analyzing").length;
@@ -455,6 +469,15 @@
         description.textContent = waitingJobs.length + (waitingJobs.length === 1
           ? " recording is ready and waiting for the laptop worker."
           : " recordings are ready and waiting for the laptop worker.");
+      } else if (hasCompletedRender) {
+        const manifest = latestJobRender.output_manifest || {};
+        const resolution = manifest.resolution || "MP4";
+        const duration = Number(manifest.duration_seconds || 0);
+        label.textContent = "Current state";
+        title.textContent = "04 / EXPORT VERIFIED";
+        description.textContent = resolution + " export complete" +
+          (duration > 0 ? " · " + duration.toFixed(1) + " sec" : "") +
+          " · " + (latestJobRender.message || "Final video saved to shared storage.");
       } else {
         label.textContent = "Current build phase";
         title.textContent = "04 / CREATIVE DIRECTION";
@@ -805,12 +828,14 @@
         if (!response.ok) throw new Error("Dashboard data unavailable");
         const data = await response.json();
         setServiceStatus(true, "Control plane online");
-        for (const key of ["queued","staging","staged","analyzing","analyzed","completed","failed"]) {
-          $(key).textContent = data.counts[key] || 0;
+        for (const key of ["queued","staging","staged","analyzing","analyzed","render_queue","rendered","failed"]) {
+          const elementId = key === "render_queue" ? "render-queue" : key;
+          $(elementId).textContent = data.counts[key] || 0;
         }
         window.dashboardJobs = data.recent_jobs || [];
+        window.dashboardCounts = data.counts || {};
         renderWorkers(data.workers || []);
-        renderSystemState(data.recent_jobs || []);
+        renderSystemState(data.recent_jobs || [], data.counts || {});
         renderJobs(data.recent_jobs || []);
         renderCandidates(data.recent_jobs || []);
         const settings = data.settings || {};
@@ -1090,10 +1115,7 @@
       const hasActiveJobs = jobs.some(job =>
         activeStatuses.includes(String(job.status || "").toLowerCase())
       );
-      const hasActiveRenders = jobs.some(job =>
-        Array.isArray(job.renders) && job.renders.length > 0 &&
-        renderStatuses.includes(String(job.renders[0].status || "").toLowerCase())
-      );
+      const hasActiveRenders = Number((window.dashboardCounts || {}).render_queue || 0) > 0;
       const videos = Array.from($("creative-plans").querySelectorAll("video"));
       const videoPlaying = videos.some(video => !video.paused);
       if ((hasActiveJobs || hasActiveRenders) && !videoPlaying) refresh();

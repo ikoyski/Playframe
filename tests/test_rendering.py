@@ -154,6 +154,24 @@ class ApprovedRenderingApiTests(unittest.TestCase):
             ),
         )
 
+    def test_dashboard_counts_render_queue_and_verified_exports_separately(self):
+        queued = main.request_job_render(self.job_id)["render"]
+
+        dashboard = main.dashboard_data()
+        self.assertEqual(dashboard["counts"]["render_queue"], 1)
+        self.assertEqual(dashboard["counts"]["rendered"], 0)
+        self.assertNotIn("completed", dashboard["counts"])
+
+        with main.connect_db() as db:
+            db.execute(
+                "UPDATE render_requests SET status='completed', progress=100, completed_at=?, updated_at=? WHERE id=?",
+                (main.utc_now(), main.utc_now(), queued["id"]),
+            )
+
+        dashboard = main.dashboard_data()
+        self.assertEqual(dashboard["counts"]["render_queue"], 0)
+        self.assertEqual(dashboard["counts"]["rendered"], 1)
+
     def test_legacy_approved_plan_must_be_regenerated_for_effects_schema(self):
         legacy = json.loads(json.dumps(self.plan_record))
         legacy["schema_version"] = main.PLAN_SCHEMA_VERSION - 1

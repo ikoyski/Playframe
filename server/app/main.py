@@ -706,10 +706,26 @@ def dashboard_data() -> dict[str, Any]:
     with connect_db() as db:
         stale_before = (datetime.now(timezone.utc) - timedelta(seconds=90)).isoformat()
         db.execute("UPDATE workers SET status = 'offline' WHERE last_seen < ?", (stale_before,))
-        counts = {
+        job_counts = {
             row["status"]: row["count"]
             for row in db.execute("SELECT status, COUNT(*) AS count FROM jobs GROUP BY status")
         }
+        render_counts = {
+            row["status"]: row["count"]
+            for row in db.execute("SELECT status, COUNT(*) AS count FROM render_requests GROUP BY status")
+        }
+        # Source jobs finish at "analyzed"; final video exports have their own lifecycle.
+        counts = {
+            key: value for key, value in job_counts.items() if key != "completed"
+        }
+        counts["render_queued"] = render_counts.get("queued", 0)
+        counts["rendering"] = render_counts.get("rendering", 0)
+        counts["publishing"] = render_counts.get("publishing", 0)
+        counts["render_queue"] = (
+            counts["render_queued"] + counts["rendering"] + counts["publishing"]
+        )
+        counts["rendered"] = render_counts.get("completed", 0)
+        counts["failed"] = job_counts.get("failed", 0) + render_counts.get("failed", 0)
         workers = [
             dict(row)
             for row in db.execute(
