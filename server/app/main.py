@@ -341,6 +341,24 @@ def initialize_database() -> None:
             "UPDATE settings SET value_json=? WHERE key='music_library_folder' AND value_json=?",
             (json.dumps("/mnt/shared-pve/gameplay-channel/music"), json.dumps("/media/music")),
         )
+        # Repair empty legacy storage settings from the server's configured paths.
+        # Keep any non-empty operator-supplied path unchanged.
+        for setting_key, fallback_path in (
+            ("raw_folder", RAW_FOLDER),
+            ("output_folder", OUTPUT_FOLDER),
+        ):
+            stored = db.execute(
+                "SELECT value_json FROM settings WHERE key=?", (setting_key,)
+            ).fetchone()
+            try:
+                current_path = json.loads(stored["value_json"]) if stored else ""
+            except (TypeError, json.JSONDecodeError):
+                current_path = ""
+            if not isinstance(current_path, str) or not current_path.strip():
+                db.execute(
+                    "UPDATE settings SET value_json=? WHERE key=?",
+                    (json.dumps(fallback_path), setting_key),
+                )
 
 
 def jarvis_webhook_configured() -> bool:
