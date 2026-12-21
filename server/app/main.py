@@ -1364,7 +1364,7 @@ def advance_autonomous_workflow(payload: AutonomousAdvanceRequest) -> dict[str, 
                 UPDATE jobs SET autonomous_status='failed', autonomous_error=?,
                     autonomous_claimed_by=NULL, autonomous_lease_expires_at=NULL,
                     message='Autonomous workflow stopped safely', updated_at=?
-                 WHERE id=? AND autonomous_claimed_by=?
+                 WHERE id=? AND (autonomous_claimed_by=? OR autonomous_status='approved_waiting_render')
                 """,
                 (detail[:500], utc_now(), job_id, payload.worker_id),
             )
@@ -1379,7 +1379,7 @@ def advance_autonomous_workflow(payload: AutonomousAdvanceRequest) -> dict[str, 
                 UPDATE jobs SET autonomous_status='failed', autonomous_error=?,
                     autonomous_claimed_by=NULL, autonomous_lease_expires_at=NULL,
                     message='Autonomous workflow stopped safely', updated_at=?
-                 WHERE id=? AND autonomous_claimed_by=?
+                 WHERE id=? AND (autonomous_claimed_by=? OR autonomous_status='approved_waiting_render')
                 """,
                 (detail[:500], utc_now(), job_id, payload.worker_id),
             )
@@ -1941,12 +1941,19 @@ def validate_approved_render_plan(
             segments = music.get("segments") if isinstance(music, dict) else None
             if not isinstance(segments, list) or not segments:
                 raise HTTPException(status_code=409, detail="Autonomous plan has no eligible music selection")
+            if not music.get("enabled"):
+                raise HTTPException(status_code=409, detail="Music is enabled but the autonomous plan has music disabled")
+            seen_music_ids: set[str] = set()
             for segment in segments:
                 if not isinstance(segment, dict):
                     raise HTTPException(status_code=409, detail="Autonomous music selection is invalid")
+                track_id = str(segment.get("track_id") or "")
+                if not track_id or track_id in seen_music_ids:
+                    raise HTTPException(status_code=409, detail="Autonomous music selection repeats or omits a track")
+                seen_music_ids.add(track_id)
                 track = db.execute(
-                    "SELECT * FROM music_tracks WHERE track_id=? AND active=1 AND eligible=1 AND rights_verified=1",
-                    (segment.get("track_id"),),
+                    "SELECT * FROM music_tracks WHERE track_id=? AND active=1 AND eligible=1 AND rights_verified=1 AND preview_ready=1",
+                    (track_id,),
                 ).fetchone()
                 if (
                     not track
@@ -1955,6 +1962,11 @@ def validate_approved_render_plan(
                     or int(track["mtime_ns"]) != int(segment.get("mtime_ns", -1))
                 ):
                     raise HTTPException(status_code=409, detail="Autonomous music track is no longer rights-eligible or has changed")
+                metadata = json.loads(track["metadata_json"])
+                if not set(metadata.get("allowed_platforms", [])).issuperset(plan.get("target_platforms", [])):
+                    raise HTTPException(status_code=409, detail="A selected music license does not cover every selected export platform")
+        elif isinstance(music, dict) and music.get("enabled"):
+            raise HTTPException(status_code=409, detail="Music is disabled in Production settings but the saved plan includes music")
         decision = json.loads(job["creative_plan_machine_decision_json"])
         if decision.get("plan_sha256") != hashlib.sha256(
             json.dumps(record, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
