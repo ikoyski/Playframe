@@ -2783,11 +2783,16 @@ def update_settings(payload: SettingsUpdate) -> dict[str, Any]:
         valid = {"tiktok", "youtube_shorts"}
         if not values["output_profiles"] or not set(values["output_profiles"]).issubset(valid):
             raise HTTPException(status_code=422, detail="Choose TikTok and/or YouTube Shorts")
-    if "music_library_folder" in values:
-        folder = values["music_library_folder"].strip()
-        if not folder:
-            raise HTTPException(status_code=422, detail="Music library folder cannot be empty")
-        values["music_library_folder"] = folder
+    for key, label in (
+        ("raw_folder", "Raw footage directory"),
+        ("output_folder", "Finished exports directory"),
+        ("music_library_folder", "Music library folder"),
+    ):
+        if key in values:
+            folder = values[key].strip()
+            if not folder:
+                raise HTTPException(status_code=422, detail=f"{label} cannot be empty")
+            values[key] = folder
     with connect_db() as db:
         for key, value in values.items():
             db.execute(
