@@ -650,8 +650,8 @@ class Worker:
 
 
     def sync_music_library(self) -> None:
-        if not self.music_dir.is_dir():
-            LOG.warning("Music library is not mounted at %s; catalog sync skipped", self.music_dir)
+        if not self.music_dir.is_dir() or not os.path.ismount(self.music_dir):
+            LOG.warning("Music library mount is unavailable at %s; catalog sync skipped", self.music_dir)
             return
         discovered = build_music_catalog(
             self.music_dir,
