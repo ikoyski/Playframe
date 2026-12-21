@@ -460,7 +460,7 @@ class Worker:
             "-t", f"{duration:.3f}",
             "-map", "0:v:0",
             "-map", "0:a?",
-            "-vf", "scale=640:360:force_original_aspect_ratio=decrease",
+            "-vf", "scale=640:640:force_original_aspect_ratio=decrease",
             "-c:v", "libx264",
             "-preset", "veryfast",
             "-crf", "30",
