@@ -17,11 +17,12 @@ from typing import Any
 import requests
 
 from .analyzer import analyze_video
+from .music_library import build_music_catalog
 from .renderer import RenderError, build_render_file, sha256_file
 
 LOG = logging.getLogger("savage-worker")
 VIDEO_EXTENSIONS = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v"}
-AGENT_VERSION = "0.5.4"
+AGENT_VERSION = "0.6.0"
 
 
 class Worker:
@@ -31,6 +32,7 @@ class Worker:
         self.raw_dir = Path(os.getenv("SAVAGE_RAW_DIR", "./media/raw")).expanduser()
         self.scratch_dir = Path(os.getenv("SAVAGE_SCRATCH_DIR", "./scratch")).expanduser()
         self.output_dir = Path(os.getenv("SAVAGE_OUTPUT_DIR", "/media/output")).expanduser()
+        self.music_dir = Path(os.getenv("SAVAGE_MUSIC_DIR", "/media/music")).expanduser()
         self.scan_interval = max(10, int(os.getenv("SAVAGE_SCAN_INTERVAL", "30")))
         self.stability_seconds = max(10, int(os.getenv("SAVAGE_STABILITY_SECONDS", "45")))
         self.worker_name = os.getenv("SAVAGE_WORKER_NAME", socket.gethostname() + "-renderer")
@@ -647,6 +649,58 @@ class Worker:
                 shutil.rmtree(local_work, ignore_errors=True)
 
 
+    def sync_music_library(self) -> None:
+        if not self.music_dir.is_dir():
+            LOG.warning("Music library is not mounted at %s; catalog sync skipped", self.music_dir)
+            return
+        discovered = build_music_catalog(
+            self.music_dir,
+            self.scratch_dir,
+            ffmpeg=os.getenv("FFMPEG", "ffmpeg"),
+        )
+        tracks = []
+        previews: dict[str, dict[str, Any]] = {}
+        for item in discovered:
+            track = {key: value for key, value in item.items() if key != "preview_path"}
+            tracks.append(track)
+            if item.get("preview_path") and item.get("preview_sha256"):
+                previews[item["track_id"]] = item
+
+        response = self.request(
+            "POST",
+            "/api/music/catalog",
+            json={
+                "worker_id": self.worker_id,
+                "library_folder": str(self.music_dir),
+                "tracks": tracks,
+            },
+            timeout=60,
+        ).json()
+        for track_id in response.get("preview_uploads_needed", []):
+            preview = previews.get(track_id)
+            if not preview:
+                continue
+            preview_path = Path(preview["preview_path"])
+            try:
+                with preview_path.open("rb") as handle:
+                    self.request(
+                        "POST",
+                        f"/api/music/{track_id}/preview",
+                        data=handle,
+                        headers={
+                            "Content-Type": "audio/mpeg",
+                            "X-Preview-SHA256": preview["preview_sha256"],
+                        },
+                        timeout=90,
+                    )
+            except (OSError, requests.RequestException):
+                LOG.exception("Could not upload music preview for track %s", track_id)
+        LOG.info(
+            "Music library synchronized: %s tracks (%s with declared rights)",
+            len(tracks),
+            sum(1 for track in tracks if track.get("rights_verified")),
+        )
+
     def run(self) -> None:
         if not self.token:
             raise RuntimeError("SAVAGE_WORKER_TOKEN is required")
@@ -657,6 +711,7 @@ class Worker:
             try:
                 self.scan()
                 self.heartbeat()
+                self.sync_music_library()
                 self.process_one_render()
                 self.process_one_preview()
                 self.process_one_job()
