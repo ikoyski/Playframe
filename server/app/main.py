@@ -284,6 +284,12 @@ def initialize_database() -> None:
             "UPDATE settings SET value_json=? WHERE key='target_duration' AND value_json=?",
             (json.dumps("60"), json.dumps("auto")),
         )
+        # Preserve an operator's custom path, but migrate the original placeholder
+        # to the selected shared music folder on existing installations.
+        db.execute(
+            "UPDATE settings SET value_json=? WHERE key='music_library_folder' AND value_json=?",
+            (json.dumps("/mnt/shared-pve/gameplay-channel/music"), json.dumps("/media/music")),
+        )
 
 
 @app.on_event("startup")
@@ -713,7 +719,7 @@ def serialize_music_track(row: sqlite3.Row) -> dict[str, Any]:
 
 def read_music_catalog(db: sqlite3.Connection) -> dict[str, Any]:
     rows = db.execute(
-        "SELECT * FROM music_tracks WHERE active=1 ORDER BY title COLLATE NOCASE, artist COLLATE NOCASE"
+        "SELECT * FROM music_tracks WHERE active=1 ORDER BY relative_path COLLATE NOCASE"
     ).fetchall()
     tracks = [serialize_music_track(row) for row in rows]
     return {
