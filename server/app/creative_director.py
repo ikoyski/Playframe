@@ -327,6 +327,59 @@ def _extract_message_content(response_payload: dict[str, Any]) -> str:
     raise CreativeDirectorError("OpenRouter returned an empty creative plan")
 
 
+
+def _parse_json_object(content: str, finish_reason: Any = None) -> dict[str, Any]:
+    """Parse a model JSON object while tolerating harmless prose or Markdown wrappers."""
+    reason = str(finish_reason or "").strip().lower()
+    if reason in {"length", "max_tokens"}:
+        raise CreativeDirectorError(
+            "OpenRouter truncated the creative plan at its completion-token limit; retry with a larger output budget"
+        )
+
+    text = content.strip()
+    if not text:
+        raise CreativeDirectorError("OpenRouter returned an empty creative plan")
+
+    candidates = [text]
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if lines and lines[0].lstrip().startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip().startswith("```"):
+            lines = lines[:-1]
+        fenced_content = "\n".join(lines).strip()
+        if fenced_content and fenced_content not in candidates:
+            candidates.insert(0, fenced_content)
+
+    decoder = json.JSONDecoder()
+    for candidate in candidates:
+        try:
+            parsed = json.loads(candidate)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, dict):
+            return parsed
+        if parsed is not None:
+            raise CreativeDirectorError("OpenRouter returned JSON, but the creative plan was not an object")
+
+        # Some endpoints prepend a short explanation despite json_schema mode.
+        # Decode the first complete object; the strict plan validator still
+        # checks every required field and all source/effect constraints.
+        for index, character in enumerate(candidate):
+            if character != "{":
+                continue
+            try:
+                parsed, _end = decoder.raw_decode(candidate[index:])
+            except json.JSONDecodeError:
+                continue
+            if isinstance(parsed, dict):
+                return parsed
+
+    suffix = f" (finish_reason={reason})" if reason else ""
+    raise CreativeDirectorError(
+        "OpenRouter response did not contain a complete JSON object" + suffix
+    )
+
 def generate_edit_plan(
     api_key: str,
     model: str,
@@ -394,7 +447,7 @@ def generate_edit_plan(
     request_body = {
         "model": model or "openrouter/auto",
         "temperature": 0.2,
-        "max_tokens": 3500,
+        "max_tokens": 6000,
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
@@ -408,6 +461,7 @@ def generate_edit_plan(
             },
         },
         "provider": {"require_parameters": True},
+        "plugins": [{"id": "response-healing"}],
     }
     request = Request(
         OPENROUTER_CHAT_URL,
@@ -435,10 +489,9 @@ def generate_edit_plan(
         raise CreativeDirectorError("OpenRouter returned an unreadable response") from exc
 
     content = _extract_message_content(response_payload)
-    try:
-        raw_plan = json.loads(content)
-    except json.JSONDecodeError as exc:
-        raise CreativeDirectorError("OpenRouter response was not valid JSON") from exc
+    first_choice = response_payload["choices"][0]
+    finish_reason = first_choice.get("finish_reason") if isinstance(first_choice, dict) else None
+    raw_plan = _parse_json_object(content, finish_reason=finish_reason)
 
     validated_plan = validate_edit_plan(
         raw_plan,
