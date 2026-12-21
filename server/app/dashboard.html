@@ -610,7 +610,7 @@
         const approval = job.creative_plan_approval || "pending";
         const machineDecision = job.creative_plan_machine_decision || null;
         const machineApproved = !!(machineDecision && machineDecision.decision === "approved"
-          && job.autonomous_status !== "failed");
+          && machineDecision.plan_updated_at === job.creative_plan_updated_at);
         const autoMode = settings.production_mode === "autonomous";
         const autonomousStatus = String(job.autonomous_status || "idle").replaceAll("_", " ");
         const musicSegments = plan && plan.music_selection && Array.isArray(plan.music_selection.segments)
@@ -643,6 +643,7 @@
           ? "Regenerate / older policy"
           : machineApproved
             ? (job.autonomous_status === "completed" ? "Autonomous / export verified"
+              : job.autonomous_status === "failed" ? "Autonomous / needs attention"
               : job.autonomous_status === "rendering" ? "Autonomous / rendering"
               : job.autonomous_status === "render_queued" ? "Autonomous / queued"
               : settings.rendering_enabled ? "Machine approved / render enabled" : "Machine approved / render locked")
