@@ -198,6 +198,21 @@
     .creative-empty{padding:22px;text-align:center;color:var(--muted);font-size:11px;line-height:1.6}
     .creative-empty strong{display:block;margin-bottom:5px;color:var(--text)}
     .settings-panel{margin-top:18px}
+    .music-panel{margin-top:18px}
+    .music-summary{padding:13px 18px;border-bottom:1px solid var(--line);color:var(--muted);font:10px var(--mono);letter-spacing:.04em}
+    .music-track-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0}
+    .music-track{padding:17px 18px;border-bottom:1px solid var(--line-soft);min-width:0}
+    .music-track:nth-child(odd){border-right:1px solid var(--line-soft)}
+    .music-track-head{display:flex;justify-content:space-between;gap:12px;align-items:flex-start}
+    .music-track-title{font-size:14px;font-weight:700;color:var(--text);overflow-wrap:anywhere}
+    .music-track-artist{margin-top:4px;color:var(--muted);font-size:11px}
+    .music-track-badges{display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end}
+    .music-badge{padding:4px 6px;border:1px solid var(--line);border-radius:3px;color:var(--muted);font:9px var(--mono);white-space:nowrap}
+    .music-badge.eligible{border-color:rgba(121,205,158,.45);color:var(--good)}
+    .music-track-meta{margin-top:10px;color:var(--muted);font-size:10px;line-height:1.65;overflow-wrap:anywhere}
+    .music-track audio{display:block;width:100%;height:34px;margin-top:12px}
+    .music-track-note{margin-top:8px;color:var(--muted);font-size:10px;line-height:1.55;overflow-wrap:anywhere}
+    .music-empty{padding:24px 18px;color:var(--muted);font-size:12px}
     .settings-body{display:grid;grid-template-columns:1fr 1fr;gap:0}
     .settings-column{padding:20px;border-right:1px solid var(--line)}
     .settings-column:last-child{border-right:0}
@@ -356,6 +371,15 @@
             <div class="settings-actions"><button class="primary-button" type="submit">Save configuration</button><span class="save-status" id="save-status" role="status"></span></div>
           </div>
         </form>
+      </section>
+
+      <section class="panel music-panel">
+        <div class="panel-head">
+          <div><p class="panel-kicker">Audio assets / usage rights</p><h2>Music library</h2><p class="panel-description">Tracks discovered by the laptop worker. Only entries with complete, explicitly verified usage-rights metadata can be selected for an export.</p></div>
+          <span class="count-tag" id="music-track-count">0 TRACKS</span>
+        </div>
+        <div class="music-summary" id="music-summary">Waiting for the laptop worker to scan /media/music.</div>
+        <div class="music-track-list" id="music-track-list"><div class="music-empty">No tracks discovered yet. Add audio files and a matching .json rights sidecar to the shared music folder.</div></div>
       </section>
 
       <footer class="footnote">
@@ -821,6 +845,50 @@
         '<div class="integration-row"><span>Final rendering</span><span class="integration-state ' + (settings.rendering_enabled ? "ready" : "") + '">' + rendering + '</span></div>';
     }
 
+    function renderMusicLibrary(catalog) {
+      const tracks = Array.isArray(catalog.tracks) ? catalog.tracks : [];
+      $("music-track-count").textContent = tracks.length + " TRACKS";
+      $("music-summary").textContent =
+        Number(catalog.eligible || 0) + " rights-cleared · " +
+        Number(catalog.preview_ready || 0) + " previews ready · " +
+        tracks.length + " discovered. “Verified” reflects the rights declaration in the sidecar; it is not an independent legal certification.";
+      if (!tracks.length) {
+        $("music-track-list").innerHTML = '<div class="music-empty">No tracks discovered. Confirm the laptop worker has the shared music mount, then add audio files and matching .json sidecars.</div>';
+        return;
+      }
+      $("music-track-list").innerHTML = tracks.map(track => {
+        const moods = Array.isArray(track.mood) ? track.mood.join(", ") : "";
+        const platforms = Array.isArray(track.allowed_platforms) ? track.allowed_platforms.join(", ") : "";
+        const rightsBadge = track.rights_verified
+          ? '<span class="music-badge">RIGHTS DECLARED VERIFIED</span>'
+          : '<span class="music-badge">UNVERIFIED</span>';
+        const eligibleBadge = track.eligible
+          ? '<span class="music-badge eligible">ELIGIBLE</span>'
+          : '<span class="music-badge">NOT ELIGIBLE</span>';
+        const preview = track.preview_ready
+          ? '<audio controls preload="none" src="/api/music/' + encodeURIComponent(track.track_id) + '/preview"></audio>'
+          : '<div class="music-track-note">Preview unavailable' + (track.preview_error ? ': ' + esc(track.preview_error) : '') + '</div>';
+        const license = track.license_name
+          ? esc(track.license_name) + ' · ' + esc(track.rights_holder || 'Rights holder not supplied')
+          : 'No license metadata supplied';
+        const attribution = track.attribution ? 'Attribution: ' + esc(track.attribution) : 'Attribution statement missing';
+        const errors = [track.metadata_error, (!track.metadata_error && !track.eligible ? 'Rights declaration is incomplete or does not permit commercial use on a supported platform.' : '')]
+          .filter(Boolean).map(esc).join(' ');
+        return '<article class="music-track">' +
+          '<div class="music-track-head"><div><div class="music-track-title">' + esc(track.title || 'Untitled track') + '</div><div class="music-track-artist">' + esc(track.artist || 'Unknown artist') + '</div></div>' +
+          '<div class="music-track-badges">' + rightsBadge + eligibleBadge + '</div></div>' +
+          '<div class="music-track-meta">' +
+          (track.genre ? 'Genre: ' + esc(track.genre) + ' · ' : '') +
+          (moods ? 'Mood: ' + esc(moods) + ' · ' : '') +
+          (track.bpm ? 'BPM: ' + esc(track.bpm) + ' · ' : '') +
+          'Platforms: ' + esc(platforms || 'none declared') + '<br>' +
+          'License: ' + license + '<br>' + attribution +
+          (track.license_url ? '<br>License reference: ' + esc(track.license_url) : '') +
+          (errors ? '<br><span class="music-track-note">' + errors + '</span>' : '') +
+          '</div>' + preview + '</article>';
+      }).join('');
+    }
+
     let refreshInFlight = false;
     async function refresh() {
       if (refreshInFlight) return;
@@ -839,6 +907,7 @@
         window.dashboardJobs = data.recent_jobs || [];
         window.dashboardCounts = data.counts || {};
         renderWorkers(data.workers || []);
+        renderMusicLibrary(data.music_library || {});
         renderSystemState(data.recent_jobs || [], data.counts || {});
         renderJobs(data.recent_jobs || []);
         renderCandidates(data.recent_jobs || []);
@@ -851,7 +920,7 @@
         $("duration").value = settings.target_duration || "60";
         $("production-mode").value = settings.production_mode || "assisted";
         $("music-enabled").checked = settings.music_enabled !== false;
-        $("music-library-folder").value = settings.music_library_folder || "/media/music";
+        $("music-library-folder").value = settings.music_library_folder || "/mnt/shared-pve/gameplay-channel/music";
         $("music-selection-count").value = String(settings.music_selection_count || 3);
         const profiles = settings.output_profiles || ["tiktok","youtube_shorts"];
         $("profile-tiktok").checked = profiles.includes("tiktok");
