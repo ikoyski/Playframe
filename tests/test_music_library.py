@@ -185,6 +185,20 @@ class MusicLibraryScannerTests(unittest.TestCase):
         self.assertEqual(metadata["allowed_platforms"], ["tiktok"])
         self.assertIsNone(metadata["metadata_error"])
 
+    def test_blank_sidecar_title_falls_back_to_audio_filename(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            audio = Path(temp_dir) / "boss-fight.mp3"
+            audio.write_bytes(b"audio")
+            Path(str(audio) + ".json").write_text(json.dumps({
+                "schema_version": 1,
+                "title": "   ",
+                "artist": "",
+                "rights": {},
+            }), encoding="utf-8")
+            metadata = music_library.read_track_metadata(audio)
+        self.assertEqual(metadata["title"], "boss-fight")
+        self.assertEqual(metadata["artist"], "Unknown artist")
+
     def test_scanner_creates_preview_and_uses_relative_track_identity(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir) / "music"
