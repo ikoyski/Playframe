@@ -40,10 +40,18 @@
     h1{margin:0;font-size:clamp(34px,5vw,58px);line-height:.98;letter-spacing:-.065em;font-weight:830}
     h1 span{color:var(--acid)}
     .intro-copy{max-width:540px;margin:15px 0 0;color:var(--muted);font-size:14px;line-height:1.65}
-    .phase-box{min-width:230px;padding:16px 18px;border:1px solid var(--line);border-left:2px solid var(--acid);background:rgba(25,28,23,.75)}
+    .phase-box{position:relative;overflow:hidden;min-width:230px;padding:16px 18px;border:1px solid var(--line);border-left:2px solid var(--acid);background:rgba(25,28,23,.75)}
+    .phase-box > *{position:relative;z-index:1}
     .phase-box .phase-label{display:block;color:var(--dim);font:9px var(--mono);letter-spacing:.16em;text-transform:uppercase}
     .phase-box strong{display:block;margin:8px 0;color:var(--acid);font:700 15px var(--mono);letter-spacing:.04em}
     .phase-box p{margin:0;color:var(--muted);font-size:11px;line-height:1.5}
+    .phase-box.is-active{border-color:rgba(217,255,96,.8);box-shadow:0 0 0 1px rgba(217,255,96,.08),0 0 20px rgba(217,255,96,.13);animation:phase-pulse 2.4s ease-in-out infinite}
+    .phase-box.is-active:after{content:"";position:absolute;z-index:0;inset:0;border:1px solid transparent;background:linear-gradient(110deg,transparent 25%,rgba(217,255,96,.95) 50%,transparent 75%) border-box;background-size:250% 100%;-webkit-mask:linear-gradient(#fff 0 0) padding-box,-webkit-linear-gradient(#fff 0 0);-webkit-mask-composite:xor;mask:linear-gradient(#fff 0 0) padding-box,linear-gradient(#fff 0 0);mask-composite:exclude;animation:border-scan 2.6s linear infinite;pointer-events:none}
+    .phase-box.is-active strong{color:var(--acid)}
+    .phase-box.is-waiting{border-color:rgba(255,159,84,.6);border-left-color:var(--orange);box-shadow:0 0 14px rgba(255,159,84,.08)}
+    .phase-box.is-waiting strong{color:var(--orange)}
+    @keyframes phase-pulse{0%,100%{box-shadow:0 0 0 1px rgba(217,255,96,.06),0 0 12px rgba(217,255,96,.08)}50%{box-shadow:0 0 0 1px rgba(217,255,96,.16),0 0 24px rgba(217,255,96,.2)}}
+    @keyframes border-scan{from{background-position:100% 50%}to{background-position:-150% 50%}}
     .pipeline{display:grid;grid-template-columns:repeat(4,1fr);border:1px solid var(--line);background:rgba(25,28,23,.65)}
     .stage{position:relative;min-height:87px;padding:17px 20px;border-right:1px solid var(--line)}
     .stage:last-child{border-right:0}
@@ -54,6 +62,8 @@
     .stage.is-connected{box-shadow:inset 0 2px 0 var(--green)}
     .stage.is-connected .stage-index{color:var(--green)}
     .stage.is-waiting{box-shadow:inset 0 2px 0 var(--line)}
+    .stage.is-active{overflow:hidden;background:rgba(217,255,96,.035);box-shadow:inset 0 2px 0 var(--acid),0 0 18px rgba(217,255,96,.1)}
+    .stage.is-active .stage-index,.stage.is-active .stage-name{color:var(--acid)}
     .metrics{display:grid;grid-template-columns:repeat(7,1fr);margin:27px 0 34px;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
     .metric{position:relative;padding:19px 22px 17px 0;border-right:1px solid var(--line-soft)}
     .metric:not(:first-child){padding-left:22px}
@@ -91,6 +101,11 @@
     .status-tag.analyzing{border-color:#526a32;color:var(--acid)}.status-tag.analyzing:before{background:var(--acid)}
     .status-tag.analyzed{border-color:#466145;color:var(--green)}.status-tag.analyzed:before{background:var(--green)}
     .status-tag.failed{border-color:#71433f;color:#ff9a92}.status-tag.failed:before{background:var(--red)}
+    .status-tag.is-active{border-color:#91a94a;color:var(--acid);box-shadow:inset 0 0 10px rgba(217,255,96,.06),0 0 9px rgba(217,255,96,.1)}
+    .status-tag.is-active:before{background:var(--acid);box-shadow:0 0 8px var(--acid);animation:status-dot-pulse 1.4s ease-in-out infinite}
+    .status-tag.is-waiting{border-color:#655438;color:#e9c38c}
+    .status-tag.is-waiting:before{background:var(--orange);box-shadow:0 0 6px rgba(255,159,84,.5)}
+    @keyframes status-dot-pulse{0%,100%{opacity:.55;box-shadow:0 0 3px var(--acid)}50%{opacity:1;box-shadow:0 0 10px var(--acid)}}
     .empty-state{padding:34px 22px;text-align:center}
     .empty-icon{width:42px;height:42px;margin:0 auto 13px;display:grid;place-items:center;border:1px solid var(--line);color:var(--acid);font:20px var(--mono)}
     .empty-state strong{display:block;margin-bottom:6px;font-size:12px}
@@ -198,7 +213,7 @@
     .footnote strong{color:var(--muted);font-weight:500}
     @media(max-width:900px){.shell{padding:0 22px 32px}.content-grid{grid-template-columns:1fr}.intro{align-items:flex-start;flex-direction:column}.phase-box{width:100%}}
     @media(max-width:620px){.shell{padding:0 15px 26px}.topbar{height:66px}.system-indicator{font-size:8px;padding:7px}.top-actions{gap:6px}.quiet-button{padding:8px;font-size:9px}.intro{padding:34px 0 23px}h1{font-size:40px}.pipeline{grid-template-columns:1fr 1fr}.stage:nth-child(2){border-right:0}.stage:nth-child(-n+2){border-bottom:1px solid var(--line)}.metrics{grid-template-columns:1fr 1fr}.metric{padding:15px 12px 14px 0}.metric:not(:first-child){padding-left:12px}.metric:nth-child(2n){border-right:0}.metric:nth-child(n+3){border-top:1px solid var(--line-soft)}.metric-value{font-size:29px}.settings-body{grid-template-columns:1fr}.settings-column{border-right:0;border-bottom:1px solid var(--line)}.settings-column:last-child{border-bottom:0}.creative-clip-grid,.creative-plan-footer{grid-template-columns:1fr}.creative-job-head{align-items:flex-start;flex-direction:column}.creative-actions{justify-content:flex-start}.footnote{flex-direction:column;gap:7px}}
-    @media(prefers-reduced-motion:reduce){*,*:before,*:after{transition:none!important;scroll-behavior:auto!important}}
+    @media(prefers-reduced-motion:reduce){*,*:before,*:after{transition:none!important;scroll-behavior:auto!important;animation:none!important}}
   </style>
 </head>
 <body>
@@ -222,10 +237,10 @@
           <h1>Production floor<span>.</span></h1>
           <p class="intro-copy">A clear view of what has entered the system, which renderers are connected, and where finished edits will land.</p>
         </div>
-        <div class="phase-box">
-          <span class="phase-label">Current build phase</span>
-          <strong>04 / CREATIVE DIRECTION</strong>
-          <p>OpenRouter proposes grounded cuts and supported effects. The laptop worker renders captions, transitions and audio treatment after explicit human approval.</p>
+        <div class="phase-box" id="phase-box" role="status" aria-live="polite">
+          <span class="phase-label" id="phase-label">Current build phase</span>
+          <strong id="phase-title">04 / CREATIVE DIRECTION</strong>
+          <p id="phase-description">OpenRouter proposes grounded cuts and supported effects. The laptop worker renders captions, transitions and audio treatment after explicit human approval.</p>
         </div>
       </section>
 
@@ -365,6 +380,44 @@
       }
     }
 
+    function renderSystemState(jobs) {
+      const activeStatuses = ["staging","analyzing"];
+      const waitingStatuses = ["queued","staged"];
+      const activeJobs = jobs.filter(job => activeStatuses.includes(String(job.status || "").toLowerCase()));
+      const waitingJobs = jobs.filter(job => waitingStatuses.includes(String(job.status || "").toLowerCase()));
+      const box = $("phase-box");
+      const label = $("phase-label");
+      const title = $("phase-title");
+      const description = $("phase-description");
+      const executionStage = $("execution-stage");
+
+      box.classList.toggle("is-active", activeJobs.length > 0);
+      box.classList.toggle("is-waiting", activeJobs.length === 0 && waitingJobs.length > 0);
+      executionStage.classList.toggle("is-active", activeJobs.length > 0);
+
+      if (activeJobs.length) {
+        const stagingCount = activeJobs.filter(job => String(job.status).toLowerCase() === "staging").length;
+        const analyzingCount = activeJobs.filter(job => String(job.status).toLowerCase() === "analyzing").length;
+        label.textContent = "Current state";
+        title.textContent = analyzingCount > 0 ? "03 / LOCAL ANALYSIS" : "02 / STAGING FOOTAGE";
+        const activity = [
+          stagingCount ? stagingCount + " staging" : "",
+          analyzingCount ? analyzingCount + " analyzing" : ""
+        ].filter(Boolean).join(" · ");
+        description.textContent = activity + " · Laptop worker is processing the source recordings.";
+      } else if (waitingJobs.length) {
+        label.textContent = "Current state";
+        title.textContent = "03 / QUEUED FOR WORKER";
+        description.textContent = waitingJobs.length + (waitingJobs.length === 1
+          ? " recording is ready and waiting for the laptop worker."
+          : " recordings are ready and waiting for the laptop worker.");
+      } else {
+        label.textContent = "Current build phase";
+        title.textContent = "04 / CREATIVE DIRECTION";
+        description.textContent = "OpenRouter proposes grounded cuts and supported effects. The laptop worker renders captions, transitions and audio treatment after explicit human approval.";
+      }
+    }
+
     function renderWorkers(workers) {
       const onlineCount = workers.filter(worker => worker.status === "online").length;
       renderExecutionStage(workers);
@@ -392,6 +445,9 @@
         const status = String(job.status || "queued").toLowerCase();
         const report = job.analysis_report || {};
         const candidateTotal = Number(report.candidate_count || (report.candidates || []).length || 0);
+        const activityClass = ["staging","analyzing"].includes(status)
+          ? " is-active"
+          : ["queued","staged"].includes(status) ? " is-waiting" : "";
         const statusLabel = status === "staging"
           ? "staging " + Math.round(Number(job.progress) || 0) + "%"
           : status === "staged" ? "staged · verified"
@@ -401,7 +457,7 @@
         const source = String(job.source_path || "");
         const parts = source.split(/[\\/]/);
         const fileName = parts.pop() || source;
-        return '<tr><td><span class="source-name" title="' + esc(source) + '">' + esc(fileName) + '</span><span class="source-sub">' + esc(source) + '</span></td><td><span class="game-tag">' + esc(prettyGame(job.game_profile)) + '</span></td><td><span class="status-tag ' + esc(status) + '">' + esc(statusLabel) + '</span></td><td>' + esc(formatDate(job.created_at)) + '</td></tr>';
+        return '<tr><td><span class="source-name" title="' + esc(source) + '">' + esc(fileName) + '</span><span class="source-sub">' + esc(source) + '</span></td><td><span class="game-tag">' + esc(prettyGame(job.game_profile)) + '</span></td><td><span class="status-tag ' + esc(status) + activityClass + '">' + esc(statusLabel) + '</span></td><td>' + esc(formatDate(job.created_at)) + '</td></tr>';
       }).join("");
     }
 
@@ -634,7 +690,10 @@
         '<div class="integration-row"><span>Final rendering</span><span class="integration-state ' + (settings.rendering_enabled ? "ready" : "") + '">' + rendering + '</span></div>';
     }
 
+    let refreshInFlight = false;
     async function refresh() {
+      if (refreshInFlight) return;
+      refreshInFlight = true;
       $("refresh-button").disabled = true;
       try {
         const response = await fetch("/api/dashboard", {cache:"no-store"});
@@ -647,6 +706,7 @@
         }
         window.dashboardJobs = data.recent_jobs || [];
         renderWorkers(data.workers || []);
+        renderSystemState(data.recent_jobs || []);
         renderJobs(data.recent_jobs || []);
         renderCandidates(data.recent_jobs || []);
         const settings = data.settings || {};
@@ -663,6 +723,7 @@
       } catch (error) {
         setServiceStatus(false, "API unavailable");
       } finally {
+        refreshInFlight = false;
         $("refresh-button").disabled = false;
       }
     }
@@ -917,6 +978,15 @@
     });
 
     refresh();
+    window.setInterval(() => {
+      const activeStatuses = ["queued","staging","staged","analyzing"];
+      const hasActiveJobs = (window.dashboardJobs || []).some(job =>
+        activeStatuses.includes(String(job.status || "").toLowerCase())
+      );
+      const videos = Array.from($("creative-plans").querySelectorAll("video"));
+      const videoPlaying = videos.some(video => !video.paused);
+      if (hasActiveJobs && !videoPlaying) refresh();
+    }, 4000);
     window.setInterval(() => {
       const videos = Array.from($("creative-plans").querySelectorAll("video"));
       if (!videos.some(video => !video.paused)) refresh();
