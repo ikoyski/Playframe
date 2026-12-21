@@ -347,7 +347,7 @@ def _parse_json_object(content: str, finish_reason: Any = None) -> dict[str, Any
             lines = lines[1:]
         if lines and lines[-1].strip().startswith("```"):
             lines = lines[:-1]
-        fenced_content = "\\n".join(lines).strip()
+        fenced_content = "\n".join(lines).strip()
         if fenced_content and fenced_content not in candidates:
             candidates.insert(0, fenced_content)
 
