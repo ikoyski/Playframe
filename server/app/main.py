@@ -1365,7 +1365,7 @@ def _autonomous_music_selection(
             "No rights-eligible music tracks cover all selected export platforms"
         )
     try:
-        total_duration = float(plan["total_source_duration_seconds"])
+        total_duration = float(plan.get("total_edit_duration_seconds", plan.get("total_source_duration_seconds")))
     except (KeyError, TypeError, ValueError):
         return {"enabled": True, "segments": [], "selection_method": "autonomous_mood_match"}, (
             "Creative plan does not contain a valid target duration for music placement"
@@ -1521,6 +1521,16 @@ def advance_autonomous_workflow(payload: AutonomousAdvanceRequest) -> dict[str, 
                 plan_record["plan"]["music_selection"] = music_selection
                 if music_error:
                     raise CreativeDirectorError(music_error)
+                # The plan enters the database only after all machine checks below pass.
+                plan_record["plan"]["approval_mode"] = "autonomous_machine"
+                plan_record["plan"]["human_approval_required"] = False
+                plan_record["plan"]["approval_required"] = False
+                plan_record["plan"]["approval_status"] = "machine_approved"
+                approval_notes = plan_record["plan"].setdefault("review_notes", [])
+                approval_notes.append(
+                    "Machine approval was recorded separately from human review. "
+                    "Final rendering remains controlled by the server safety lock."
+                )
                 plan_json = json.dumps(plan_record, ensure_ascii=False, separators=(",", ":"))
                 plan_updated_at = utc_now()
                 plan_digest = hashlib.sha256(plan_json.encode("utf-8")).hexdigest()
@@ -1536,6 +1546,7 @@ def advance_autonomous_workflow(payload: AutonomousAdvanceRequest) -> dict[str, 
                         "schema_validated": True,
                         "candidate_timecodes_grounded": True,
                         "runtime_policy_validated": True,
+                        "evidence_quality_validated": True,
                         "music_rights_eligible": not music_selection.get("enabled") or bool(music_selection.get("segments")),
                         "human_review_bypassed": True,
                     },
