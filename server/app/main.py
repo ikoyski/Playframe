@@ -2516,6 +2516,16 @@ def finalize_render_output(render_id: str, payload: WorkerRenderFinalizeRequest)
         raise HTTPException(status_code=409, detail=stale_detail)
     if result is None:
         raise HTTPException(status_code=500, detail="Render output could not be finalized")
+    manifest = json.loads(row["output_manifest_json"] or "{}")
+    enqueue_jarvis_notification(
+        event_id=f"savageeditor:{row['job_id']}:{render_id}:completed",
+        status="completed",
+        title="SavageEditor export ready",
+        text="Your SavageEditor export is ready.",
+        job_id=row["job_id"],
+        render_id=render_id,
+        output_file=manifest.get("output_file"),
+    )
     return result
 
 
@@ -2543,7 +2553,16 @@ def fail_render_request(render_id: str, payload: WorkerRenderFailureRequest) -> 
                 "UPDATE jobs SET autonomous_status='failed', autonomous_error=?, message='Autonomous render failed', updated_at=? WHERE id=?",
                 (payload.error[:500], now, row["job_id"]),
             )
-        return {"id": render_id, "status": "failed"}
+        result = {"id": render_id, "status": "failed"}
+    enqueue_jarvis_notification(
+        event_id=f"savageeditor:{row['job_id']}:{render_id}:failed",
+        status="failed",
+        title="SavageEditor render failed",
+        text="SavageEditor could not complete an export. Check the dashboard for the failure details.",
+        job_id=row["job_id"],
+        render_id=render_id,
+    )
+    return result
 
 
 @app.post("/api/jobs/{job_id}/render")
