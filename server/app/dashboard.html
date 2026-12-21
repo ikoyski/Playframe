@@ -217,7 +217,7 @@
         <div class="phase-box">
           <span class="phase-label">Current build phase</span>
           <strong>04 / CREATIVE DIRECTION</strong>
-          <p>OpenRouter drafts structured edit plans from verified candidate evidence. Plans require review; rendering is still disabled.</p>
+          <p>OpenRouter proposes grounded cuts and supported effects. The laptop worker renders captions, transitions and audio treatment after explicit human approval.</p>
         </div>
       </section>
 
@@ -281,7 +281,7 @@
 
       <section class="panel creative-panel">
         <div class="panel-head">
-          <div><p class="panel-kicker">Creative direction / human review</p><h2>Edit plan drafts</h2><p class="panel-description">OpenRouter receives candidate metadata only. The laptop creates low-resolution previews for proposed cuts; those short review proxies are stored privately on the control plane while original recordings remain untouched.</p></div>
+          <div><p class="panel-kicker">Creative direction / human review</p><h2>Edit plan drafts</h2><p class="panel-description">OpenRouter receives candidate metadata only. Review each source cut and its planned visual treatment before approval. The laptop renders captions, transitions and audio treatment locally; original recordings remain untouched.</p></div>
           <span class="count-tag" id="creative-plan-count">0 DRAFTS</span>
         </div>
         <div class="creative-plan-list" id="creative-plans">
@@ -524,7 +524,8 @@
               '<div class="creative-clip-detail"><strong>Why this moment</strong><br>' + esc(clip.rationale) + '</div>' +
               '<div class="creative-clip-detail"><strong>Pacing</strong><br>' + esc(clip.pacing) + '</div>' +
               '<div class="creative-clip-detail"><strong>Caption / sound</strong><br>' + esc(clip.caption_overlay) + ' · ' + esc(clip.sound_design) + '</div>' +
-              '<div class="creative-clip-detail"><strong>Transition</strong><br>' + esc(clip.transition) + '</div>' +
+              '<div class="creative-clip-detail"><strong>Visual treatment</strong><br>' + esc(clip.visual_effect || "clean") + '</div>' +
+              '<div class="creative-clip-detail"><strong>Transition</strong><br>' + esc(clip.transition) + ' · ' + esc(clip.transition_effect || "cut") + '</div>' +
               previewMarkup +
               '<label class="review-check"><input type="checkbox" data-reviewed-job="' + esc(job.id) + '" data-reviewed-version="' + esc(reviewVersion) + '" data-reviewed-candidate="' + esc(clip.candidate_id) + '"' + (planCurrent && previewReady && approval === "pending" ? "" : " disabled") + (checked ? " checked" : "") + '> I reviewed this exact source cut</label>' +
               '</article>';
