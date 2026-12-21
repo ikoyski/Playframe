@@ -1467,9 +1467,18 @@ def _validate_render_manifest(render_id: str, manifest: dict[str, Any], plan_rec
     resolution = str(plan_record["plan"].get("output_resolution", ""))
     expected_dimensions = {"1080x1920": (1080, 1920), "720x1280": (720, 1280)}.get(resolution)
     expected_platforms = plan_record["plan"].get("target_platforms", [])
+    try:
+        expected_duration = sum(
+            float(clip["source_end_seconds"]) - float(clip["source_start_seconds"])
+            for clip in plan_record["plan"].get("clips", [])
+        )
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(status_code=422, detail="Approved plan has invalid clip durations")
     if (
         size_bytes < 1024 or size_bytes > MAX_RENDER_BYTES
         or not math.isfinite(duration) or duration <= 0
+        or not math.isfinite(expected_duration)
+        or abs(duration - expected_duration) > max(2.0, expected_duration * 0.04)
         or not re.fullmatch(r"[0-9a-f]{64}", digest)
         or expected_dimensions != (width, height)
         or manifest.get("codec") != "h264"
