@@ -2555,7 +2555,10 @@ def finalize_render_output(render_id: str, payload: WorkerRenderFinalizeRequest)
         raise HTTPException(status_code=500, detail="Render output could not be finalized")
     manifest = json.loads(row["output_manifest_json"] or "{}")
     enqueue_jarvis_notification(
-        event_id=f"savageeditor:{row['job_id']}:{render_id}:completed",
+        event_id=(
+            f"savageeditor:{row['job_id']}:{render_id}:completed:"
+            f"{hashlib.sha256(now.encode('utf-8')).hexdigest()[:12]}"
+        ),
         status="completed",
         title="SavageEditor export ready",
         text="Your SavageEditor export is ready.",
@@ -2592,7 +2595,10 @@ def fail_render_request(render_id: str, payload: WorkerRenderFailureRequest) -> 
             )
         result = {"id": render_id, "status": "failed"}
     enqueue_jarvis_notification(
-        event_id=f"savageeditor:{row['job_id']}:{render_id}:failed",
+        event_id=(
+            f"savageeditor:{row['job_id']}:{render_id}:failed:"
+            f"{hashlib.sha256(now.encode('utf-8')).hexdigest()[:12]}"
+        ),
         status="failed",
         title="SavageEditor render failed",
         text="SavageEditor could not complete an export. Check the dashboard for the failure details.",
