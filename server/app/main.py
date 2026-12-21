@@ -1298,7 +1298,7 @@ def serialize_render_claim(row: sqlite3.Row, plan_record: dict[str, Any]) -> dic
     return result
 
 
-def request_job_render(job_id: str) -> dict[str, Any]:
+def request_job_render(job_id: str, *, force: bool = False) -> dict[str, Any]:
     if not RENDERING_ENABLED:
         raise HTTPException(status_code=503, detail="Final rendering is disabled by server configuration")
     now = utc_now()
@@ -1313,16 +1313,23 @@ def request_job_render(job_id: str) -> dict[str, Any]:
             (job_id, job["creative_plan_updated_at"]),
         ).fetchone()
         if existing:
-            if existing["status"] == "failed":
+            retry_failed = existing["status"] == "failed"
+            rerender_completed = existing["status"] == "completed" and force
+            if retry_failed or rerender_completed:
+                message = (
+                    "Render retry queued after explicit operator request"
+                    if retry_failed
+                    else "Approved render queued again after explicit operator request"
+                )
                 db.execute(
                     """
                     UPDATE render_requests
                        SET status='queued', claimed_by=NULL, lease_expires_at=NULL,
-                           progress=0, message='Render retry queued after explicit operator request',
-                           output_manifest_json=NULL, error=NULL, updated_at=?, completed_at=NULL
+                           progress=0, message=?, output_manifest_json=NULL, error=NULL,
+                           updated_at=?, completed_at=NULL
                      WHERE id=?
                     """,
-                    (now, existing["id"]),
+                    (message, now, existing["id"]),
                 )
             elif existing["status"] == "stale":
                 raise HTTPException(status_code=409, detail="This render request is stale; regenerate and approve a new plan")
@@ -1627,8 +1634,8 @@ def fail_render_request(render_id: str, payload: WorkerRenderFailureRequest) -> 
 
 
 @app.post("/api/jobs/{job_id}/render")
-def create_job_render(job_id: str) -> dict[str, Any]:
-    return request_job_render(job_id)
+def create_job_render(job_id: str, force: bool = False) -> dict[str, Any]:
+    return request_job_render(job_id, force=force)
 
 
 @app.post("/api/renders/claim", dependencies=[Depends(require_worker)])

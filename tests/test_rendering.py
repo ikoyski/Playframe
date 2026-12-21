@@ -238,6 +238,45 @@ class ApprovedRenderingApiTests(unittest.TestCase):
         self.assertEqual(completed["output_manifest"]["sha256"], "b" * 64)
         self.assertEqual(completed["progress"], 100)
 
+    def test_completed_render_requires_explicit_force_to_queue_again(self):
+        queued = main.request_job_render(self.job_id)["render"]
+        claimed = main.claim_next_render(main.WorkerRenderClaimRequest(worker_id=self.worker_id))
+        manifest = {
+            "output_file": f"{self.job_id}/{claimed['id']}/savageeditor.mp4",
+            "size_bytes": 4096,
+            "sha256": "b" * 64,
+            "duration_seconds": 48.0,
+            "width": 720,
+            "height": 1280,
+            "codec": "h264",
+            "platforms": ["tiktok", "youtube_shorts"],
+        }
+        main.prepare_render_output(
+            claimed["id"],
+            main.WorkerRenderPreparedRequest(worker_id=self.worker_id, manifest=manifest),
+        )
+        main.finalize_render_output(
+            claimed["id"], main.WorkerRenderFinalizeRequest(worker_id=self.worker_id)
+        )
+
+        unchanged = main.request_job_render(self.job_id)["render"]
+        self.assertEqual(unchanged["status"], "completed")
+
+        rerendered = main.request_job_render(self.job_id, force=True)["render"]
+        self.assertEqual(rerendered["id"], queued["id"])
+        self.assertEqual(rerendered["status"], "queued")
+        self.assertIsNone(rerendered["output_manifest"])
+        self.assertEqual(rerendered["progress"], 0)
+
+    def test_force_does_not_reset_an_active_render(self):
+        queued = main.request_job_render(self.job_id)["render"]
+        claimed = main.claim_next_render(main.WorkerRenderClaimRequest(worker_id=self.worker_id))
+        self.assertEqual(claimed["id"], queued["id"])
+
+        unchanged = main.request_job_render(self.job_id, force=True)["render"]
+        self.assertEqual(unchanged["id"], queued["id"])
+        self.assertEqual(unchanged["status"], "rendering")
+
     def test_repeated_approval_keeps_original_approval_timestamp(self):
         with main.connect_db() as db:
             before = db.execute(
