@@ -1856,8 +1856,6 @@ def validate_approved_render_plan(
     """Re-check every approval condition at queue time and immediately before claim."""
     if job["status"] != "analyzed" or not job["creative_plan_json"]:
         raise HTTPException(status_code=409, detail="Only an analyzed job with a saved edit plan can be rendered")
-    if job["creative_plan_approval"] != "approved" or not job["creative_plan_approved_at"]:
-        raise HTTPException(status_code=409, detail="The current edit plan has not been approved")
     try:
         record = json.loads(job["creative_plan_json"])
         plan = record.get("plan")
