@@ -786,7 +786,7 @@
             '<div class="creative-plan-meta">' + metadata.map(item => '<span>' + esc(item) + '</span>').join("") + '</div>' +
             '<span class="creative-plan-label">Creative direction</span>' +
             '<p class="creative-plan-direction">' + esc(plan.creative_direction) + '</p>' +
-            '<span class="creative-plan-label">Proposed clip sequence · ' + clips.length + ' cuts · ' + esc(Number(plan.total_edit_duration_seconds || plan.total_source_duration_seconds || 0).toFixed(1)) + ' sec planned runtime</span>' +
+            '<span class="creative-plan-label">' + (autoMode ? "Selected clip sequence · " : "Proposed clip sequence · ") + clips.length + ' cuts · ' + esc(Number(plan.total_edit_duration_seconds || plan.total_source_duration_seconds || 0).toFixed(1)) + ' sec planned runtime</span>' +
             '<div class="creative-clip-grid">' + clipMarkup + '</div>' +
             '<div class="creative-plan-footer">' +
               '<div><span class="creative-plan-label">Post caption</span><p>' + esc(plan.post_caption) + '</p><p>' + esc(hashtags) + '</p></div>' +
