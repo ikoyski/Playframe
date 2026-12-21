@@ -790,7 +790,7 @@
             '<div class="creative-clip-grid">' + clipMarkup + '</div>' +
             '<div class="creative-plan-footer">' +
               '<div><span class="creative-plan-label">Post caption</span><p>' + esc(plan.post_caption) + '</p><p>' + esc(hashtags) + '</p></div>' +
-              '<div><span class="creative-plan-label">Review notes</span><p>' + esc(notes.join(" · ") || (autoMode ? "Machine approval is recorded separately from human review; final rendering remains controlled by the server safety lock." : "Review the source footage before approving any cut.")) + '</p><p>' + esc(plan.closing_card || "") + '</p></div>' +
+              '<div><span class="creative-plan-label">' + (autoMode ? "Production notes" : "Review notes") + '</span><p>' + esc(notes.join(" · ") || (autoMode ? "Machine approval is recorded separately from human review; final rendering remains controlled by the server safety lock." : "Review the source footage before approving any cut.")) + '</p><p>' + esc(plan.closing_card || "") + '</p></div>' +
             '</div>' +
             approvalMarkup +
             renderMarkup +
