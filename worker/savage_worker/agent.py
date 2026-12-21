@@ -711,7 +711,13 @@ class Worker:
                 timeout=180,
             ).json()
             status = str(result.get("status", "unknown"))
-            if status not in {"idle", "disabled"}:
+            if status == "failed":
+                LOG.error(
+                    "Autonomous workflow failed for job %s: %s",
+                    result.get("job_id", "unknown"),
+                    result.get("error") or result.get("message") or "No failure detail returned",
+                )
+            elif status not in {"idle", "disabled"}:
                 LOG.info("Autonomous workflow: %s", result.get("message") or status)
         except requests.RequestException as exc:
             LOG.warning("Could not advance autonomous workflow: %s", exc)

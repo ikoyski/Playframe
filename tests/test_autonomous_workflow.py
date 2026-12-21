@@ -212,6 +212,23 @@ class AutonomousWorkflowTests(unittest.TestCase):
         self.assertEqual(job["creative_plan_approval"], "pending")
         self.assertEqual(job["autonomous_status"], "rendering")
 
+    def test_dashboard_failure_count_includes_autonomous_plan_failures(self):
+        with main.connect_db() as db:
+            db.execute(
+                "UPDATE jobs SET autonomous_status='failed', autonomous_error=? WHERE id=?",
+                ("Creative plan must contain between 3 and 6 clips", self.job_id),
+            )
+
+        dashboard = main.dashboard_data()
+
+        self.assertEqual(dashboard["counts"]["autonomous_failed"], 1)
+        self.assertEqual(dashboard["counts"]["failed"], 1)
+        failed_job = next(job for job in dashboard["recent_jobs"] if job["id"] == self.job_id)
+        self.assertEqual(
+            failed_job["autonomous_error"],
+            "Creative plan must contain between 3 and 6 clips",
+        )
+
     def test_assisted_mode_never_runs_autonomous_planning(self):
         main.update_settings(main.SettingsUpdate(production_mode="assisted"))
         with patch.object(main, "generate_edit_plan", side_effect=AssertionError("must not call model")):

@@ -283,7 +283,7 @@
         <div class="metric"><span class="metric-label">Analyzed</span><strong class="metric-value" id="analyzed">—</strong><span class="metric-note">Candidate timeline saved</span></div>
         <div class="metric" data-tone="orange"><span class="metric-label">Render queue</span><strong class="metric-value" id="render-queue">0</strong><span class="metric-note">Queued / rendering / publishing</span></div>
         <div class="metric"><span class="metric-label">Rendered</span><strong class="metric-value" id="rendered">0</strong><span class="metric-note">Verified MP4 exports saved</span></div>
-        <div class="metric" data-tone="red"><span class="metric-label">Failures</span><strong class="metric-value" id="failed">—</strong><span class="metric-note">Source or render jobs needing attention</span></div>
+        <div class="metric" data-tone="red"><span class="metric-label">Failures</span><strong class="metric-value" id="failed">—</strong><span class="metric-note">Source, planning or render failures</span></div>
       </section>
 
       <section class="content-grid">
@@ -650,10 +650,16 @@
             : approval === "approved"
               ? (settings.rendering_enabled ? "Human approved / render enabled" : "Human approved / render locked")
               : approval === "rejected" ? "Changes requested" : "Draft / review required";
-        const status = plan ? '<span class="creative-state">' + esc(stateLabel) + '</span>' : "";
+        const status = plan
+          ? '<span class="creative-state">' + esc(stateLabel) + '</span>'
+          : (autoMode && job.autonomous_error
+              ? '<span class="creative-state">Autonomous / needs attention</span>'
+              : "");
         const statusText = autoMode
-          ? (plan ? "Autonomous · " + esc(autonomousStatus) + " · saved " + formatDate(record.generated_at)
-              : "Waiting for automatic plan generation")
+          ? (job.autonomous_error
+              ? "Autonomous · failed · " + esc(job.autonomous_error)
+              : plan ? "Autonomous · " + esc(autonomousStatus) + " · saved " + formatDate(record.generated_at)
+                : "Waiting for automatic plan generation")
           : configured
             ? (plan ? "Saved " + formatDate(record.generated_at) : "No draft saved")
             : "Configure OpenRouter to generate a draft";
@@ -664,6 +670,12 @@
               : 'The AI will select up to six distinct candidates and propose a sequence targeting ' + esc(settings.target_duration || "60") + ' seconds. Nothing will render automatically.') +
             '</div>'
           : '<div class="creative-empty"><strong>No highlight candidates detected</strong>Regenerate highlights to run local gameplay analysis again before requesting an edit plan.</div>';
+
+        if (job.autonomous_error) {
+          body += '<div class="creative-empty"><strong>Autonomous planning failed</strong>' +
+            esc(job.autonomous_error) +
+            '<br>Correct the issue, then regenerate highlights to retry the autonomous workflow.</div>';
+        }
 
         if (plan) {
           const platforms = (plan.target_platforms || []).map(value =>
