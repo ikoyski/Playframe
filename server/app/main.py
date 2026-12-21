@@ -932,7 +932,7 @@ def update_job_creative_plan_approval(
                     detail="Generate source previews for every proposed clip before approval: " + ", ".join(missing),
                 )
             approval = "approved"
-            approved_at = now
+            approved_at = job["creative_plan_approved_at"] if job["creative_plan_approval"] == "approved" else now
         else:
             approval = "rejected"
             approved_at = None
