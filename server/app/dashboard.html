@@ -367,7 +367,10 @@
       }
       $("workers").innerHTML = '<div class="worker-list">' + workers.map(worker => {
         const status = String(worker.status || "unknown").toLowerCase();
-        return '<div class="worker-row"><div><div class="worker-title">' + esc(worker.name) + '</div><div class="worker-meta">' + esc(worker.hostname) + ' · ' + Number(worker.scan_count || 0) + ' video files found</div><div class="worker-meta">Last seen ' + esc(formatDate(worker.last_seen)) + '</div></div><span class="worker-status ' + (status === "online" ? "" : "offline") + '">' + esc(status) + '</span></div>';
+        const capabilities = worker.capabilities || {};
+        const outputReady = capabilities.output_mount_available === true && capabilities.output_writable === true;
+        const outputLabel = outputReady ? "Shared output mount ready" : "Shared output mount not ready";
+        return '<div class="worker-row"><div><div class="worker-title">' + esc(worker.name) + '</div><div class="worker-meta">' + esc(worker.hostname) + ' · ' + Number(worker.scan_count || 0) + ' video files found</div><div class="worker-meta">Last seen ' + esc(formatDate(worker.last_seen)) + '</div><div class="worker-meta">' + outputLabel + '</div></div><span class="worker-status ' + (status === "online" ? "" : "offline") + '">' + esc(status) + '</span></div>';
       }).join("") + '</div>';
     }
 
