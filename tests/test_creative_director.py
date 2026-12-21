@@ -401,7 +401,11 @@ class CreativeDirectorValidationTests(unittest.TestCase):
         self.assertEqual(captured["body"]["response_format"]["type"], "json_schema")
         self.assertTrue(captured["body"]["response_format"]["json_schema"]["strict"])
         self.assertEqual(captured["body"]["provider"]["require_parameters"], True)
-        self.assertEqual(captured["body"]["max_tokens"], 6000)
+        self.assertEqual(captured["body"]["max_tokens"], 12000)
+        self.assertEqual(
+            captured["body"]["response_format"]["json_schema"]["schema"]["properties"]["clips"]["items"]["properties"]["rationale"]["maxLength"],
+            240,
+        )
         self.assertEqual(captured["body"]["response_format"]["json_schema"]["schema"]["properties"]["clips"]["minItems"], 3)
         self.assertEqual(captured["body"]["response_format"]["json_schema"]["schema"]["properties"]["clips"]["maxItems"], 3)
         self.assertEqual(captured["body"]["plugins"], [{"id": "response-healing"}])
@@ -455,6 +459,68 @@ class CreativeDirectorValidationTests(unittest.TestCase):
         self.assertEqual(result["usage"]["completion_tokens"], 520)
         self.assertEqual(result["usage"]["total_tokens"], 740)
         self.assertEqual(result["usage"]["cost_usd"], 0.003)
+
+
+    def test_openrouter_retries_once_with_larger_budget_when_response_is_truncated(self):
+        payloads = [
+            {
+                "model": "deepseek/deepseek-v4.1-flash-1214",
+                "choices": [{"message": {"content": ""}, "finish_reason": "length"}],
+                "usage": {"prompt_tokens": 2000, "completion_tokens": 12000, "total_tokens": 14000, "cost": 0.006},
+            },
+            {
+                "model": "deepseek/deepseek-v4.1-flash-1214",
+                "choices": [{"message": {"content": json.dumps(sample_raw_plan())}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 2100, "completion_tokens": 1800, "total_tokens": 3900, "cost": 0.002},
+            },
+        ]
+        requests = []
+
+        def fake_opener(request, timeout):
+            body = json.loads(request.data.decode("utf-8"))
+            requests.append(body)
+            return FakeResponse(payloads.pop(0))
+
+        result = generate_edit_plan(
+            api_key="test-secret",
+            model="deepseek/deepseek-v4.1-flash-1214",
+            analysis_report=sample_report(),
+            settings={"output_profiles": ["tiktok"], "production_mode": "autonomous"},
+            opener=fake_opener,
+        )
+
+        self.assertEqual([item["max_tokens"] for item in requests], [12000, 18000])
+        self.assertEqual(requests[0]["reasoning_effort"], "low")
+        self.assertIn("completion-token limit", requests[1]["messages"][-1]["content"])
+        self.assertEqual(len(result["plan"]["clips"]), 3)
+        self.assertEqual(result["usage"]["prompt_tokens"], 4100)
+        self.assertEqual(result["usage"]["completion_tokens"], 13800)
+        self.assertEqual(result["usage"]["total_tokens"], 17900)
+        self.assertEqual(result["usage"]["cost_usd"], 0.008)
+
+    def test_openrouter_reports_a_second_truncation_clearly(self):
+        payloads = [
+            {
+                "model": "deepseek/deepseek-v4.1-flash-1214",
+                "choices": [{"message": {"content": ""}, "finish_reason": "length"}],
+            },
+            {
+                "model": "deepseek/deepseek-v4.1-flash-1214",
+                "choices": [{"message": {"content": ""}, "finish_reason": "length"}],
+            },
+        ]
+
+        def fake_opener(request, timeout):
+            return FakeResponse(payloads.pop(0))
+
+        with self.assertRaisesRegex(CreativeDirectorError, "truncated.*larger 18000-token retry budget"):
+            generate_edit_plan(
+                api_key="test-secret",
+                model="deepseek/deepseek-v4.1-flash-1214",
+                analysis_report=sample_report(),
+                settings={"output_profiles": ["tiktok"], "production_mode": "autonomous"},
+                opener=fake_opener,
+            )
 
 
 class CreativeDirectorEndpointTests(unittest.TestCase):
