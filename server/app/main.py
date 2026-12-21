@@ -1634,7 +1634,7 @@ def advance_autonomous_workflow(payload: AutonomousAdvanceRequest) -> dict[str, 
                 event_id=f"savageeditor:{job_id}:autonomous-failed:{failed_attempt}",
                 status="failed",
                 title="Preparation failed",
-                text="Sir, I couldn't prepare that recording. The dashboard has the details.",
+                text="Sir, there was an issue preparing a video. The editor dashboard has the details.",
                 job_id=job_id,
             )
         if isinstance(exc, HTTPException):
@@ -1663,7 +1663,7 @@ def advance_autonomous_workflow(payload: AutonomousAdvanceRequest) -> dict[str, 
                 event_id=f"savageeditor:{job_id}:autonomous-failed:{failed_attempt}",
                 status="failed",
                 title="Preparation failed",
-                text="Sir, I couldn't prepare that recording. The dashboard has the details.",
+                text="Sir, there was an issue preparing a video. The editor dashboard has the details.",
                 job_id=job_id,
             )
         return {"status": "failed", "job_id": job_id, "error": detail[:500]}
@@ -2608,7 +2608,7 @@ def finalize_render_output(render_id: str, payload: WorkerRenderFinalizeRequest)
         ),
         status="completed",
         title="Export ready",
-        text="Sir, your export is ready.",
+        text="Sir, a new rendered video has been exported.",
         job_id=row["job_id"],
         render_id=render_id,
         output_file=manifest.get("output_file"),
@@ -2648,7 +2648,7 @@ def fail_render_request(render_id: str, payload: WorkerRenderFailureRequest) -> 
         ),
         status="failed",
         title="Export failed",
-        text="Sir, the export failed. The dashboard has the details.",
+        text="Sir, a video export has failed. The editor dashboard has the details.",
         job_id=row["job_id"],
         render_id=render_id,
     )
