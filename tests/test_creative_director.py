@@ -243,7 +243,7 @@ class CreativeDirectorValidationTests(unittest.TestCase):
             validate_edit_plan(sample_raw_plan(), sample_report(), [], "1080x1920")
 
     def test_json_parser_accepts_markdown_fences_and_leading_prose(self):
-        content = "Plan draft follows:\\n```json\\n" + json.dumps(sample_raw_plan()) + "\\n```"
+        content = "Plan draft follows:\n```json\n" + json.dumps(sample_raw_plan()) + "\n```"
         parsed = _parse_json_object(content, finish_reason="stop")
         self.assertEqual(parsed, sample_raw_plan())
 
