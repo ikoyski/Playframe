@@ -31,18 +31,6 @@ services:
       retries: 3
       start_period: 15s
 
-  playframe-site:
-    image: "ikoyski/playframe-site:${PLAYFRAME_IMAGE_TAG:-latest}"
-    container_name: playframe-site
-    restart: unless-stopped
-    ports:
-      - "127.0.0.1:8101:8080"
-    healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8080/health"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-
 volumes:
   playframe_data:
     name: playframe_data
