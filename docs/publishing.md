@@ -62,7 +62,7 @@ The worker verifies the output file size and SHA-256 against the final render ma
 
 The intended integration is **Upload as Draft**: Playframe sends the finished file to the creator's TikTok inbox, and the user completes editing and posting in TikTok. It is not an automatic public post.
 
-This integration is not enabled in the current YouTube publishing milestone. TikTok requires the Content Posting API product and the `video.upload` scope. Its current developer guidelines also say API clients must be intended for a wide audience rather than a private utility for accounts managed by the developer. TikTok may therefore decline an app that is only used as a private homelab uploader. App approval and account authorization must be confirmed before enabling the connector.
+This integration is not enabled in the current YouTube publishing milestone. TikTok requires the Content Posting API product and approval for the `video.upload` scope. Its current App Review Guidelines say apps must not be for private or personal use, and its Content Sharing Guidelines explicitly reject a utility whose purpose is to upload to accounts managed by the developer or team. Because the current Playframe installation is self-hosted, eligibility is a real blocker until TikTok confirms that a broader, genuine creator-facing distribution model qualifies. App approval and account authorization must be confirmed before enabling the connector.
 
 TikTok's content-sharing guidelines also prohibit adding a brand name, logo, watermark, link, or promotional branding to the content shared through its APIs. Playframe's current master export contains a PLAYFRAME watermark. A separate watermark-free TikTok export variant is therefore required before TikTok draft delivery can be activated.
 
