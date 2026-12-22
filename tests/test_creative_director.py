@@ -80,19 +80,19 @@ def sample_report():
 
 def sample_raw_plan():
     return {
-        "plan_title": "Savage to the Finish",
+        "plan_title": "Clutch to the Finish",
         "creative_direction": "Open on the strongest confirmed OCR signal, then build to a second high-energy beat.",
         "clips": [
             {
                 "candidate_id": "H001",
                 "order": 1,
-                "clip_title": "The Savage Moment",
+                "clip_title": "The Final Push",
                 "hook": "One fight. Everything changes.",
                 "source_start_seconds": 104.0,
                 "source_end_seconds": 122.0,
                 "rationale": "The candidate has the strongest OCR and corroborating audio evidence.",
                 "pacing": "Start immediately before the peak and keep the payoff readable.",
-                "caption_overlay": "SAVAGE?",
+                "caption_overlay": "NO WAY!",
                 "sound_design": "Retain game audio; use a subtle impact accent at the peak.",
                 "transition": "Hard cut into the next beat.",
                 "transition_effect": "cut",
