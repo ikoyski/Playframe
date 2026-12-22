@@ -51,6 +51,18 @@ class GameProfileTests(unittest.TestCase):
         self.assertEqual(profile, "generic")
         self.assertIn("fallback", metadata["method"])
 
+    def test_generic_shooter_terms_do_not_auto_classify_as_codm(self):
+        profile, _ = detect_game_profile([
+            {"timestamp_seconds": 10.0, "text": "HEADSHOT LONG SHOT UNSTOPPABLE"},
+        ])
+        self.assertEqual(profile, "generic")
+
+    def test_tank_alone_does_not_auto_classify_as_left_4_dead_2(self):
+        profile, _ = detect_game_profile([
+            {"timestamp_seconds": 10.0, "text": "TANK"},
+        ])
+        self.assertEqual(profile, "generic")
+
     def test_world_war_z_is_an_explicit_profile_without_claiming_visual_detection(self):
         self.assertEqual(PROFILE_NAMES["world_war_z"], "World War Z")
         self.assertEqual(extract_profile_events("world_war_z", "SWARM TANK", 22.0), [])
