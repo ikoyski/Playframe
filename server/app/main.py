@@ -227,11 +227,11 @@ def initialize_database() -> None:
                 progress REAL NOT NULL DEFAULT 0,
                 message TEXT NOT NULL DEFAULT 'Queued after human approval',
                 output_manifest_json TEXT,
+                export_version INTEGER,
                 error TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
-                completed_at TEXT,
-                UNIQUE(job_id, plan_updated_at)
+                completed_at TEXT
             );
 
             CREATE INDEX IF NOT EXISTS idx_render_requests_queue
@@ -304,6 +304,70 @@ def initialize_database() -> None:
         render_columns = {row["name"] for row in db.execute("PRAGMA table_info(render_requests)")}
         if "approval_source" not in render_columns:
             db.execute("ALTER TABLE render_requests ADD COLUMN approval_source TEXT NOT NULL DEFAULT 'human'")
+        if "export_version" not in render_columns:
+            db.execute("ALTER TABLE render_requests ADD COLUMN export_version INTEGER")
+        # Older databases used UNIQUE(job_id, plan_updated_at), which overwrote the
+        # previous export when an operator explicitly re-rendered the same plan.
+        # Rebuild only that table to preserve every existing render row and manifest.
+        has_plan_unique = False
+        for index in db.execute("PRAGMA index_list(render_requests)").fetchall():
+            if not index["unique"]:
+                continue
+            index_columns = [
+                item["name"]
+                for item in db.execute(f"PRAGMA index_info('{index['name']}')").fetchall()
+            ]
+            if index_columns == ["job_id", "plan_updated_at"]:
+                has_plan_unique = True
+                break
+        if has_plan_unique:
+            db.execute("DROP INDEX IF EXISTS idx_render_requests_queue")
+            db.execute("ALTER TABLE render_requests RENAME TO render_requests_legacy")
+            db.execute(
+                """
+                CREATE TABLE render_requests (
+                    id TEXT PRIMARY KEY,
+                    job_id TEXT NOT NULL,
+                    plan_updated_at TEXT NOT NULL,
+                    approved_at TEXT NOT NULL,
+                    approval_source TEXT NOT NULL DEFAULT 'human',
+                    plan_json TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'queued',
+                    claimed_by TEXT,
+                    lease_expires_at TEXT,
+                    progress REAL NOT NULL DEFAULT 0,
+                    message TEXT NOT NULL DEFAULT 'Queued after human approval',
+                    output_manifest_json TEXT,
+                    export_version INTEGER,
+                    error TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    completed_at TEXT
+                )
+                """
+            )
+            db.execute(
+                """
+                INSERT INTO render_requests(
+                    id, job_id, plan_updated_at, approved_at, approval_source, plan_json,
+                    status, claimed_by, lease_expires_at, progress, message,
+                    output_manifest_json, export_version, error, created_at, updated_at, completed_at
+                )
+                SELECT id, job_id, plan_updated_at, approved_at, approval_source, plan_json,
+                       status, claimed_by, lease_expires_at, progress, message,
+                       output_manifest_json, export_version, error, created_at, updated_at, completed_at
+                  FROM render_requests_legacy
+                """
+            )
+            db.execute("DROP TABLE render_requests_legacy")
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_render_requests_queue "
+            "ON render_requests(status, created_at)"
+        )
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_render_requests_job_plan "
+            "ON render_requests(job_id, plan_updated_at, created_at DESC)"
+        )
         db.execute(
             """
             UPDATE jobs SET autonomous_status='pending'
@@ -682,6 +746,16 @@ def safe_relative_path(raw_path: str) -> str:
     ):
         raise HTTPException(status_code=422, detail="source_path must be a safe path relative to the raw folder")
     return candidate.as_posix()
+
+
+def export_directory_name(source_path: str, source_size: int, source_mtime_ns: int) -> str:
+    """Return a safe, readable folder name stable across reprocessing of the same source."""
+    source_name = PurePosixPath(str(source_path).replace("\\", "/")).stem
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", source_name).strip("._-")[:64]
+    slug = slug or "gameplay"
+    identity = f"{source_path}\\0{int(source_size)}\\0{int(source_mtime_ns)}"
+    suffix = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:8]
+    return f"{slug}-{suffix}"
 
 
 def serialize_render(row: sqlite3.Row) -> dict[str, Any]:
@@ -1070,7 +1144,22 @@ def dashboard_data() -> dict[str, Any]:
         db.execute("UPDATE workers SET status = 'offline' WHERE last_seen < ?", (stale_before,))
         job_counts = {
             row["status"]: row["count"]
-            for row in db.execute("SELECT status, COUNT(*) AS count FROM jobs GROUP BY status")
+            for row in db.execute(
+                """
+                SELECT j.status, COUNT(*) AS count
+                  FROM jobs j
+                 WHERE COALESCE((
+                       SELECT CASE
+                              WHEN r.status='completed' AND r.output_manifest_json IS NOT NULL
+                              THEN 'completed' ELSE '' END
+                         FROM render_requests r
+                        WHERE r.job_id=j.id
+                          AND r.plan_updated_at=j.creative_plan_updated_at
+                        ORDER BY r.created_at DESC, r.id DESC LIMIT 1
+                 ), '') != 'completed'
+                 GROUP BY j.status
+                """
+            )
         }
         render_counts = {
             row["status"]: row["count"]
@@ -1117,7 +1206,23 @@ def dashboard_data() -> dict[str, Any]:
             worker["capabilities"] = json.loads(worker.pop("capabilities_json"))
         recent_jobs = [
             serialize_job(row)
-            for row in db.execute("SELECT * FROM jobs ORDER BY created_at DESC LIMIT 12")
+            for row in db.execute(
+                """
+                SELECT j.*
+                  FROM jobs j
+                 WHERE COALESCE((
+                       SELECT CASE
+                              WHEN r.status='completed' AND r.output_manifest_json IS NOT NULL
+                              THEN 'completed' ELSE '' END
+                         FROM render_requests r
+                        WHERE r.job_id=j.id
+                          AND r.plan_updated_at=j.creative_plan_updated_at
+                        ORDER BY r.created_at DESC, r.id DESC LIMIT 1
+                 ), '') != 'completed'
+                 ORDER BY j.created_at DESC
+                 LIMIT 12
+                """
+            )
         ]
         for job in recent_jobs:
             plan_updated_at = job.get("creative_plan_updated_at")
@@ -1153,6 +1258,77 @@ def list_jobs(limit: int = 50) -> dict[str, Any]:
             "SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?", (limit,)
         ).fetchall()
         return {"jobs": [serialize_job(row) for row in rows]}
+
+
+@app.post("/api/jobs/{job_id}/reprocess")
+def reprocess_job(job_id: str) -> dict[str, Any]:
+    """Create a fresh processing run while retaining the original job and its exports.
+
+    The laptop worker verifies that the original raw file still exists and still
+    matches the recorded size/mtime before it stages any bytes.
+    """
+    now = utc_now()
+    with connect_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        source = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if not source:
+            raise HTTPException(status_code=404, detail="Source recording not found")
+        new_job_id = uuid.uuid4().hex[:24]
+        run_nonce = uuid.uuid4().hex
+        fingerprint = hashlib.sha256(
+            f"{source['source_fingerprint']}\\0reprocess\\0{run_nonce}".encode("utf-8")
+        ).hexdigest()
+        db.execute(
+            """
+            INSERT INTO jobs(
+                id, source_path, source_size, source_mtime_ns, source_fingerprint,
+                game_profile, status, progress, message, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 'queued', 0,
+                      'Reprocessing requested; waiting for worker verification', ?, ?)
+            """,
+            (
+                new_job_id, source["source_path"], source["source_size"],
+                source["source_mtime_ns"], fingerprint, source["game_profile"], now, now,
+            ),
+        )
+        row = db.execute("SELECT * FROM jobs WHERE id=?", (new_job_id,)).fetchone()
+        return {"created": True, "job": serialize_job(row)}
+
+
+@app.get("/api/archive")
+def list_archive(limit: int = 50, offset: int = 0, q: str = "") -> dict[str, Any]:
+    limit = max(1, min(limit, 100))
+    offset = max(0, offset)
+    query = str(q or "").strip()[:200]
+    where = "r.status='completed' AND r.output_manifest_json IS NOT NULL"
+    params: list[Any] = []
+    if query:
+        where += " AND instr(lower(j.source_path), lower(?)) > 0"
+        params.append(query)
+    with connect_db() as db:
+        total = int(db.execute(
+            f"SELECT COUNT(*) FROM render_requests r JOIN jobs j ON j.id=r.job_id WHERE {where}",
+            params,
+        ).fetchone()[0])
+        rows = db.execute(
+            f"""
+            SELECT r.*, j.source_path, j.source_size, j.source_mtime_ns,
+                   j.game_profile, j.id AS source_job_id
+              FROM render_requests r
+              JOIN jobs j ON j.id=r.job_id
+             WHERE {where}
+             ORDER BY COALESCE(r.completed_at, r.updated_at) DESC, r.id DESC
+             LIMIT ? OFFSET ?
+            """,
+            [*params, limit, offset],
+        ).fetchall()
+        items = []
+        for row in rows:
+            item = serialize_render(row)
+            item["source_name"] = PurePosixPath(str(row["source_path"]).replace("\\", "/")).name
+            item["output_file"] = (item.get("output_manifest") or {}).get("output_file")
+            items.append(item)
+        return {"items": items, "total": total, "limit": limit, "offset": offset}
 
 
 @app.get("/api/music")
@@ -2283,32 +2459,33 @@ def request_job_render(job_id: str, *, force: bool = False) -> dict[str, Any]:
         approval_source = "human" if job["creative_plan_approval"] == "approved" else "machine"
         approved_at = job["creative_plan_approved_at"] if approval_source == "human" else job["creative_plan_machine_approved_at"]
         existing = db.execute(
-            "SELECT * FROM render_requests WHERE job_id=? AND plan_updated_at=?",
+            """
+            SELECT * FROM render_requests
+             WHERE job_id=? AND plan_updated_at=?
+             ORDER BY created_at DESC, id DESC LIMIT 1
+            """,
             (job_id, job["creative_plan_updated_at"]),
         ).fetchone()
         if existing:
-            retry_failed = existing["status"] == "failed"
-            rerender_completed = existing["status"] == "completed" and force
-            if retry_failed or rerender_completed:
-                message = (
-                    "Render retry queued after explicit operator request"
-                    if retry_failed
-                    else "Approved render queued again after explicit operator request"
-                )
+            if existing["status"] == "failed":
                 db.execute(
                     """
                     UPDATE render_requests
                        SET status='queued', claimed_by=NULL, lease_expires_at=NULL,
-                           progress=0, message=?, output_manifest_json=NULL, error=NULL,
-                           updated_at=?, completed_at=NULL
+                           progress=0, message='Render retry queued after explicit operator request',
+                           output_manifest_json=NULL, error=NULL, updated_at=?, completed_at=NULL
                      WHERE id=?
                     """,
-                    (message, now, existing["id"]),
+                    (now, existing["id"]),
                 )
-            elif existing["status"] == "stale":
+                result = db.execute("SELECT * FROM render_requests WHERE id=?", (existing["id"],)).fetchone()
+                return {"render": serialize_render(result)}
+            if existing["status"] == "stale":
                 raise HTTPException(status_code=409, detail="This render request is stale; regenerate and approve a new plan")
-            result = db.execute("SELECT * FROM render_requests WHERE id=?", (existing["id"],)).fetchone()
-            return {"render": serialize_render(result)}
+            if existing["status"] != "completed" or not force:
+                return {"render": serialize_render(existing)}
+            # An explicit re-render after success creates a new durable export record;
+            # the previous output manifest and file remain in the archive.
         render_id = uuid.uuid4().hex
         db.execute(
             """
@@ -2387,6 +2564,22 @@ def claim_next_render(payload: WorkerRenderClaimRequest) -> dict[str, Any] | Non
                     (str(exc.detail)[:500], str(exc.detail)[:500], now, row["id"]),
                 )
                 continue
+            export_version = row["export_version"]
+            if not export_version:
+                export_version = int(db.execute(
+                    """
+                    SELECT COALESCE(MAX(r.export_version), 0) + 1
+                      FROM render_requests r
+                      JOIN jobs j ON j.id=r.job_id
+                     WHERE j.source_path=? AND j.source_size=? AND j.source_mtime_ns=?
+                       AND r.export_version IS NOT NULL
+                    """,
+                    (job["source_path"], job["source_size"], job["source_mtime_ns"]),
+                ).fetchone()[0])
+                db.execute(
+                    "UPDATE render_requests SET export_version=? WHERE id=?",
+                    (export_version, row["id"]),
+                )
             db.execute(
                 """
                 UPDATE render_requests
@@ -2408,6 +2601,11 @@ def claim_next_render(payload: WorkerRenderClaimRequest) -> dict[str, Any] | Non
                 "staged_path": job["staged_path"],
                 "source_size": job["source_size"],
                 "source_sha256": job["source_sha256"],
+                "source_path": job["source_path"],
+                "output_folder_name": export_directory_name(
+                    job["source_path"], job["source_size"], job["source_mtime_ns"]
+                ),
+                "export_version": int(export_version),
             })
             return result
         return None
@@ -2440,18 +2638,29 @@ def update_render_progress(render_id: str, payload: WorkerRenderProgressRequest)
         return {"id": render_id, "status": "rendering", "progress": payload.progress}
 
 
-def _validate_render_manifest(render_id: str, manifest: dict[str, Any], plan_record: dict[str, Any], job_id: str) -> dict[str, Any]:
+def _validate_render_manifest(
+    render_id: str,
+    manifest: dict[str, Any],
+    plan_record: dict[str, Any],
+    job: sqlite3.Row,
+    export_version: int,
+) -> dict[str, Any]:
     relative_text = str(manifest.get("output_file", "")).replace("\\", "/")
     relative = PurePosixPath(relative_text)
+    resolution = str(plan_record["plan"].get("output_resolution", ""))
+    expected_folder = export_directory_name(
+        job["source_path"], job["source_size"], job["source_mtime_ns"]
+    )
+    expected_name = f"export-v{int(export_version):02d}-{resolution}.mp4"
     if (
         relative.is_absolute()
-        or len(relative.parts) != 3
-        or relative.parts[0] != job_id
-        or relative.parts[1] != render_id
+        or len(relative.parts) != 2
+        or relative.parts[0] != expected_folder
+        or relative.parts[1] != expected_name
         or any(part in ("", ".", "..") for part in relative.parts)
         or relative.suffix.lower() != ".mp4"
     ):
-        raise HTTPException(status_code=422, detail="Final output path must be inside this job and render directory")
+        raise HTTPException(status_code=422, detail="Final output path must use this recording's safe export folder and assigned version")
     try:
         size_bytes = int(manifest.get("size_bytes", 0))
         duration = float(manifest.get("duration_seconds", 0))
@@ -2540,7 +2749,9 @@ def prepare_render_output(render_id: str, payload: WorkerRenderPreparedRequest) 
                 record = json.loads(row["plan_json"])
             except (TypeError, json.JSONDecodeError) as exc:
                 raise HTTPException(status_code=409, detail="Stored render plan is unreadable") from exc
-            manifest = _validate_render_manifest(render_id, payload.manifest, record, row["job_id"])
+            manifest = _validate_render_manifest(
+                render_id, payload.manifest, record, job, int(row["export_version"] or 1)
+            )
             db.execute(
                 """
                 UPDATE render_requests

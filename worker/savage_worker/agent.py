@@ -22,7 +22,7 @@ from .renderer import RenderError, build_render_file, sha256_file
 
 LOG = logging.getLogger("savage-worker")
 VIDEO_EXTENSIONS = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v"}
-AGENT_VERSION = "0.6.0"
+AGENT_VERSION = "0.6.1"
 
 
 class Worker:
@@ -552,10 +552,21 @@ class Worker:
 
         render_id = str(render.get("id", ""))
         job_id = str(render.get("job_id", ""))
+        output_folder = str(render.get("output_folder_name", ""))
         staging_dir = self.output_dir / ".savageeditor-staging" / render_id
-        final_dir = self.output_dir / job_id / render_id
+        final_dir = self.output_dir / output_folder
         promoted_file: Path | None = None
         try:
+            export_version = int(render.get("export_version") or 0)
+            safe_folder = PurePosixPath(output_folder)
+            if (
+                not re.fullmatch(r"[A-Za-z0-9._-]{1,96}", output_folder)
+                or safe_folder.is_absolute()
+                or len(safe_folder.parts) != 1
+                or output_folder in {"", ".", ".."}
+                or export_version < 1
+            ):
+                raise RenderError("Server supplied an unsafe or incomplete export destination")
             LOG.info("Claimed approved render %s for job %s", render_id, job_id)
 
             def report_progress(percent: int, message: str) -> None:
@@ -582,14 +593,15 @@ class Worker:
             if staging_dir.exists():
                 shutil.rmtree(staging_dir)
             staging_dir.mkdir(parents=True, exist_ok=True)
-            staged_export = staging_dir / rendered["path"].name
+            export_name = f"export-v{export_version:02d}-{rendered['resolution']}.mp4"
+            staged_export = staging_dir / export_name
             shutil.copy2(rendered["path"], staged_export)
             copied_size = staged_export.stat().st_size
             copied_sha256 = sha256_file(staged_export)
             if copied_size != rendered["size_bytes"] or copied_sha256 != rendered["sha256"]:
                 raise RenderError("Shared output staging copy failed size or SHA-256 verification")
 
-            relative_output = PurePosixPath(job_id) / render_id / staged_export.name
+            relative_output = PurePosixPath(output_folder) / staged_export.name
             manifest = {
                 "output_file": relative_output.as_posix(),
                 "size_bytes": copied_size,
@@ -648,6 +660,12 @@ class Worker:
             local_work = self.scratch_dir / "renders" / render_id
             if local_work.exists():
                 shutil.rmtree(local_work, ignore_errors=True)
+            staging_root = self.output_dir / ".savageeditor-staging"
+            try:
+                staging_root.rmdir()
+            except OSError:
+                # Another in-flight render may still own a staging directory.
+                pass
 
 
     def sync_music_library(self) -> None:

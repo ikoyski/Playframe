@@ -411,6 +411,7 @@ class CreativeDirectorValidationTests(unittest.TestCase):
         self.assertEqual(captured["body"]["plugins"], [{"id": "response-healing"}])
         prompt = captured["body"]["messages"][1]["content"]
         self.assertNotIn("PRIVATE RAW OCR STRING", prompt)
+        self.assertIn("witty, playful gaming-creator voice", captured["body"]["messages"][0]["content"])
         self.assertEqual(result["model"], "openai/example-model")
         self.assertEqual(result["usage"]["total_tokens"], 1400)
         self.assertEqual(result["usage"]["cost_usd"], 0.002)

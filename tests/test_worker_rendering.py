@@ -370,6 +370,79 @@ class WorkerRendererTests(unittest.TestCase):
 
         self.assertEqual(calls, [])
 
+    def test_worker_publishes_readable_versioned_export_and_cleans_temp_files(self):
+        from savage_worker import agent
+
+        output_dir = self.scratch / "shared-output"
+        output_dir.mkdir()
+        render_id = self.render_id
+        output_folder = "Screenrecording-20261221-abcdef12"
+        local_work = self.scratch / "renders" / render_id
+        local_work.mkdir(parents=True)
+        (local_work / "temporary-cut.mp4").write_bytes(b"temporary")
+        rendered_path = self.scratch / "rendered-source-name.mp4"
+        rendered_path.write_bytes(b"verified rendered video bytes" * 100)
+        digest = hashlib.sha256(rendered_path.read_bytes()).hexdigest()
+        render_payload = {
+            "id": render_id,
+            "job_id": self.job_id,
+            "source_path": "Screenrecording_20261221.com.mobile.legends.mp4",
+            "source_size": 4096,
+            "source_sha256": "c" * 64,
+            "output_folder_name": output_folder,
+            "export_version": 2,
+        }
+        captured_manifests = []
+
+        class FakeResponse:
+            def __init__(self, body=None):
+                self.body = body or {}
+
+            def json(self):
+                return self.body
+
+        def fake_request(method, endpoint, **kwargs):
+            if endpoint == "/api/renders/claim":
+                return FakeResponse({"render": render_payload})
+            if endpoint.endswith("/prepared"):
+                captured_manifests.append(kwargs["json"]["manifest"])
+            return FakeResponse()
+
+        worker = agent.Worker.__new__(agent.Worker)
+        worker.output_dir = output_dir
+        worker.scratch_dir = self.scratch
+        worker.music_dir = self.scratch / "music"
+        worker.worker_id = "test-render-worker"
+        worker.request = fake_request
+        worker.capabilities = lambda: {"nvenc_available": False}
+
+        rendered = {
+            "path": rendered_path,
+            "size_bytes": rendered_path.stat().st_size,
+            "sha256": digest,
+            "duration_seconds": 47.5,
+            "width": 720,
+            "height": 1280,
+            "codec": "h264",
+            "platforms": ["tiktok", "youtube_shorts"],
+            "resolution": "720x1280",
+        }
+        with patch.object(agent.os.path, "ismount", return_value=True), patch.object(
+            agent, "build_render_file", return_value=rendered
+        ):
+            worker.process_one_render()
+
+        final_file = output_dir / output_folder / "export-v02-720x1280.mp4"
+        self.assertTrue(final_file.is_file())
+        self.assertEqual(final_file.read_bytes(), rendered_path.read_bytes())
+        self.assertEqual(
+            captured_manifests[0]["output_file"],
+            f"{output_folder}/export-v02-720x1280.mp4",
+        )
+        self.assertFalse((output_dir / ".savageeditor-staging" / render_id).exists())
+        self.assertFalse((output_dir / ".savageeditor-staging").exists())
+        self.assertFalse(local_work.exists())
+
     def test_nvenc_failure_falls_back_to_cpu_encoder(self):
         seen = []
         def fake_run(command, **kwargs):
