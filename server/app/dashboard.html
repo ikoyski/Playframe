@@ -554,6 +554,7 @@
     const archivePageSize = 25;
     let archiveOffset = 0;
     let archiveQuery = "";
+    let archiveHasPendingPublishing = false;
     async function switchAppView(view) {
       if (!["dashboard","archive","settings"].includes(view)) return;
       activeAppView = view;
@@ -572,6 +573,11 @@
     function renderArchive(data) {
       const items = Array.isArray(data.items) ? data.items : [];
       const total = Number(data.total || 0);
+      archiveHasPendingPublishing = items.some(item =>
+        (Array.isArray(item.publishing) ? item.publishing : []).some(entry =>
+          ["queued", "uploading", "processing"].includes(String(entry.status || "").toLowerCase())
+        )
+      );
       $("archive-count").textContent = total + (total === 1 ? " EXPORT" : " EXPORTS");
       $("archive-page-label").textContent = total
         ? "Showing " + (archiveOffset + 1) + "–" + (archiveOffset + items.length) + " of " + total
@@ -601,7 +607,9 @@
           (!youtube || ["failed"].includes(youtubeStatus));
         const publishingLine = youtube
           ? '<div class="archive-sub">YouTube / <strong>' + esc(youtubeStatus.replaceAll("_"," ").toUpperCase()) +
-            '</strong>' + (youtube.provider_url ? ' · <a href="' + esc(youtube.provider_url) + '" target="_blank" rel="noopener">Open video ↗</a>' : '') +
+            '</strong>' + (youtube.progress > 0 && youtube.progress < 100 ? ' · ' + Math.round(Number(youtube.progress)) + '%' : '') +
+            (youtube.message ? ' · ' + esc(youtube.message) : '') +
+            (youtube.provider_url ? ' · <a href="' + esc(youtube.provider_url) + '" target="_blank" rel="noopener">Open video ↗</a>' : '') +
             (youtube.error ? '<br><span class="music-track-note">' + esc(youtube.error) + '</span>' : '') + '</div>'
           : '';
         const publishButton = canQueueYouTube
@@ -1617,7 +1625,8 @@
       const hasActiveRenders = Number((window.dashboardCounts || {}).render_queue || 0) > 0;
       const videos = Array.from($("creative-plans").querySelectorAll("video"));
       const videoPlaying = videos.some(video => !video.paused);
-      if ((hasActiveJobs || hasActiveRenders) && !videoPlaying) refresh();
+      if ((hasActiveJobs || hasActiveRenders ||
+          (activeAppView === "archive" && archiveHasPendingPublishing)) && !videoPlaying) refresh();
     }, 4000);
     window.setInterval(() => {
       const videos = Array.from($("creative-plans").querySelectorAll("video"));
