@@ -157,6 +157,46 @@ def connect_db() -> sqlite3.Connection:
     return connection
 
 
+
+def _remove_source_preview_files(preview_ids: list[str]) -> None:
+    """Remove gameplay review proxies without touching persistent music previews."""
+    for preview_id in set(preview_ids):
+        if not re.fullmatch(r"[0-9a-f]{32}", preview_id):
+            continue
+        path = PREVIEW_ROOT / f"{preview_id}.mp4"
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            LOG.warning("Could not remove expired source preview %s", path, exc_info=True)
+
+
+def cleanup_orphaned_source_preview_files() -> None:
+    """Delete unreferenced gameplay MP4 proxies left by interrupted cleanup."""
+    if not PREVIEW_ROOT.is_dir():
+        return
+    with connect_db() as db:
+        ready_ids = {
+            row["id"]
+            for row in db.execute(
+                "SELECT id FROM preview_requests WHERE status='ready'"
+            ).fetchall()
+        }
+
+    for path in PREVIEW_ROOT.glob("*.mp4"):
+        if path.stem in ready_ids:
+            continue
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            LOG.warning("Could not remove orphaned source preview %s", path, exc_info=True)
+
+    for path in PREVIEW_ROOT.glob("*.mp4.part"):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            LOG.warning("Could not remove incomplete source preview upload %s", path, exc_info=True)
+
+
 def initialize_database() -> None:
     with connect_db() as db:
         db.execute("PRAGMA journal_mode = WAL")
@@ -583,6 +623,7 @@ def _jarvis_notification_dispatch_loop() -> None:
 def on_startup() -> None:
     global JARVIS_NOTIFICATION_DISPATCH_THREAD
     initialize_database()
+    cleanup_orphaned_source_preview_files()
     if JARVIS_NOTIFICATION_DISPATCH_THREAD is None or not JARVIS_NOTIFICATION_DISPATCH_THREAD.is_alive():
         JARVIS_NOTIFICATION_DISPATCH_STOP.clear()
         JARVIS_NOTIFICATION_DISPATCH_THREAD = threading.Thread(
@@ -2382,15 +2423,35 @@ def validate_approved_render_plan(
             or len(reviewed_ids) != len(candidate_ids)
         ):
             raise HTTPException(status_code=409, detail="Every human-approved cut must have a persisted reviewer acknowledgement")
-        ready_ids = {
-            row["candidate_id"]
-            for row in db.execute(
-                "SELECT candidate_id FROM preview_requests WHERE job_id=? AND plan_updated_at=? AND status='ready'",
-                (job["id"], job["creative_plan_updated_at"]),
-            ).fetchall()
-        }
-        if not set(candidate_ids).issubset(ready_ids):
-            raise HTTPException(status_code=409, detail="Every human-approved cut must have a ready source preview")
+        # A completed, verified export proves that this exact approved plan
+        # already passed source-preview review. Those review proxies are temporary
+        # and are deleted after export, so an explicit rerender of the unchanged
+        # approved plan must not require regenerating them.
+        prior_verified_export = db.execute(
+            """
+            SELECT 1
+              FROM render_requests
+             WHERE job_id=? AND plan_updated_at=? AND plan_json=?
+               AND approval_source='human' AND approved_at=? AND status='completed'
+             LIMIT 1
+            """,
+            (
+                job["id"],
+                job["creative_plan_updated_at"],
+                job["creative_plan_json"],
+                job["creative_plan_approved_at"],
+            ),
+        ).fetchone()
+        if not prior_verified_export:
+            ready_ids = {
+                row["candidate_id"]
+                for row in db.execute(
+                    "SELECT candidate_id FROM preview_requests WHERE job_id=? AND plan_updated_at=? AND status='ready'",
+                    (job["id"], job["creative_plan_updated_at"]),
+                ).fetchall()
+            }
+            if not set(candidate_ids).issubset(ready_ids):
+                raise HTTPException(status_code=409, detail="Every human-approved cut must have a ready source preview")
     else:
         music = plan.get("music_selection", {})
         settings = read_settings(db)
@@ -2729,6 +2790,7 @@ def prepare_render_output(render_id: str, payload: WorkerRenderPreparedRequest) 
     now = utc_now()
     stale_detail: str | None = None
     result: dict[str, Any] | None = None
+    completed_preview_ids: list[str] = []
     with connect_db() as db:
         db.execute("BEGIN IMMEDIATE")
         row = db.execute("SELECT * FROM render_requests WHERE id=?", (render_id,)).fetchone()
@@ -2805,12 +2867,30 @@ def finalize_render_output(render_id: str, payload: WorkerRenderFinalizeRequest)
                     "UPDATE jobs SET autonomous_status='completed', autonomous_error=NULL, message='Autonomous export verified and saved to shared output', updated_at=? WHERE id=?",
                     (now, row["job_id"]),
                 )
+            completed_preview_ids = [
+                preview["id"]
+                for preview in db.execute(
+                    "SELECT id FROM preview_requests WHERE job_id=?",
+                    (row["job_id"],),
+                ).fetchall()
+            ]
+            db.execute(
+                """
+                UPDATE preview_requests
+                   SET status='stale', claimed_by=NULL, lease_expires_at=NULL,
+                       error='Source review preview expired after final export completion',
+                       updated_at=?
+                 WHERE job_id=? AND status!='stale'
+                """,
+                (now, row["job_id"]),
+            )
             updated = db.execute("SELECT * FROM render_requests WHERE id=?", (render_id,)).fetchone()
             result = {"render": serialize_render(updated)}
     if stale_detail:
         raise HTTPException(status_code=409, detail=stale_detail)
     if result is None:
         raise HTTPException(status_code=500, detail="Render output could not be finalized")
+    _remove_source_preview_files(completed_preview_ids)
     manifest = json.loads(row["output_manifest_json"] or "{}")
     enqueue_jarvis_notification(
         event_id=(
