@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Callable, Any
 
 from .game_profiles import (
+    PROFILE_GUIDANCE,
     PROFILE_NAMES,
     detect_game_profile,
     extract_mlbb_events,
@@ -23,7 +24,7 @@ from .game_profiles import (
     normalize_ocr_text,
 )
 
-ANALYZER_VERSION = "0.1.0"
+ANALYZER_VERSION = "0.2.0"
 DEFAULT_SAMPLE_INTERVAL_SECONDS = 3.0
 MAX_SAMPLED_FRAMES = 360
 MAX_CANDIDATES = 30
@@ -472,13 +473,9 @@ def analyze_video(
         "game_profile_resolved": resolved_profile,
         "game_profile_name": PROFILE_NAMES.get(resolved_profile, "Generic gameplay"),
         "game_profile_detection": profile_detection,
-        "game_profile_guidance": {
-            "mlbb": "Mobile Legends: Bang Bang",
-            "codm": "Call of Duty: Mobile",
-            "world_war_z": "World War Z",
-            "left_4_dead_2": "Left 4 Dead 2",
-            "generic": "Generic gameplay",
-        }.get(resolved_profile, "Generic gameplay"),
+        "game_profile_guidance": PROFILE_GUIDANCE.get(
+            resolved_profile, PROFILE_GUIDANCE["generic"]
+        ),
         "media": metadata,
         "sampling": {
             "frame_interval_seconds": interval,
