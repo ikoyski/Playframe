@@ -346,6 +346,18 @@ class ApprovedRenderingApiTests(unittest.TestCase):
             claimed["id"], main.WorkerRenderFinalizeRequest(worker_id=self.worker_id)
         )
 
+        with main.connect_db() as db:
+            expired_previews = db.execute(
+                "SELECT COUNT(*) FROM preview_requests WHERE job_id=? AND status='stale'",
+                (self.job_id,),
+            ).fetchone()[0]
+            ready_previews = db.execute(
+                "SELECT COUNT(*) FROM preview_requests WHERE job_id=? AND status='ready'",
+                (self.job_id,),
+            ).fetchone()[0]
+        self.assertEqual(expired_previews, 3)
+        self.assertEqual(ready_previews, 0)
+
         unchanged = main.request_job_render(self.job_id)["render"]
         self.assertEqual(unchanged["status"], "completed")
 
