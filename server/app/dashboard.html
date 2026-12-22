@@ -35,6 +35,13 @@
     .system-indicator.offline i{background:var(--red);box-shadow:0 0 10px var(--red)}
     .quiet-button{border:1px solid var(--line);background:transparent;color:var(--muted);padding:9px 12px;font-size:11px;font-weight:700;letter-spacing:.04em;transition:.18s ease}
     .quiet-button:hover{border-color:var(--acid);color:var(--acid)}
+    .main-nav{display:flex;align-items:center;gap:4px;margin-left:auto}
+    .nav-button{border:1px solid transparent;background:transparent;color:var(--muted);padding:10px 12px;font-size:10px;font-weight:800;letter-spacing:.08em;text-transform:uppercase}
+    .nav-button:hover{color:var(--text);border-color:var(--line)}
+    .nav-button.is-active{border-color:var(--acid);background:rgba(217,255,96,.08);color:var(--acid)}
+    .heart-button{min-width:36px;padding:8px 10px;color:#ff8b9c;font-size:17px;line-height:1}
+    .heart-button:hover{border-color:#ff8b9c;color:#ffb3be}
+    [hidden]{display:none!important}
     .intro{display:flex;justify-content:space-between;align-items:flex-end;gap:30px;padding:46px 0 32px}
     .eyebrow{margin:0 0 13px;color:var(--acid);font:10px var(--mono);letter-spacing:.19em;text-transform:uppercase}
     h1{margin:0;font-size:clamp(34px,5vw,58px);line-height:.98;letter-spacing:-.065em;font-weight:830}
@@ -233,10 +240,33 @@
     .integration-row:last-child{border-bottom:0}
     .integration-state{color:var(--dim);font:9px var(--mono);text-transform:uppercase}
     .integration-state.ready{color:var(--green)}
+    .archive-toolbar{display:flex;align-items:center;gap:12px;margin:0 0 16px}
+    .archive-toolbar input{max-width:440px}
+    .archive-list{display:grid;gap:10px}
+    .archive-card{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:14px;padding:16px;border:1px solid var(--line);background:rgba(17,20,15,.62)}
+    .archive-title{font-size:13px;font-weight:800;overflow-wrap:anywhere}
+    .archive-sub,.archive-meta,.archive-path{margin-top:6px;color:var(--muted);font-size:10px;line-height:1.55;overflow-wrap:anywhere}
+    .archive-meta{color:var(--dim);font-family:var(--mono)}
+    .archive-path code{color:var(--acid);font:10px var(--mono)}
+    .archive-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px}
+    .archive-button{border:1px solid var(--line);background:transparent;color:var(--text);padding:9px 11px;font-size:10px;font-weight:800}
+    .archive-button:hover{border-color:var(--acid);color:var(--acid)}
+    .archive-button:disabled{opacity:.55;cursor:wait}
+    .archive-pager{display:flex;align-items:center;justify-content:space-between;margin-top:14px;color:var(--dim);font:10px var(--mono)}
+    .archive-empty{padding:38px 16px;border:1px dashed var(--line);color:var(--muted);text-align:center;font-size:12px;line-height:1.6}
+    .dedication-dialog{width:min(620px,calc(100% - 28px));max-height:85vh;overflow:auto;padding:0;border:1px solid var(--line);background:#191c17;color:var(--text);box-shadow:0 24px 90px rgba(0,0,0,.65)}
+    .dedication-dialog::backdrop{background:rgba(0,0,0,.72);backdrop-filter:blur(5px)}
+    .dedication-head{display:flex;align-items:center;gap:12px;padding:22px 24px;border-bottom:1px solid var(--line)}
+    .dedication-heart{color:#ff8b9c;font-size:26px}
+    .dedication-head h2{margin:0;font-size:18px;letter-spacing:-.03em}
+    .dedication-copy{padding:20px 24px;color:var(--muted);font-size:12px;line-height:1.8}
+    .dedication-copy p{margin:0 0 14px}
+    .dedication-copy p:last-child{margin-bottom:0;color:var(--text)}
+    .dedication-footer{display:flex;justify-content:flex-end;padding:0 24px 22px}
     .footnote{display:flex;justify-content:space-between;gap:20px;margin-top:22px;padding-top:15px;border-top:1px solid var(--line);color:var(--dim);font:9px var(--mono);letter-spacing:.06em}
     .footnote strong{color:var(--muted);font-weight:500}
     @media(max-width:900px){.shell{padding:0 22px 32px}.content-grid{grid-template-columns:1fr}.intro{align-items:flex-start;flex-direction:column}.phase-box{width:100%}.metrics{grid-template-columns:repeat(4,1fr)}}
-    @media(max-width:620px){.shell{padding:0 15px 26px}.topbar{height:66px}.system-indicator{font-size:8px;padding:7px}.top-actions{gap:6px}.quiet-button{padding:8px;font-size:9px}.intro{padding:34px 0 23px}h1{font-size:40px}.pipeline{grid-template-columns:1fr 1fr}.stage:nth-child(2){border-right:0}.stage:nth-child(-n+2){border-bottom:1px solid var(--line)}.metrics{grid-template-columns:1fr 1fr}.metric{padding:15px 12px 14px 0}.metric:not(:first-child){padding-left:12px}.metric:nth-child(2n){border-right:0}.metric:nth-child(n+3){border-top:1px solid var(--line-soft)}.metric-value{font-size:29px}.settings-body{grid-template-columns:1fr}.music-track-list{grid-template-columns:1fr}.music-track:nth-child(odd){border-right:0}.settings-column{border-right:0;border-bottom:1px solid var(--line)}.settings-column:last-child{border-bottom:0}.creative-clip-grid,.creative-plan-footer{grid-template-columns:1fr}.creative-job-head{align-items:flex-start;flex-direction:column}.creative-actions{justify-content:flex-start}.footnote{flex-direction:column;gap:7px}}
+    @media(max-width:620px){.shell{padding:0 15px 26px}.topbar{height:auto;min-height:66px;flex-wrap:wrap;padding:10px 0}.main-nav{order:3;width:100%;margin:0;justify-content:center}.nav-button{flex:1;padding:9px 6px;font-size:9px}.top-actions{gap:5px}.system-indicator{font-size:8px;padding:7px}.quiet-button{padding:8px;font-size:9px}.intro{padding:34px 0 23px}h1{font-size:40px}.pipeline{grid-template-columns:1fr 1fr}.stage:nth-child(2){border-right:0}.stage:nth-child(-n+2){border-bottom:1px solid var(--line)}.metrics{grid-template-columns:1fr 1fr}.metric{padding:15px 12px 14px 0}.metric:not(:first-child){padding-left:12px}.metric:nth-child(2n){border-right:0}.metric:nth-child(n+3){border-top:1px solid var(--line-soft)}.metric-value{font-size:29px}.settings-body{grid-template-columns:1fr}.music-track-list{grid-template-columns:1fr}.music-track:nth-child(odd){border-right:0}.settings-column{border-right:0;border-bottom:1px solid var(--line)}.settings-column:last-child{border-bottom:0}.creative-clip-grid,.creative-plan-footer{grid-template-columns:1fr}.creative-job-head{align-items:flex-start;flex-direction:column}.creative-actions{justify-content:flex-start}.archive-card{grid-template-columns:1fr}.archive-actions{justify-content:flex-start}.archive-toolbar{align-items:stretch;flex-direction:column}.dedication-copy{padding:18px}.footnote{flex-direction:column;gap:7px}}
     @media(prefers-reduced-motion:reduce){*,*:before,*:after{transition:none!important;scroll-behavior:auto!important;animation:none!important}}
   </style>
 </head>
@@ -247,15 +277,21 @@
         <span class="brand-mark">S</span>
         <span class="brand-name">SAVAGE<span>EDITOR</span></span>
       </a>
+      <nav class="main-nav" aria-label="Main navigation">
+        <button class="nav-button is-active" type="button" data-app-tab="dashboard" aria-current="page">Dashboard</button>
+        <button class="nav-button" type="button" data-app-tab="archive">Archive</button>
+        <button class="nav-button" type="button" data-app-tab="settings">Settings</button>
+      </nav>
       <div class="top-actions">
         <span class="system-indicator" id="service-status"><i></i><span>Connecting</span></span>
         <button class="quiet-button" id="refresh-button" type="button">Refresh ↻</button>
+        <button class="quiet-button heart-button" id="dedication-button" type="button" title="A dedication to my family" aria-label="A dedication to my family">♥</button>
         <button class="quiet-button" id="logout-button" type="button">Sign out ↗</button>
       </div>
     </header>
 
     <main>
-      <section class="intro">
+      <section class="intro" data-app-view="dashboard">
         <div>
           <p class="eyebrow">CONTROL PLANE / UTIL-PVE</p>
           <h1>Production floor<span>.</span></h1>
@@ -268,14 +304,14 @@
         </div>
       </section>
 
-      <section class="pipeline" aria-label="Production pipeline">
+      <section class="pipeline" aria-label="Production pipeline" data-app-view="dashboard">
         <div class="stage"><div class="stage-top"><span class="stage-index">01</span><span>INPUT</span></div><span class="stage-name">Raw footage</span><span class="stage-note">Original recordings stay untouched</span></div>
         <div class="stage"><div class="stage-top"><span class="stage-index">02</span><span>CONTROL</span></div><span class="stage-name">Intake queue</span><span class="stage-note">Validated and registered</span></div>
         <div class="stage is-waiting" id="execution-stage" aria-live="polite"><div class="stage-top"><span class="stage-index">03</span><span>ANALYSIS / EXECUTION</span></div><span class="stage-name">Gameplay analysis</span><span class="stage-note" id="execution-note">Checking worker connection…</span></div>
         <div class="stage" id="delivery-stage"><div class="stage-top"><span class="stage-index">04</span><span>DELIVERY</span></div><span class="stage-name">Short-form exports</span><span class="stage-note" id="delivery-note">TikTok / YouTube Shorts</span></div>
       </section>
 
-      <section class="metrics" aria-label="Job summary">
+      <section class="metrics" aria-label="Job summary" data-app-view="dashboard">
         <div class="metric" data-tone="acid"><span class="metric-label">Queued</span><strong class="metric-value" id="queued">—</strong><span class="metric-note">Waiting for worker execution</span></div>
         <div class="metric" data-tone="orange"><span class="metric-label">Staging</span><strong class="metric-value" id="staging">—</strong><span class="metric-note">Copying footage to local SSD</span></div>
         <div class="metric"><span class="metric-label">Staged</span><strong class="metric-value" id="staged">—</strong><span class="metric-note">Source checksum verified</span></div>
@@ -286,7 +322,7 @@
         <div class="metric" data-tone="red"><span class="metric-label">Failures</span><strong class="metric-value" id="failed">—</strong><span class="metric-note">Source, planning or render failures</span></div>
       </section>
 
-      <section class="content-grid">
+      <section class="content-grid" data-app-view="dashboard">
         <article class="panel">
           <div class="panel-head">
             <div><p class="panel-kicker">Media intake / live queue</p><h2>Recent recordings</h2><p class="panel-description">New source files discovered by the worker.</p></div>
@@ -317,7 +353,7 @@
         </aside>
       </section>
 
-      <section class="panel analysis-panel">
+      <section class="panel analysis-panel" data-app-view="dashboard">
         <div class="panel-head">
           <div><p class="panel-kicker">Local intelligence / candidate review</p><h2>Highlight candidates</h2><p class="panel-description">Timestamped suggestions from OCR, scene changes and audio activity. Candidates require review before editing.</p></div>
           <div class="panel-head-actions">
@@ -330,7 +366,7 @@
         </div>
       </section>
 
-      <section class="panel creative-panel">
+      <section class="panel creative-panel" data-app-view="dashboard">
         <div class="panel-head">
           <div><p class="panel-kicker">Creative direction / human review</p><h2>Edit plan drafts</h2><p class="panel-description">OpenRouter receives candidate metadata only. Review each source cut and its planned visual treatment before approval. The laptop renders captions, transitions and audio treatment locally; original recordings remain untouched.</p></div>
           <div class="panel-head-actions">
@@ -343,7 +379,26 @@
         </div>
       </section>
 
-      <section class="panel settings-panel">
+      <section class="panel archive-panel" id="archive-view" data-app-view="archive" hidden>
+        <div class="panel-head">
+          <div><p class="panel-kicker">Completed exports / sent items</p><h2>Archive</h2><p class="panel-description">Verified exports stay here after leaving the active production floor. Reprocessing creates a new run and keeps previous exports intact.</p></div>
+          <span class="count-tag" id="archive-count">0 EXPORTS</span>
+        </div>
+        <div class="archive-toolbar">
+          <input type="search" id="archive-search" placeholder="Search source recording…" aria-label="Search archived recordings">
+          <button class="archive-button" id="archive-refresh" type="button">Refresh archive ↻</button>
+        </div>
+        <div class="archive-list" id="archive-list">
+          <div class="archive-empty">Loading completed exports…</div>
+        </div>
+        <div class="archive-pager">
+          <button class="archive-button" id="archive-prev" type="button" disabled>← Newer</button>
+          <span id="archive-page-label">Showing 0 exports</span>
+          <button class="archive-button" id="archive-next" type="button" disabled>Older →</button>
+        </div>
+      </section>
+
+      <section class="panel settings-panel" data-app-view="settings" hidden>
         <div class="panel-head">
           <div><p class="panel-kicker">Configuration / control plane</p><h2>Production settings</h2><p class="panel-description">Storage locations and export defaults used by the worker.</p></div>
           <span class="count-tag">PERSISTED IN SQLITE</span>
@@ -373,7 +428,7 @@
         </form>
       </section>
 
-      <section class="panel music-panel">
+      <section class="panel music-panel" data-app-view="settings" hidden>
         <div class="panel-head">
           <div><p class="panel-kicker">Audio assets / usage rights</p><h2>Music library</h2><p class="panel-description">Tracks discovered by the laptop worker. Only entries with complete, explicitly verified usage-rights metadata can be selected for an export.</p></div>
           <span class="count-tag" id="music-track-count">0 TRACKS</span>
@@ -381,6 +436,21 @@
         <div class="music-summary" id="music-summary">Waiting for the laptop worker to scan /media/music.</div>
         <div class="music-track-list" id="music-track-list"><div class="music-empty">No tracks discovered yet. Add audio files and a matching .json rights sidecar to the shared music folder.</div></div>
       </section>
+
+      <dialog class="dedication-dialog" id="dedication-dialog" aria-labelledby="dedication-title">
+        <div class="dedication-head">
+          <span class="dedication-heart" aria-hidden="true">♥</span>
+          <h2 id="dedication-title">A Dedication to My Family</h2>
+        </div>
+        <div class="dedication-copy">
+          <p>Behind every project is a story, and behind this project are the two people who inspire me the most.</p>
+          <p>I dedicate this web application to my wonderful wife, whose love, support, patience, and understanding have given me the encouragement to keep learning, creating, and pursuing the things I enjoy. Her constant support means more to me than words can express, and I am truly grateful to have her by my side through every idea, challenge, and accomplishment.</p>
+          <p>I also dedicate this to my son, who inspires me to keep growing and becoming a better person. Watching him grow from a little boy into a young man is one of the greatest joys of my life. My hope is that he grows up to be a good man—kind, respectful, humble, responsible, and strong enough to face life's challenges with courage and faith. May he always remember to follow his dreams, learn from his mistakes, treat others with kindness, and never forget the values that matter most.</p>
+          <p>Everything I create carries a little piece of the inspiration I receive from them.</p>
+          <p>To my wife and my son: thank you for being my inspiration, my motivation, and one of the greatest blessings in my life. This work is dedicated to both of you, with all my love.</p>
+        </div>
+        <div class="dedication-footer"><button class="archive-button" id="dedication-close" type="button">Close</button></div>
+      </dialog>
 
       <footer class="footnote">
         <span><strong>SAVAGEEDITOR</strong> / CONTROL PLANE BUILD 0.1</span>
@@ -410,6 +480,81 @@
       $("service-status").classList.toggle("offline", !online);
       $("service-status").innerHTML = "<i></i><span>" + esc(label) + "</span>";
     };
+
+    let activeAppView = "dashboard";
+    const archivePageSize = 25;
+    let archiveOffset = 0;
+    let archiveQuery = "";
+    async function switchAppView(view) {
+      if (!["dashboard","archive","settings"].includes(view)) return;
+      activeAppView = view;
+      for (const section of document.querySelectorAll("[data-app-view]")) {
+        section.hidden = section.getAttribute("data-app-view") !== view;
+      }
+      for (const button of document.querySelectorAll("[data-app-tab]")) {
+        const active = button.getAttribute("data-app-tab") === view;
+        button.classList.toggle("is-active", active);
+        if (active) button.setAttribute("aria-current", "page");
+        else button.removeAttribute("aria-current");
+      }
+      if (view === "archive") await loadArchive(true);
+    }
+
+    function renderArchive(data) {
+      const items = Array.isArray(data.items) ? data.items : [];
+      const total = Number(data.total || 0);
+      $("archive-count").textContent = total + (total === 1 ? " EXPORT" : " EXPORTS");
+      $("archive-page-label").textContent = total
+        ? "Showing " + (archiveOffset + 1) + "–" + (archiveOffset + items.length) + " of " + total
+        : "Showing 0 exports";
+      $("archive-prev").disabled = archiveOffset <= 0;
+      $("archive-next").disabled = archiveOffset + items.length >= total;
+      if (!items.length) {
+        $("archive-list").innerHTML = '<div class="archive-empty">' +
+          (archiveQuery ? "No archived exports match that recording name." : "No completed exports yet. Verified videos will appear here after rendering.") +
+          '</div>';
+        return;
+      }
+      $("archive-list").innerHTML = items.map(item => {
+        const manifest = item.output_manifest || {};
+        const outputFile = String(item.output_file || manifest.output_file || "");
+        const fileName = outputFile.split(/[\\/]/).pop() || "Verified MP4 export";
+        const duration = Number(manifest.duration_seconds || 0);
+        const sizeMb = Number(manifest.size_bytes || 0) / (1024 * 1024);
+        const resolution = manifest.resolution || (manifest.width && manifest.height
+          ? manifest.width + "x" + manifest.height : "MP4");
+        const version = Number(item.export_version || 1);
+        const completed = formatDate(item.completed_at || item.updated_at);
+        return '<article class="archive-card">' +
+          '<div><div class="archive-title">' + esc(item.source_name || "Unknown recording") + '</div>' +
+          '<div class="archive-sub">' + esc(fileName) + '</div>' +
+          '<div class="archive-meta">EXPORT V' + String(version).padStart(2,"0") + ' · ' + esc(resolution) +
+          (duration > 0 ? ' · ' + duration.toFixed(1) + ' SEC' : '') +
+          (sizeMb > 0 ? ' · ' + sizeMb.toFixed(1) + ' MB' : '') +
+          ' · ' + esc(completed) + '</div>' +
+          '<div class="archive-path">OUTPUT / <code>' + esc(outputFile || "Path not recorded") + '</code></div>' +
+          '<div class="archive-sub">Source / ' + esc(item.source_path || "") + '</div></div>' +
+          '<div class="archive-actions"><button class="archive-button" type="button" data-reprocess-job="' + esc(item.source_job_id || item.job_id || "") + '">Reprocess ↻</button></div>' +
+          '</article>';
+      }).join("");
+    }
+
+    async function loadArchive(reset = false) {
+      if (reset) archiveOffset = 0;
+      const params = new URLSearchParams({
+        limit:String(archivePageSize), offset:String(archiveOffset), q:archiveQuery
+      });
+      $("archive-list").innerHTML = '<div class="archive-empty">Loading completed exports…</div>';
+      try {
+        const response = await fetch("/api/archive?" + params.toString(), {cache:"no-store"});
+        if (response.status === 401) { window.location.replace("/login"); return; }
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || "Archive unavailable");
+        renderArchive(data);
+      } catch (error) {
+        $("archive-list").innerHTML = '<div class="archive-empty">' + esc(error.message || "Archive unavailable") + '</div>';
+      }
+    }
 
     function renderExecutionStage(workers) {
       const onlineCount = workers.filter(worker => worker.status === "online").length;
@@ -1262,6 +1407,53 @@
     });
 
     $("refresh-button").addEventListener("click", refresh);
+    document.querySelectorAll("[data-app-tab]").forEach(button => {
+      button.addEventListener("click", () => switchAppView(button.getAttribute("data-app-tab")));
+    });
+    $("archive-refresh").addEventListener("click", () => loadArchive(true));
+    $("archive-search").addEventListener("input", () => {
+      archiveQuery = $("archive-search").value.trim();
+      loadArchive(true);
+    });
+    $("archive-prev").addEventListener("click", () => {
+      archiveOffset = Math.max(0, archiveOffset - archivePageSize);
+      loadArchive();
+    });
+    $("archive-next").addEventListener("click", () => {
+      archiveOffset += archivePageSize;
+      loadArchive();
+    });
+    $("archive-list").addEventListener("click", async event => {
+      const button = event.target.closest("button[data-reprocess-job]");
+      if (!button || button.disabled) return;
+      const jobId = button.getAttribute("data-reprocess-job");
+      const card = button.closest(".archive-card");
+      const sourceName = card && card.querySelector(".archive-title")
+        ? card.querySelector(".archive-title").textContent : "this recording";
+      if (!window.confirm("Create a new processing run for " + sourceName + "? Previous exports will remain in Archive. The worker will verify that the original recording is still available.")) return;
+      button.disabled = true;
+      button.textContent = "Queueing…";
+      try {
+        const response = await fetch("/api/jobs/" + encodeURIComponent(jobId) + "/reprocess", {
+          method:"POST", headers:{"Content-Type":"application/json"}
+        });
+        const data = await response.json();
+        if (response.status === 401) { window.location.replace("/login"); return; }
+        if (!response.ok) throw new Error(data.detail || "Unable to reprocess recording");
+        await switchAppView("dashboard");
+        await refresh();
+      } catch (error) {
+        button.disabled = false;
+        button.textContent = "Retry reprocess";
+        window.alert(error.message || "Reprocess request failed");
+      }
+    });
+    const dedicationDialog = $("dedication-dialog");
+    $("dedication-button").addEventListener("click", () => dedicationDialog.showModal());
+    $("dedication-close").addEventListener("click", () => dedicationDialog.close());
+    dedicationDialog.addEventListener("click", event => {
+      if (event.target === dedicationDialog) dedicationDialog.close();
+    });
     $("logout-button").addEventListener("click", async () => {
       $("logout-button").disabled = true;
       try { await fetch("/api/auth/logout", {method:"POST"}); } finally { window.location.replace("/login"); }
