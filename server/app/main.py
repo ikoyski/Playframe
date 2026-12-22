@@ -1801,6 +1801,14 @@ def list_archive(limit: int = 50, offset: int = 0, q: str = "") -> dict[str, Any
             item = serialize_render(row)
             item["source_name"] = PurePosixPath(str(row["source_path"]).replace("\\", "/")).name
             item["output_file"] = (item.get("output_manifest") or {}).get("output_file")
+            item["publishing"] = [
+                dict(publish)
+                for publish in db.execute(
+                    "SELECT id, platform, status, progress, message, provider_url, error, created_at, updated_at, completed_at "
+                    "FROM publish_requests WHERE render_id=? ORDER BY created_at DESC",
+                    (row["id"],),
+                ).fetchall()
+            ]
             items.append(item)
         return {"items": items, "total": total, "limit": limit, "offset": offset}
 
@@ -3456,6 +3464,12 @@ def finalize_render_output(render_id: str, payload: WorkerRenderFinalizeRequest)
                     "UPDATE jobs SET autonomous_status='completed', autonomous_error=NULL, message='Autonomous export verified and saved to shared output', updated_at=? WHERE id=?",
                     (now, row["job_id"]),
                 )
+            publish_settings = read_settings(db)
+            if publish_settings.get("youtube_auto_upload"):
+                publish_job = db.execute("SELECT * FROM jobs WHERE id=?", (row["job_id"],)).fetchone()
+                publish_manifest = json.loads(row["output_manifest_json"] or "{}")
+                if publish_job:
+                    _queue_youtube_upload(db, row, publish_job, publish_manifest, now=now)
             completed_preview_ids = [
                 preview["id"]
                 for preview in db.execute(
@@ -3568,6 +3582,46 @@ def report_render_finalized(render_id: str, payload: WorkerRenderFinalizeRequest
 @app.post("/api/renders/{render_id}/fail", dependencies=[Depends(require_worker)])
 def report_render_failure(render_id: str, payload: WorkerRenderFailureRequest) -> dict[str, Any]:
     return fail_render_request(render_id, payload)
+
+
+@app.post("/api/publishing/claim", dependencies=[Depends(require_worker)])
+def claim_publishing(payload: WorkerPublishClaimRequest) -> dict[str, Any]:
+    return {"publish": claim_next_youtube_publish(payload)}
+
+
+@app.post("/api/publishing/{publish_id}/progress", dependencies=[Depends(require_worker)])
+def report_publishing_progress(
+    publish_id: str, payload: WorkerPublishProgressRequest
+) -> dict[str, Any]:
+    return update_youtube_publish_progress(publish_id, payload)
+
+
+@app.post("/api/publishing/{publish_id}/session", dependencies=[Depends(require_worker)])
+def report_publishing_session(
+    publish_id: str, payload: WorkerPublishSessionRequest
+) -> dict[str, Any]:
+    return save_youtube_upload_session(publish_id, payload)
+
+
+@app.post("/api/publishing/{publish_id}/uploaded", dependencies=[Depends(require_worker)])
+def report_publishing_uploaded(
+    publish_id: str, payload: WorkerPublishUploadedRequest
+) -> dict[str, Any]:
+    return mark_youtube_uploaded(publish_id, payload)
+
+
+@app.post("/api/publishing/{publish_id}/status", dependencies=[Depends(require_worker)])
+def report_publishing_status(
+    publish_id: str, payload: WorkerPublishStatusRequest
+) -> dict[str, Any]:
+    return update_youtube_processing_status(publish_id, payload)
+
+
+@app.post("/api/publishing/{publish_id}/fail", dependencies=[Depends(require_worker)])
+def report_publishing_failure(
+    publish_id: str, payload: WorkerPublishFailureRequest
+) -> dict[str, Any]:
+    return fail_youtube_publish(publish_id, payload)
 
 
 @app.post("/api/music/catalog", dependencies=[Depends(require_worker)])
@@ -3692,6 +3746,13 @@ def update_settings(payload: SettingsUpdate) -> dict[str, Any]:
         valid = {"tiktok", "youtube_shorts"}
         if not values["output_profiles"] or not set(values["output_profiles"]).issubset(valid):
             raise HTTPException(status_code=422, detail="Choose TikTok and/or YouTube Shorts")
+    if values.get("youtube_auto_upload") is True:
+        with connect_db() as db:
+            connected = db.execute(
+                "SELECT 1 FROM platform_accounts WHERE platform='youtube_shorts'"
+            ).fetchone()
+        if not connected:
+            raise HTTPException(status_code=409, detail="Connect a YouTube channel before enabling automatic uploads")
     for key, label in (
         ("raw_folder", "Raw footage directory"),
         ("output_folder", "Finished exports directory"),
