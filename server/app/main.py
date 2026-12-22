@@ -2423,15 +2423,35 @@ def validate_approved_render_plan(
             or len(reviewed_ids) != len(candidate_ids)
         ):
             raise HTTPException(status_code=409, detail="Every human-approved cut must have a persisted reviewer acknowledgement")
-        ready_ids = {
-            row["candidate_id"]
-            for row in db.execute(
-                "SELECT candidate_id FROM preview_requests WHERE job_id=? AND plan_updated_at=? AND status='ready'",
-                (job["id"], job["creative_plan_updated_at"]),
-            ).fetchall()
-        }
-        if not set(candidate_ids).issubset(ready_ids):
-            raise HTTPException(status_code=409, detail="Every human-approved cut must have a ready source preview")
+        # A completed, verified export proves that this exact approved plan
+        # already passed source-preview review. Those review proxies are temporary
+        # and are deleted after export, so an explicit rerender of the unchanged
+        # approved plan must not require regenerating them.
+        prior_verified_export = db.execute(
+            """
+            SELECT 1
+              FROM render_requests
+             WHERE job_id=? AND plan_updated_at=? AND plan_json=?
+               AND approval_source='human' AND approved_at=? AND status='completed'
+             LIMIT 1
+            """,
+            (
+                job["id"],
+                job["creative_plan_updated_at"],
+                job["creative_plan_json"],
+                job["creative_plan_approved_at"],
+            ),
+        ).fetchone()
+        if not prior_verified_export:
+            ready_ids = {
+                row["candidate_id"]
+                for row in db.execute(
+                    "SELECT candidate_id FROM preview_requests WHERE job_id=? AND plan_updated_at=? AND status='ready'",
+                    (job["id"], job["creative_plan_updated_at"]),
+                ).fetchall()
+            }
+            if not set(candidate_ids).issubset(ready_ids):
+                raise HTTPException(status_code=409, detail="Every human-approved cut must have a ready source preview")
     else:
         music = plan.get("music_selection", {})
         settings = read_settings(db)
