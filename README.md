@@ -6,7 +6,7 @@ The control plane runs on the homelab. A separate worker machine performs media 
 
 ## Product surfaces
 
-- **Public website (`website/`)** — the public-facing product and project site. Served independently from Studio.
+- **Public website (`website/`)** — static marketing pages deployed directly to the homelab Pages directory and served by Caddy, independently from Studio and Docker.
 - **Playframe Studio (`server/`)** — authenticated dashboard, control plane, job orchestration, settings, and archive.
 - **Playframe Worker (`worker/playframe_worker/`)** — laptop-side ingestion, local analysis, preview, and rendering.
 - **Shared storage** — original recordings, music assets, and verified exports.
@@ -32,19 +32,18 @@ The planned profile architecture keeps media analysis game-agnostic and applies 
 
 ## Deployment
 
-The Docker Compose stack runs three separately named services:
+The Docker Compose stack on util-pve runs the Studio control plane:
 
 - `playframe-server` on host loopback port 8100.
-- `playframe-site` on host loopback port 8101.
-- `playframe-worker` on the laptop as a separate deployment.
 
-GitHub Actions builds and publishes:
+The `playframe-worker` image is deployed separately on the laptop worker. The public website is not a container: its static files are deployed directly to the Pages directory on prod-pve and served by Caddy.
+
+GitHub Actions builds and publishes two Docker Hub images:
 
 - `ikoyski/playframe-server`
 - `ikoyski/playframe-worker`
-- `ikoyski/playframe-site`
 
-Each successful push to `main` publishes `latest`, `main`, and a commit-specific tag. Pull requests build all images without publishing them.
+Changes under `server/` or `worker/` trigger the image workflow. Website-only changes do not build or publish Docker images. Each successful push to `main` publishes `latest`, `main`, and a commit-specific tag. Pull requests build the two images without publishing them.
 
 Required GitHub repository secrets:
 
