@@ -20,7 +20,7 @@ from .analyzer import analyze_video
 from .music_library import build_music_catalog
 from .renderer import RenderError, build_render_file, sha256_file
 
-LOG = logging.getLogger("savage-worker")
+LOG = logging.getLogger("playframe-worker")
 VIDEO_EXTENSIONS = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v"}
 AGENT_VERSION = "0.6.1"
 
