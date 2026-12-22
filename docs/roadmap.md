@@ -25,12 +25,14 @@
 - [x] Sparse frame sampling with a bounded sample count.
 - [x] FFmpeg scene-change timestamp extraction.
 - [x] One-second audio activity analysis and peak detection.
-- [x] Tesseract OCR for MLBB announcements and match-result phrases.
-- [x] Heuristic candidate windows with evidence and confidence scores.
-- [x] Structured candidate timeline stored in SQLite and surfaced in the dashboard.
+- [x] Pluggable game-profile catalog for MLBB, CODM, World War Z, Left 4 Dead 2, and generic gameplay.
+- [x] Per-recording profile override before worker analysis begins.
+- [x] Conservative OCR-signature auto-detection for MLBB, CODM, and Left 4 Dead 2, with generic fallback when evidence is weak or ambiguous.
+- [x] CODM kill-confirmed, headshot, Kingslayer, scorestreak-related OCR cues and Left 4 Dead 2 special-infected/rescue OCR cues.
+- [x] Game-profile-aware candidate titles and Creative Director priorities.
+- [ ] World War Z horde/special-zombie visual recognition; current profile uses generic activity evidence only.
+- [ ] Validate profile detection quality against a labelled gameplay test set.
 - [ ] Optional speech transcription and scoreboard-specific OCR.
-- [ ] Extend game profiles to CODM, WWZ and L4D2.
-- [ ] Validate detection quality against a labelled gameplay test set.
 
 ## Milestone 4 — AI Creative Director
 

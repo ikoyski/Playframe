@@ -18,6 +18,14 @@ LOW_CONFIDENCE_AUDIO_ONLY_THRESHOLD = 0.55
 CREATIVE_PLAN_COMPLETION_TOKENS = 12000
 CREATIVE_PLAN_RETRY_COMPLETION_TOKENS = 18000
 
+PROFILE_CREATIVE_GUIDANCE = {
+    "mlbb": "For Mobile Legends: Bang Bang, prioritize corroborated kill announcements (especially Maniac and Savage), then team-fight and objective moments supported by audio or scene evidence.",
+    "codm": "For Call of Duty: Mobile, prioritize OCR-supported headshots, kill-confirmed events, scorestreaks, multi-kills, and objective moments. Treat generic multi-kill wording as weaker unless corroborated by a CODM-specific cue.",
+    "world_war_z": "For World War Z, use only generic scene-change and audio-activity evidence to find intense sequences. The current detector does not identify horde density, special zombies, or swarm size; never claim those details.",
+    "left_4_dead_2": "For Left 4 Dead 2, prioritize OCR-supported special-infected names, rescue/revive cues, and incapacitation signals. A detected name is only a cue, not proof of an encounter or defeat.",
+    "generic": "For generic gameplay, prioritize distinct moments where audio activity and scene changes support one another. Avoid assigning game-specific actions, enemies, weapons, or outcomes.",
+}
+
 
 class CreativeDirectorError(RuntimeError):
     """A provider response could not be turned into a safe, grounded edit plan."""
@@ -168,6 +176,7 @@ def build_evidence_payload(analysis_report: dict[str, Any]) -> dict[str, Any]:
     media = analysis_report.get("media") if isinstance(analysis_report.get("media"), dict) else {}
     return {
         "game_profile": analysis_report.get("game_profile_resolved", "unknown"),
+        "game_profile_guidance": str(analysis_report.get("game_profile_guidance") or "")[:900],
         "duration_seconds": media.get("duration_seconds"),
         "video": media.get("video", {}),
         "candidate_count": len(compact_candidates),
@@ -502,6 +511,11 @@ def generate_edit_plan(
     response_schema["properties"]["clips"]["maxItems"] = maximum_clip_count
 
     autonomous_mode = settings.get("production_mode") == "autonomous"
+    game_profile = str(evidence.get("game_profile") or "generic")
+    profile_guidance = (
+        str(evidence.get("game_profile_guidance") or "").strip()
+        or PROFILE_CREATIVE_GUIDANCE.get(game_profile, PROFILE_CREATIVE_GUIDANCE["generic"])
+    )
     workflow_instructions = (
         "This run uses fully autonomous production. Do not describe the plan as a human-editor draft, "
         "do not state that human review or human approval is required, and do not claim that machine approval "
@@ -519,8 +533,7 @@ def generate_edit_plan(
         "Do not invent gameplay actions, outcomes, dialogue, or visual details that are not present in the evidence. "
         "OCR labels can be wrong and confidence scores are heuristic; express uncertainty in rationale when appropriate. "
         f"Select between {minimum_clip_count} and {maximum_clip_count} distinct candidates. Never return an empty clips array or more clips than requested. "
-        "Prioritize meaningful MLBB multi-kill events when supported, "
-        "then corroborated kill-feed cues, audio/scene evidence and narrative flow. Avoid repetitive events and weak filler. "
+        + profile_guidance + " Avoid repetitive events and weak filler. "
         "For each clip, choose a tight source range strictly inside that candidate's source window, centered on the evidence peak; "
         "each clip must be 4 to 18 seconds. The complete sequence must total at least 80 percent of the requested runtime and must never exceed it. "
         f"The requested total runtime is {target_duration_seconds} seconds. "

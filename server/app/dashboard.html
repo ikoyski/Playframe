@@ -108,6 +108,8 @@
     .source-name{display:block;max-width:310px;color:var(--text);font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .source-sub{display:block;margin-top:4px;color:var(--dim);font:9px var(--mono)}
     .game-tag{display:inline-block;padding:4px 6px;border:1px solid var(--line);color:#c1c6b8;font:9px var(--mono);white-space:nowrap}
+.game-profile-select{max-width:172px;padding:6px 22px 6px 7px;border:1px solid var(--line);background:#171b15;color:var(--text);font:9px var(--mono);text-transform:uppercase}
+.game-profile-select:disabled{opacity:.72;cursor:not-allowed}
     .status-tag{display:inline-flex;align-items:center;gap:6px;padding:4px 7px;border:1px solid var(--line);color:var(--muted);font:9px var(--mono);text-transform:uppercase;white-space:nowrap}
     .status-tag:before{content:"";width:5px;height:5px;border-radius:50%;background:var(--dim)}
     .status-tag.queued{border-color:#655438;color:#e9c38c}.status-tag.queued:before{background:var(--orange)}
@@ -735,6 +737,27 @@
       }).join("") + '</div>';
     }
 
+    function gameProfileControl(job, report, status) {
+      const selected = String(job.game_profile || "auto");
+      const editable = ["queued", "staged"].includes(status);
+      if (!editable) {
+        return '<span class="game-tag">' + esc(prettyGame(report.game_profile_resolved || selected)) + '</span>';
+      }
+      const options = [
+        ["auto", "Auto detect"],
+        ["mlbb", "Mobile Legends"],
+        ["codm", "Call of Duty: Mobile"],
+        ["world_war_z", "World War Z"],
+        ["left_4_dead_2", "Left 4 Dead 2"],
+        ["generic", "Generic"]
+      ];
+      return '<select class="game-profile-select" data-game-profile-job="' + esc(job.id) +
+        '" data-previous-profile="' + esc(selected) + '" title="Choose the profile before analysis starts">' +
+        options.map(([value, label]) => '<option value="' + value + '"' +
+          (selected === value ? ' selected' : '') + '>' + esc(label) + '</option>').join("") +
+        '</select>';
+    }
+
     function renderJobs(jobs) {
       $("job-count").textContent = jobs.length + " RECORDINGS";
       if (!jobs.length) {
@@ -757,7 +780,7 @@
         const source = String(job.source_path || "");
         const parts = source.split(/[\\/]/);
         const fileName = parts.pop() || source;
-        return '<tr><td><span class="source-name" title="' + esc(source) + '">' + esc(fileName) + '</span><span class="source-sub">' + esc(source) + '</span></td><td><span class="game-tag">' + esc(prettyGame(job.game_profile)) + '</span></td><td><span class="status-tag ' + esc(status) + activityClass + '">' + esc(statusLabel) + '</span></td><td>' + esc(formatDate(job.created_at)) + '</td></tr>';
+        return '<tr><td><span class="source-name" title="' + esc(source) + '">' + esc(fileName) + '</span><span class="source-sub">' + esc(source) + '</span></td><td>' + gameProfileControl(job, report, status) + '</td><td><span class="status-tag ' + esc(status) + activityClass + '">' + esc(statusLabel) + '</span></td><td>' + esc(formatDate(job.created_at)) + '</td></tr>';
       }).join("");
     }
 
@@ -1255,6 +1278,32 @@
       }
     });
 
+
+    $("jobs").addEventListener("change", async event => {
+      const select = event.target.closest("select[data-game-profile-job]");
+      if (!select) return;
+      const jobId = select.getAttribute("data-game-profile-job");
+      const previous = select.getAttribute("data-previous-profile") || "auto";
+      const selected = select.value;
+      select.disabled = true;
+      try {
+        const response = await fetch("/api/jobs/" + encodeURIComponent(jobId) + "/game-profile", {
+          method: "PUT",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({game_profile: selected})
+        });
+        const data = await response.json();
+        if (response.status === 401) { window.location.replace("/login"); return; }
+        if (!response.ok) throw new Error(data.detail || "Unable to update game profile.");
+        await refresh();
+      } catch (error) {
+        select.value = previous;
+        select.disabled = false;
+        select.title = error.message || "Profile update failed";
+        console.error("Playframe game profile update failed:", error);
+        $("save-status").textContent = error.message || "Game profile update failed";
+      }
+    });
 
     $("creative-plans").addEventListener("change", event => {
       const checkbox = event.target.closest("input[data-reviewed-job][data-reviewed-candidate]");

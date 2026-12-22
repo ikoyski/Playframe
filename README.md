@@ -19,9 +19,11 @@ The control plane runs on the homelab. A separate worker machine performs media 
 
 ## Game profiles
 
-The current analyzer combines Mobile Legends: Bang Bang (MLBB)-specific OCR event phrases with generic activity signals. Its default `auto` profile is not yet a general-purpose game classifier: it runs MLBB phrase scanning plus generic activity detection. Other titles can be processed using generic evidence, but dedicated detection, highlight priorities, caption styles, and hashtag profiles for those games are future work.
+Playframe has pluggable profiles for Mobile Legends: Bang Bang (MLBB), Call of Duty: Mobile (CODM), World War Z, Left 4 Dead 2, and generic gameplay. Recordings can use conservative automatic OCR-signature detection or a manual per-recording profile override before analysis.
 
-The planned profile architecture keeps media analysis game-agnostic and applies per-game event vocabularies and creative guidance after a game is identified.
+Automatic detection can identify distinctive MLBB, CODM, and Left 4 Dead 2 OCR cues; weak or ambiguous evidence falls back to generic activity scoring. World War Z can be selected manually, but its current profile still relies on generic scene/audio activity signals. Horde-density and special-zombie visual recognition, plus validation against a labelled footage set, remain future work.
+
+Game-specific evidence and creative priorities are passed to the Creative Director. OCR signals remain heuristic evidence, not proof that an event occurred.
 
 ## Local-first media handling
 

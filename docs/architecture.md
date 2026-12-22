@@ -63,16 +63,16 @@ The current implementation covers steps 1–20, with the final-render server gat
 
 ## Game profiles
 
-Game profiles are pluggable evidence providers, not separate pipelines.
+Game profiles are pluggable evidence providers, not separate pipelines. A recording can be assigned a profile from its row in the intake table while it is queued or staged; the profile locks when analysis starts.
 
-Initial profile priorities:
-- Mobile Legends: Bang Bang — kill announcements (including Maniac/Savage), team fights, objectives, clutch escapes, match result.
-- Call of Duty: Mobile — kill feed, multi-kills, streaks, objective events, clutch plays, match result.
-- World War Z — horde density, special infected, swarm encounters, escapes, survival events.
-- Left 4 Dead 2 — horde and special infected encounters, rescues, incapacitations, escapes and funny failures.
-- Generic — scene changes, motion/action intensity, audio peaks, OCR changes and optional commentary transcript.
+Current profile behavior:
+- Mobile Legends: Bang Bang — OCR rules for kill announcements including Maniac/Savage, plus generic scene/audio evidence.
+- Call of Duty: Mobile — OCR rules for headshots, Kill Confirmed, Kingslayer, long shots and other distinctive cues, plus generic scene/audio evidence.
+- Left 4 Dead 2 — OCR rules for special-infected names and rescue/incapacitation cues, plus generic scene/audio evidence.
+- World War Z — selectable profile and tailored creative guidance, but generic scene/audio evidence only until a dedicated visual detector is validated.
+- Generic — scene changes, audio peaks and other non-game-specific evidence.
 
-Detectors produce timestamped evidence and confidence. The AI chooses moments; profile code must not silently declare a highlight based only on one noisy signal.
+Automatic profile resolution uses only distinctive OCR signatures for MLBB, CODM and Left 4 Dead 2. Weak or competing signatures resolve to generic rather than guessing. A manual profile selection bypasses automatic classification. Detectors produce timestamped evidence and confidence; OCR is a cue, not proof that an event occurred. The AI chooses moments within those evidence-backed windows.
 
 ## Resource policy
 
