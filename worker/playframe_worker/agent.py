@@ -687,6 +687,7 @@ class Worker:
             "POST",
             "/api/publishing/claim",
             json={"worker_id": self.worker_id},
+            timeout=60,
         ).json()
         publish = response.get("publish")
         if not publish:
