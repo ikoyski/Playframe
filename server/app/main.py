@@ -1144,7 +1144,19 @@ def dashboard_data() -> dict[str, Any]:
         db.execute("UPDATE workers SET status = 'offline' WHERE last_seen < ?", (stale_before,))
         job_counts = {
             row["status"]: row["count"]
-            for row in db.execute("SELECT status, COUNT(*) AS count FROM jobs GROUP BY status")
+            for row in db.execute(
+                """
+                SELECT j.status, COUNT(*) AS count
+                  FROM jobs j
+                 WHERE COALESCE((
+                       SELECT r.status FROM render_requests r
+                        WHERE r.job_id=j.id
+                          AND r.plan_updated_at=j.creative_plan_updated_at
+                        ORDER BY r.created_at DESC, r.id DESC LIMIT 1
+                 ), '') != 'completed'
+                 GROUP BY j.status
+                """
+            )
         }
         render_counts = {
             row["status"]: row["count"]
@@ -1195,12 +1207,12 @@ def dashboard_data() -> dict[str, Any]:
                 """
                 SELECT j.*
                   FROM jobs j
-                 WHERE NOT EXISTS (
-                       SELECT 1 FROM render_requests r
+                 WHERE COALESCE((
+                       SELECT r.status FROM render_requests r
                         WHERE r.job_id=j.id
                           AND r.plan_updated_at=j.creative_plan_updated_at
-                          AND r.status='completed'
-                 )
+                        ORDER BY r.created_at DESC, r.id DESC LIMIT 1
+                 ), '') != 'completed'
                  ORDER BY j.created_at DESC
                  LIMIT 12
                 """
