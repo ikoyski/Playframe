@@ -15,7 +15,7 @@ The control plane runs on the homelab. A separate worker machine performs media 
 
 **Production Pipeline** tracks a recording from raw intake through staging, local analysis, creative direction, rendering, and a verified master export.
 
-**Publishing Pipeline** is the next milestone. It will track YouTube Shorts automatic publishing and TikTok draft delivery independently from export completion. Publishing is not activated by this rebrand.
+**Publishing Pipeline** tracks platform delivery independently from export completion. YouTube Shorts supports OAuth channel connection, resumable upload, processing status, Archive retry, and optional automatic uploads after verified export. TikTok draft delivery remains planned until app eligibility is confirmed and a watermark-free export variant is available.
 
 ## Game profiles
 
