@@ -29,6 +29,13 @@ class YouTubePublishingTests(unittest.TestCase):
         })
         self.env_patch.start()
         main.initialize_database()
+        now = main.utc_now()
+        with main.connect_db() as db:
+            db.execute(
+                "INSERT INTO workers(id, name, hostname, status, capabilities_json, scan_count, last_seen) "
+                "VALUES ('worker-1', 'worker-1', 'test-host', 'online', '{}', 0, ?)",
+                (now,),
+            )
         self.job_id = main.register_job(main.JobRegistration(
             source_path="capture/gameplay.mp4",
             size_bytes=4096,
