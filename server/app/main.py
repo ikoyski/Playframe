@@ -1218,14 +1218,14 @@ def _youtube_metadata(render_row: sqlite3.Row, job_row: sqlite3.Row) -> tuple[st
     if not isinstance(plan, dict):
         plan = {}
     source_name = PurePosixPath(str(job_row["source_path"]).replace("\\", "/")).stem
-    title = re.sub(r"\\s+", " ", str(plan.get("plan_title") or source_name or "Gameplay highlights")).strip()
+    title = re.sub(r"\s+", " ", str(plan.get("plan_title") or source_name or "Gameplay highlights")).strip()
     title = title[:100] or "Gameplay highlights"
     description_parts = []
     caption = str(plan.get("post_caption") or "").strip()
     if caption:
         description_parts.append(caption)
     description_parts.append("#Shorts")
-    description = "\\n\\n".join(description_parts)[:5000]
+    description = "\n\n".join(description_parts)[:5000]
     return title, description
 
 
@@ -3468,8 +3468,13 @@ def finalize_render_output(render_id: str, payload: WorkerRenderFinalizeRequest)
             if publish_settings.get("youtube_auto_upload"):
                 publish_job = db.execute("SELECT * FROM jobs WHERE id=?", (row["job_id"],)).fetchone()
                 publish_manifest = json.loads(row["output_manifest_json"] or "{}")
-                if publish_job:
-                    _queue_youtube_upload(db, row, publish_job, publish_manifest, now=now)
+                completed_publish_render = db.execute(
+                    "SELECT * FROM render_requests WHERE id=?", (render_id,)
+                ).fetchone()
+                if publish_job and completed_publish_render:
+                    _queue_youtube_upload(
+                        db, completed_publish_render, publish_job, publish_manifest, now=now
+                    )
             completed_preview_ids = [
                 preview["id"]
                 for preview in db.execute(
