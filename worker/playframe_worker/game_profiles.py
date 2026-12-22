@@ -114,7 +114,7 @@ ALIASES = {
 
 
 def normalize_game_profile(value: str | None) -> str:
-    key = (value or "auto").strip().lower().replace("-", "_").replace(" ", "_")
+    key = re.sub(r"[^a-z0-9]+", "_", (value or "auto").strip().lower()).strip("_")
     return ALIASES.get(key, "generic")
 
 
