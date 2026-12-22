@@ -64,10 +64,23 @@
 
 ## Milestone 6 — Notifications and operations
 
-- Durable webhook outbox with event IDs, retries and signatures.
-- Jarvis completion/failure notifications.
-- Storage, queue, worker and render telemetry.
-- Batch processing, retention settings and recovery tests.
+- [x] Durable webhook outbox with event IDs, retries and signatures.
+- [x] Jarvis completion/failure notifications.
+- [ ] Storage, queue, worker and render telemetry.
+- [ ] Batch processing, retention settings and recovery tests.
+
+## Milestone 7 — Platform publishing
+
+- [x] Separate publish-request lifecycle from verified render completion.
+- [x] YouTube OAuth connection with encrypted refresh-token storage.
+- [x] Resumable YouTube Shorts upload from the worker's shared-output mount.
+- [x] Persist upload sessions and recover interrupted transfers.
+- [x] Poll YouTube processing status and expose upload state in Archive.
+- [x] Manual upload from Archive and optional automatic upload after verified export.
+- [x] Private-by-default YouTube visibility, with explicit unlisted/public choices.
+- [ ] TikTok Content Posting API app eligibility, review and video.upload authorization.
+- [ ] TikTok watermark-free export variant and draft upload to creator inbox.
+- [ ] Platform-specific titles, descriptions, thumbnail generation and upload analytics.
 
 ## Acceptance criteria for first real-footage test
 
