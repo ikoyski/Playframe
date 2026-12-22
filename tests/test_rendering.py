@@ -296,6 +296,42 @@ class ApprovedRenderingApiTests(unittest.TestCase):
         self.assertIsNotNone(previous["output_manifest_json"])
         self.assertEqual(main.list_archive()["total"], 1)
 
+        second_claim = main.claim_next_render(
+            main.WorkerRenderClaimRequest(worker_id=self.worker_id)
+        )
+        self.assertEqual(second_claim["id"], rerendered["id"])
+        self.assertEqual(second_claim["export_version"], 2)
+        second_manifest = {
+            "output_file": (
+                f"{main.export_directory_name('mlbb/gameplay.mp4', 2048, 123456789)}"
+                "/export-v02-720x1280.mp4"
+            ),
+            "size_bytes": 4096,
+            "sha256": "c" * 64,
+            "duration_seconds": 48.0,
+            "width": 720,
+            "height": 1280,
+            "codec": "h264",
+            "platforms": ["tiktok", "youtube_shorts"],
+        }
+        main.prepare_render_output(
+            second_claim["id"],
+            main.WorkerRenderPreparedRequest(worker_id=self.worker_id, manifest=second_manifest),
+        )
+        main.finalize_render_output(
+            second_claim["id"],
+            main.WorkerRenderFinalizeRequest(worker_id=self.worker_id),
+        )
+        archive = main.list_archive()
+        self.assertEqual(archive["total"], 2)
+        self.assertEqual(
+            {item["output_file"] for item in archive["items"]},
+            {
+                f"{main.export_directory_name('mlbb/gameplay.mp4', 2048, 123456789)}/export-v01-720x1280.mp4",
+                f"{main.export_directory_name('mlbb/gameplay.mp4', 2048, 123456789)}/export-v02-720x1280.mp4",
+            },
+        )
+
     def test_legacy_render_unique_constraint_migrates_without_losing_exports(self):
         legacy_path = Path(self.temp_dir.name) / "legacy.db"
         now = main.utc_now()
