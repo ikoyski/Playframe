@@ -1423,9 +1423,10 @@ def save_youtube_upload_session(
         result = db.execute(
             """
             UPDATE publish_requests SET upload_session_encrypted=?, updated_at=?
-             WHERE id=? AND platform='youtube_shorts' AND status='uploading' AND claimed_by=?
+             WHERE id=? AND platform='youtube_shorts' AND status='uploading'
+               AND claimed_by=? AND lease_expires_at>?
             """,
-            (encrypted, now, publish_id, payload.worker_id),
+            (encrypted, now, publish_id, payload.worker_id, now),
         )
         if result.rowcount != 1:
             raise HTTPException(status_code=409, detail="YouTube upload is no longer leased to this worker")
@@ -1514,8 +1515,9 @@ def fail_youtube_publish(
                    lease_expires_at=NULL, claimed_by=NULL, updated_at=?
              WHERE id=? AND platform='youtube_shorts'
                AND status IN ('uploading','processing') AND claimed_by=?
+               AND lease_expires_at>?
             """,
-            (payload.error[:500], now, publish_id, payload.worker_id),
+            (payload.error[:500], now, publish_id, payload.worker_id, now),
         )
         if result.rowcount != 1:
             raise HTTPException(status_code=409, detail="YouTube publish request is no longer leased to this worker")
@@ -1977,6 +1979,9 @@ def finish_youtube_oauth(request: Request) -> RedirectResponse:
 def disconnect_youtube() -> dict[str, str]:
     with connect_db() as db:
         db.execute("DELETE FROM platform_accounts WHERE platform='youtube_shorts'")
+        db.execute(
+            "UPDATE settings SET value_json='false' WHERE key='youtube_auto_upload'"
+        )
         db.execute(
             """
             UPDATE publish_requests
@@ -3465,7 +3470,7 @@ def finalize_render_output(render_id: str, payload: WorkerRenderFinalizeRequest)
                     (now, row["job_id"]),
                 )
             publish_settings = read_settings(db)
-            if publish_settings.get("youtube_auto_upload"):
+            if publish_settings.get("youtube_auto_upload") and publish_settings.get("youtube_connected"):
                 publish_job = db.execute("SELECT * FROM jobs WHERE id=?", (row["job_id"],)).fetchone()
                 publish_manifest = json.loads(row["output_manifest_json"] or "{}")
                 completed_publish_render = db.execute(
