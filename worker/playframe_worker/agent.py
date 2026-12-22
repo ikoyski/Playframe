@@ -19,6 +19,11 @@ import requests
 from .analyzer import analyze_video
 from .music_library import build_music_catalog
 from .renderer import RenderError, build_render_file, sha256_file
+from .youtube_publisher import (
+    YouTubeUploadError,
+    get_video_processing_status,
+    upload_video_resumable,
+)
 
 LOG = logging.getLogger("playframe-worker")
 VIDEO_EXTENSIONS = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v"}
@@ -668,6 +673,143 @@ class Worker:
                 pass
 
 
+    def process_one_publish(self) -> None:
+        # The worker is the only machine with the shared output mount. Keep
+        # platform uploads on this host rather than copying masters to the server.
+        if (
+            not self.output_dir.is_dir()
+            or not os.path.ismount(self.output_dir)
+            or not os.access(self.output_dir, os.R_OK)
+        ):
+            return
+
+        response = self.request(
+            "POST",
+            "/api/publishing/claim",
+            json={"worker_id": self.worker_id},
+        ).json()
+        publish = response.get("publish")
+        if not publish:
+            return
+
+        publish_id = str(publish.get("id") or "")
+        access_token = str(publish.get("access_token") or "")
+        if not publish_id or not access_token:
+            LOG.error("Publishing claim returned an incomplete task")
+            return
+        try:
+            if publish.get("mode") == "poll":
+                video_id = str(publish.get("video_id") or "")
+                if not video_id:
+                    raise YouTubeUploadError("YouTube processing task has no video ID")
+                status = get_video_processing_status(access_token, video_id)
+                processing_status = status["processing_status"]
+                message = (
+                    "YouTube finished processing the Short"
+                    if processing_status == "succeeded"
+                    else "YouTube processing failed"
+                    if processing_status in {"failed", "terminated"}
+                    else "YouTube is still processing the uploaded Short"
+                )
+                self.request(
+                    "POST",
+                    f"/api/publishing/{publish_id}/status",
+                    json={
+                        "worker_id": self.worker_id,
+                        "processing_status": processing_status,
+                        "privacy_status": status.get("privacy_status", ""),
+                        "message": message,
+                    },
+                )
+                LOG.info(
+                    "YouTube publishing task %s: %s",
+                    publish_id,
+                    processing_status,
+                )
+                return
+
+            relative_text = str(publish.get("output_file") or "").replace("\\\\", "/")
+            relative = PurePosixPath(relative_text)
+            if (
+                not relative.parts
+                or relative.is_absolute()
+                or any(part in ("", ".", "..") for part in relative.parts)
+                or relative.parts[0].endswith(":")
+            ):
+                raise YouTubeUploadError("Server supplied an unsafe YouTube export path")
+            output_root = self.output_dir.resolve()
+            output_path = output_root.joinpath(*relative.parts).resolve(strict=True)
+            try:
+                output_path.relative_to(output_root)
+            except ValueError as exc:
+                raise YouTubeUploadError("YouTube export resolves outside the shared output folder") from exc
+            if not output_path.is_file():
+                raise YouTubeUploadError("Verified YouTube export file is missing")
+            expected_size = int(publish.get("size_bytes") or 0)
+            expected_sha256 = str(publish.get("sha256") or "").lower()
+            if output_path.stat().st_size != expected_size or sha256_file(output_path) != expected_sha256:
+                raise YouTubeUploadError("Shared output file no longer matches the verified export manifest")
+
+            metadata = {
+                "snippet": {
+                    "title": str(publish.get("title") or "Gameplay highlights")[:100],
+                    "description": str(publish.get("description") or "#Shorts")[:5000],
+                    "categoryId": "20",
+                },
+                "status": {
+                    "privacyStatus": str(publish.get("privacy_status") or "private"),
+                    "selfDeclaredMadeForKids": False,
+                },
+            }
+
+            def save_session(session_url: str) -> None:
+                self.request(
+                    "POST",
+                    f"/api/publishing/{publish_id}/session",
+                    json={"worker_id": self.worker_id, "session_url": session_url},
+                )
+
+            def report_progress(percent: int, message: str) -> None:
+                self.request(
+                    "POST",
+                    f"/api/publishing/{publish_id}/progress",
+                    json={
+                        "worker_id": self.worker_id,
+                        "progress": max(0, min(99, float(percent))),
+                        "message": message[:500],
+                    },
+                )
+
+            result = upload_video_resumable(
+                file_path=output_path,
+                access_token=access_token,
+                metadata=metadata,
+                session_url=publish.get("upload_session_url"),
+                on_session=save_session,
+                on_progress=report_progress,
+            )
+            video_id = str(result.get("id") or "")
+            if not video_id:
+                raise YouTubeUploadError("YouTube upload completed without a video ID")
+            self.request(
+                "POST",
+                f"/api/publishing/{publish_id}/uploaded",
+                json={"worker_id": self.worker_id, "video_id": video_id},
+            )
+            LOG.info("YouTube upload %s completed transfer; processing is pending", publish_id)
+        except Exception as exc:
+            message = f"{type(exc).__name__}: {exc}"[:500]
+            LOG.exception("YouTube publishing task %s failed", publish_id)
+            try:
+                self.request(
+                    "POST",
+                    f"/api/publishing/{publish_id}/fail",
+                    json={"worker_id": self.worker_id, "error": message},
+                )
+            except requests.RequestException:
+                LOG.exception("Could not report YouTube publish failure for %s", publish_id)
+
+
     def sync_music_library(self) -> None:
         if not self.music_dir.is_dir() or not os.path.ismount(self.music_dir):
             LOG.warning("Music library mount is unavailable at %s; catalog sync skipped", self.music_dir)
@@ -753,6 +895,7 @@ class Worker:
                 self.sync_music_library()
                 self.process_one_render()
                 self.process_one_preview()
+                self.process_one_publish()
                 self.process_one_job()
                 self.process_one_preview()
                 self.advance_autonomous_workflow()
