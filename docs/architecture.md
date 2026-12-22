@@ -1,8 +1,8 @@
-# SavageEditor architecture
+# Playframe architecture
 
 ## Goals
 
-SavageEditor is an autonomous gameplay-to-short-video production system. The user drops original recordings into a shared folder; the system discovers stable files, creates jobs, analyses gameplay, chooses highlights and an editing treatment, renders vertical exports on a dedicated worker, and stores the deliverables back on shared storage.
+Playframe is an autonomous gameplay-to-short-video production system. The user drops original recordings into a shared folder; the system discovers stable files, creates jobs, analyses gameplay, chooses highlights and an editing treatment, renders vertical exports on a dedicated worker, and stores the deliverables back on shared storage.
 
 The system is independent of Jarvis-Command. Jarvis is an optional notification receiver only.
 
@@ -20,7 +20,7 @@ The initial folder contract is:
 
 ```text
 gameplay-channel/
-  raw/          # Original recordings; SavageEditor never modifies or deletes these
+  raw/          # Original recordings; Playframe never modifies or deletes these
   processing/   # Optional shared job manifests / operator visibility
   output/       # Final TikTok and YouTube Shorts exports
   thumbnails/   # Final preview images
@@ -51,7 +51,7 @@ The laptop mounts the share and exposes the raw and output locations to its work
 14. Review state is persisted separately from the AI plan. Regenerating a plan resets approval and marks older preview requests stale, preventing approval against previews from a different edit.
 **Caption editing:** Caption overlays are operator-editable per clip. Saving a caption creates a new plan version and resets approval, but preserves ready source previews and source-cut acknowledgements because the reviewed time ranges did not change. An empty caption suppresses that clip's caption overlay.
 
-15. Approval is a human review record only. It does not itself queue a render. Final rendering has a separate server-wide feature gate, `SAVAGE_RENDERING_ENABLED`, which defaults to `false`; the API rejects render queue requests and workers cannot claim renders while it is off.
+15. Approval is a human review record only. It does not itself queue a render. Final rendering has a separate server-wide feature gate, `PLAYFRAME_RENDERING_ENABLED`, which defaults to `false`; the API rejects render queue requests and workers cannot claim renders while it is off.
 16. When an operator deliberately enables the server gate and queues a render, the control plane revalidates the exact current approved plan, saved reviewer acknowledgements, ready previews, target runtime, candidate IDs and source timecodes. It snapshots the plan and approval timestamp in a durable render request tied to that plan version.
 17. The same laptop worker that owns the verified staged source claims the render through its outbound bearer-authenticated connection. The worker rechecks the job-scoped scratch path, file size and SHA-256 before invoking FFmpeg. A plan regeneration, rejection, approval timestamp change or expired worker lease prevents a stale render from being finalized.
 18. The renderer creates a single vertical 9:16 H.264 MP4 master using the approved cuts in plan order. The full gameplay frame is fitted over a blurred background rather than cropped, preserving the HUD. A strict enum in each cut selects clean/punch/cinematic grading and cut/crossfade/flash/wipe/dip-to-black transition behavior; the free-form transition note is display-only. Caption text is written to local text files and rendered through a fixed DejaVu font, never interpolated into FFmpeg filter syntax. A short opening title and a sanitized closing-card suggestion are overlaid in portrait-safe regions. CPU x264 is the fallback; NVENC is attempted only when the worker reports support. The output is probed for codec, dimensions, audio stream and duration.

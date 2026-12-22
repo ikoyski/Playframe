@@ -1,6 +1,6 @@
-# SavageEditor worker
+# Playframe worker
 
-The worker runs on the Ryzen laptop, initiates outbound requests to the SavageEditor control plane, and reads a locally mounted SMB raw folder. Do not point it at a UNC path inside the server container; the worker must see the shared-pve mount from the laptop.
+The worker runs on the Ryzen laptop, initiates outbound requests to the Playframe control plane, and reads a locally mounted SMB raw folder. Do not point it at a UNC path inside the server container; the worker must see the shared-pve mount from the laptop.
 
 ## Current behavior
 
@@ -14,19 +14,19 @@ The worker runs on the Ryzen laptop, initiates outbound requests to the SavageEd
 - Reports `staged` only after checksum verification.
 - Claims the staged job again on the same worker, then runs local gameplay analysis.
 - Uses FFmpeg/FFprobe for sparse frame sampling, scene changes and media metadata.
-- Uses Tesseract OCR to detect MLBB announcements such as Savage, Maniac, Legendary, multi-kills and match-result text.
+- Uses Tesseract OCR to detect MLBB announcement phrases, named streak/multi-kill cues, and match-result text.
 - Measures one-second audio activity windows and combines independent signals into timestamped highlight candidates.
 - Saves the structured candidate timeline in the control-plane SQLite database.
 - Polls for preview requests for its own staged jobs after analysis.
 - Revalidates the job-scoped scratch path and source file size, then uses FFmpeg to create a 4–18-second review proxy with its longest edge capped at 640 pixels, preserving portrait or landscape orientation.
 - Uploads only the low-resolution proxy through the worker-authenticated API; the control plane stores it under the persistent application data volume for authenticated browser playback.
 - Removes the temporary local preview after upload. Raw SMB recordings remain read-only and are never sent to the AI provider or served from the control plane.
-- Polls for final render requests only when `/media/output` is a writable mounted volume. The server independently keeps this queue disabled unless `SAVAGE_RENDERING_ENABLED=true` is explicitly configured.
+- Polls for final render requests only when `/media/output` is a writable mounted volume. The server independently keeps this queue disabled unless `PLAYFRAME_RENDERING_ENABLED=true` is explicitly configured.
 - Before rendering, revalidates the job-scoped staged path, source size and SHA-256, then rechecks every approved cut and runtime constraint.
 - Produces one 9:16 H.264 master MP4 using FFmpeg. The full gameplay image is fitted over a blurred background to avoid cropping HUD elements; approved clean/punch/cinematic grading, readable text overlays and cut/crossfade/flash/wipe/dip transitions are applied without accepting arbitrary filter commands.
 - Adds the plan title, per-cut caption overlays and a cleaned closing-card suggestion when supplied. Original gameplay audio is loudness-normalized with short fades and transition crossfades; no music or synthetic sound effects are inserted.
 - NVENC is tried only when available, with CPU x264 fallback. The worker image includes DejaVu Sans for deterministic FFmpeg text rendering.
-- Copies the completed export into `.savageeditor-staging/<render_id>` on shared output, verifies the copy's byte count and SHA-256, reports a validated manifest, then promotes it into `<job_id>/<render_id>/`. The server marks completion only after final plan-version and approval checks.
+- Copies the completed export into `.playframe-staging/<render_id>` on shared output, verifies the copy's byte count and SHA-256, reports a validated manifest, then promotes it into `<job_id>/<render_id>/`. The server marks completion only after final plan-version and approval checks.
 
 **The creative-effects renderer still creates a single master MP4.** It applies whitelisted visual presets, plan-driven captions, opening/closing text, approved transitions and processing to the original gameplay audio. It does not add music or synthetic sound effects; use only user-supplied/licensed assets in a later increment. Thumbnails and platform-specific transcodes remain future work. The server-side rendering switch defaults to off; approval alone never queues a render.
 
@@ -39,34 +39,34 @@ cd worker
 py -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-$env:SAVAGE_API_URL = "https://util.pve.ikoyski.top:9449"
-$env:SAVAGE_WORKER_TOKEN = "<same-token-as-control-plane>"
-$env:SAVAGE_WORKER_NAME = "SAM-LAPTOP-renderer"
-$env:SAVAGE_RAW_DIR = "Z:\gameplay-channel\raw"
-$env:SAVAGE_SCRATCH_DIR = "D:\SavageEditor\scratch"
-python -m savage_worker.agent
+$env:PLAYFRAME_API_URL = "https://util.pve.ikoyski.top:9449"
+$env:PLAYFRAME_WORKER_TOKEN = "<same-token-as-control-plane>"
+$env:PLAYFRAME_WORKER_NAME = "SAM-LAPTOP-renderer"
+$env:PLAYFRAME_RAW_DIR = "Z:\gameplay-channel\raw"
+$env:PLAYFRAME_SCRATCH_DIR = "D:\Playframe\scratch"
+python -m playframe_worker.agent
 ```
 
-Use a unique, stable `SAVAGE_WORKER_NAME` for each machine. The generated worker ID is based on this name and remains stable across container recreation. On Linux, use the equivalent mount point and export the same variables.
+Use a unique, stable `PLAYFRAME_WORKER_NAME` for each machine. The generated worker ID is based on this name and remains stable across container recreation. On Linux, use the equivalent mount point and export the same variables.
 
 ## Container run
 
-The included Dockerfile is a Linux worker image. Mount the host's SMB raw folder into `/media/raw:ro`, a local SSD directory into `/scratch`, and the shared `gameplay-channel/output` directory read-write into `/media/output`. Set `SAVAGE_OUTPUT_DIR=/media/output`. The worker refuses to claim final render work unless this output mount is present and writable, so it cannot accidentally save exports into ephemeral container storage. The WSL systemd unit should continue to verify `/mnt/shared-pve` is mounted before starting Docker.
+The included Dockerfile is a Linux worker image. Mount the host's SMB raw folder into `/media/raw:ro`, a local SSD directory into `/scratch`, and the shared `gameplay-channel/output` directory read-write into `/media/output`. Set `PLAYFRAME_OUTPUT_DIR=/media/output`. The worker refuses to claim final render work unless this output mount is present and writable, so it cannot accidentally save exports into ephemeral container storage. The WSL systemd unit should continue to verify `/mnt/shared-pve` is mounted before starting Docker.
 
 Example Compose mounts (retain the existing service name, environment and other mounts):
 
 ```yaml
 environment:
-  SAVAGE_MUSIC_DIR: /media/music
+  PLAYFRAME_MUSIC_DIR: /media/music
 volumes:
   - /mnt/shared-pve/gameplay-channel/raw:/media/raw:ro
   - /mnt/shared-pve/gameplay-channel/music:/media/music:ro
-  - /home/ikoyski/savage-editor/scratch:/scratch
+  - /home/ikoyski/playframe/scratch:/scratch
   - /mnt/shared-pve/gameplay-channel/output:/media/output
 ```
 
 The music source folder is read-only. The worker scans supported audio files and matching `<filename>.<extension>.json` sidecars, creates 20-second MP3 previews in scratch, and uploads only those previews to the control plane for authenticated dashboard playback. See [the music library guide](../docs/music-library.md) for the sidecar schema and rights eligibility rules. The dashboard setting stores the host path `/mnt/shared-pve/gameplay-channel/music`; inside the worker container, the same folder must be mounted at `/media/music`.
 
-Set `SAVAGE_MIN_FREE_BYTES` to adjust the default 512 MiB scratch reserve when needed. The final-render queue is controlled separately by `SAVAGE_RENDERING_ENABLED` on the server and remains disabled by default.
+Set `PLAYFRAME_MIN_FREE_BYTES` to adjust the default 512 MiB scratch reserve when needed. The final-render queue is controlled separately by `PLAYFRAME_RENDERING_ENABLED` on the server and remains disabled by default.
 
 Keep the existing Ollama service unchanged. This worker does not load local AI models or connect to Ollama. GPU passthrough and NVENC encoding are not used by the analysis milestone.

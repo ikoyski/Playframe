@@ -514,7 +514,7 @@ def generate_edit_plan(
         "Do not claim it has been rendered, approved, or published. "
     )
     system_prompt = (
-        "You are SavageEditor, a gameplay short-form creative director. "
+        "You are Playframe, a gameplay short-form creative director. "
         "Create a concise, coherent edit plan using only the supplied candidate evidence. "
         "Do not invent gameplay actions, outcomes, dialogue, or visual details that are not present in the evidence. "
         "OCR labels can be wrong and confidence scores are heuristic; express uncertainty in rationale when appropriate. "
@@ -586,7 +586,7 @@ def generate_edit_plan(
             "response_format": {
                 "type": "json_schema",
                 "json_schema": {
-                    "name": "savage_editor_edit_plan",
+                    "name": "playframe_edit_plan",
                     "strict": True,
                     "schema": response_schema,
                 },
@@ -604,7 +604,7 @@ def generate_edit_plan(
                 "Authorization": f"Bearer {api_key}",
                 "Content-Type": "application/json",
                 "HTTP-Referer": "https://util.pve.ikoyski.top:9449",
-                "X-OpenRouter-Title": "SavageEditor",
+                "X-OpenRouter-Title": "Playframe",
             },
             method="POST",
         )

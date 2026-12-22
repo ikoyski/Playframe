@@ -10,7 +10,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "worker"))
 
-from savage_worker import renderer
+from playframe_worker import renderer
 
 
 class WorkerRendererTests(unittest.TestCase):
@@ -32,10 +32,10 @@ class WorkerRendererTests(unittest.TestCase):
                 "target_duration_seconds": 60,
                 "output_resolution": "720x1280",
                 "target_platforms": ["tiktok", "youtube_shorts"],
-                "plan_title": "Savage to the Finish",
+                "plan_title": "Clutch to the Finish",
                 "closing_card": "GG — FULL RUN IN BIO",
                 "clips": [
-                    {"candidate_id": "H001", "source_start_seconds": 100, "source_end_seconds": 118, "caption_overlay": "SAVAGE?", "visual_effect": "punch", "transition_effect": "cut"},
+                    {"candidate_id": "H001", "source_start_seconds": 100, "source_end_seconds": 118, "caption_overlay": "NO WAY!", "visual_effect": "punch", "transition_effect": "cut"},
                     {"candidate_id": "H002", "source_start_seconds": 208, "source_end_seconds": 226, "caption_overlay": "KEEP THE PRESSURE", "visual_effect": "clean", "transition_effect": "crossfade"},
                     {"candidate_id": "H003", "source_start_seconds": 310, "source_end_seconds": 322, "caption_overlay": "HAS SLAIN", "visual_effect": "cinematic", "transition_effect": "flash"},
                 ],
@@ -357,7 +357,7 @@ class WorkerRendererTests(unittest.TestCase):
             self._render_with_probe_stream_durations("47.5", "33.4")
 
     def test_worker_does_not_claim_render_without_shared_output_mount(self):
-        from savage_worker import agent
+        from playframe_worker import agent
 
         worker = agent.Worker.__new__(agent.Worker)
         worker.output_dir = self.scratch / "output"
@@ -371,7 +371,7 @@ class WorkerRendererTests(unittest.TestCase):
         self.assertEqual(calls, [])
 
     def test_worker_publishes_readable_versioned_export_and_cleans_temp_files(self):
-        from savage_worker import agent
+        from playframe_worker import agent
 
         output_dir = self.scratch / "shared-output"
         output_dir.mkdir()
@@ -439,8 +439,8 @@ class WorkerRendererTests(unittest.TestCase):
             captured_manifests[0]["output_file"],
             f"{output_folder}/export-v02-720x1280.mp4",
         )
-        self.assertFalse((output_dir / ".savageeditor-staging" / render_id).exists())
-        self.assertFalse((output_dir / ".savageeditor-staging").exists())
+        self.assertFalse((output_dir / ".playframe-staging" / render_id).exists())
+        self.assertFalse((output_dir / ".playframe-staging").exists())
         self.assertFalse(local_work.exists())
 
     def test_nvenc_failure_falls_back_to_cpu_encoder(self):

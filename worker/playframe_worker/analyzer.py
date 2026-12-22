@@ -339,7 +339,7 @@ def _detect_scene_changes(
     duration: float,
     progress: ProgressCallback,
 ) -> list[float]:
-    threshold = os.getenv("SAVAGE_SCENE_THRESHOLD", "0.32")
+    threshold = os.getenv("PLAYFRAME_SCENE_THRESHOLD", "0.32")
     command = [
         os.getenv("FFMPEG", "ffmpeg"),
         "-hide_banner", "-loglevel", "info", "-nostats",

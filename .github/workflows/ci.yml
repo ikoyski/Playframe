@@ -1,4 +1,4 @@
-name: SavageEditor CI
+name: Playframe CI
 
 on:
   pull_request:

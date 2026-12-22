@@ -19,7 +19,7 @@ class CreativeReviewTests(unittest.TestCase):
         self.root = Path(self.temp_dir.name)
         self.original_db_path = main.DB_PATH
         self.original_preview_root = main.PREVIEW_ROOT
-        main.DB_PATH = self.root / "savageeditor.db"
+        main.DB_PATH = self.root / "playframe.db"
         main.PREVIEW_ROOT = self.root / "previews"
         main.initialize_database()
         self.worker_id = "review-worker"

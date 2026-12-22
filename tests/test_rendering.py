@@ -53,7 +53,7 @@ class ApprovedRenderingApiTests(unittest.TestCase):
         self.original_db = main.DB_PATH
         self.original_preview = main.PREVIEW_ROOT
         self.original_enabled = main.RENDERING_ENABLED
-        main.DB_PATH = Path(self.temp_dir.name) / "savageeditor.db"
+        main.DB_PATH = Path(self.temp_dir.name) / "playframe.db"
         main.PREVIEW_ROOT = Path(self.temp_dir.name) / "previews"
         main.RENDERING_ENABLED = True
         main.initialize_database()

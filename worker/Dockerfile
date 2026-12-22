@@ -9,6 +9,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg fonts-de
 WORKDIR /worker
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY savage_worker ./savage_worker
+COPY playframe_worker ./playframe_worker
 
-CMD ["python", "-m", "savage_worker.agent"]
+CMD ["python", "-m", "playframe_worker.agent"]

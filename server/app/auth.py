@@ -9,7 +9,7 @@ import time
 from math import ceil
 from typing import Any
 
-SESSION_COOKIE_NAME = "savage.sid"
+SESSION_COOKIE_NAME = "playframe.sid"
 SESSION_TTL_SECONDS = 12 * 60 * 60
 LOGIN_WINDOW_SECONDS = 15 * 60
 MAX_LOGIN_ATTEMPTS = 5
@@ -25,29 +25,29 @@ class AppAuthGate:
         cookie_secure: bool | None = None,
     ) -> None:
         configured_hash = (
-            os.getenv("SAVAGE_APP_PASSWORD_HASH", "") if password_hash is None else password_hash
+            os.getenv("PLAYFRAME_APP_PASSWORD_HASH", "") if password_hash is None else password_hash
         ).strip().lower()
         if configured_hash and not re.fullmatch(r"[a-f0-9]{64}", configured_hash):
             raise ValueError(
-                "SAVAGE_APP_PASSWORD_HASH must be a 64-character hexadecimal SHA-256 hash."
+                "PLAYFRAME_APP_PASSWORD_HASH must be a 64-character hexadecimal SHA-256 hash."
             )
         self.password_hash = configured_hash
         self.enabled = bool(configured_hash)
 
         configured_secret = (
-            os.getenv("SAVAGE_SESSION_SECRET", "") if session_secret is None else session_secret
+            os.getenv("PLAYFRAME_SESSION_SECRET", "") if session_secret is None else session_secret
         ).strip()
         if self.enabled and len(configured_secret) < 32:
             raise ValueError(
-                "SAVAGE_SESSION_SECRET must contain at least 32 characters when password "
+                "PLAYFRAME_SESSION_SECRET must contain at least 32 characters when password "
                 "authentication is enabled."
             )
         self.session_secret = (configured_secret or secrets.token_urlsafe(48)).encode("utf-8")
 
         if cookie_secure is None:
-            configured_cookie_secure = os.getenv("SAVAGE_COOKIE_SECURE", "").strip().lower()
+            configured_cookie_secure = os.getenv("PLAYFRAME_COOKIE_SECURE", "").strip().lower()
             if configured_cookie_secure and configured_cookie_secure not in {"true", "false"}:
-                raise ValueError("SAVAGE_COOKIE_SECURE must be true or false.")
+                raise ValueError("PLAYFRAME_COOKIE_SECURE must be true or false.")
             self.cookie_secure = (
                 configured_cookie_secure == "true"
                 if configured_cookie_secure

@@ -71,7 +71,7 @@ class AutonomousWorkflowTests(unittest.TestCase):
         self.original_db = main.DB_PATH
         self.original_preview = main.PREVIEW_ROOT
         self.original_rendering_enabled = main.RENDERING_ENABLED
-        main.DB_PATH = Path(self.temp_dir.name) / "savageeditor.db"
+        main.DB_PATH = Path(self.temp_dir.name) / "playframe.db"
         main.PREVIEW_ROOT = Path(self.temp_dir.name) / "previews"
         main.RENDERING_ENABLED = False
         main.initialize_database()
@@ -178,7 +178,7 @@ class AutonomousWorkflowTests(unittest.TestCase):
         self.assertEqual(json.loads(job["creative_plan_reviewed_json"]), [])
         self.assertIsNotNone(job["creative_plan_machine_approved_at"])
         decision = json.loads(job["creative_plan_machine_decision_json"])
-        self.assertEqual(decision["decision_by"], "savage-editor-autonomous-policy-v1")
+        self.assertEqual(decision["decision_by"], "playframe-autonomous-policy-v1")
         self.assertTrue(decision["checks"]["human_review_bypassed"])
         self.assertTrue(decision["checks"]["evidence_quality_validated"])
         plan = json.loads(job["creative_plan_json"])["plan"]

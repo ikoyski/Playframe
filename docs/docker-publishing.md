@@ -1,48 +1,44 @@
 # Docker image publishing
 
-SavageEditor publishes two independent Linux/amd64 images to Docker Hub.
+Playframe publishes three independent Linux/amd64 images to Docker Hub.
 
 | Component | Docker Hub image | Build context |
 |---|---|---|
-| Control plane | `ikoyski/savage-editor-server` | `server/` |
-| Laptop worker | `ikoyski/savage-editor-worker` | `worker/` |
+| Studio control plane | `ikoyski/playframe-server` | `server/` |
+| Laptop worker | `ikoyski/playframe-worker` | `worker/` |
+| Public marketing site | `ikoyski/playframe-site` | `website/` |
 
 ## GitHub Actions
 
 Workflow: `.github/workflows/docker-publish.yml`
 
-Triggers:
-- Push to `main`: build and publish both images.
-- Pull request targeting `main`: build both images but do not publish.
-- Manual workflow dispatch: build and publish.
+A push to `main` builds and publishes all three images. Pull requests build all three images without publishing. Manual workflow dispatch also builds and publishes.
 
 Required repository secrets:
+
 - `DOCKER_USERNAME`: Docker Hub username.
-- `DOCKER_PASSWORD`: Docker Hub personal access token with write permission.
+- `DOCKER_PASSWORD`: Docker Hub access token with write permission.
 
-Tags on the default branch:
-- `latest`
-- `main`
-- `sha-<short-commit>`
+The default-branch tags are `latest`, `main`, and `sha-<short-commit>`. Images target `linux/amd64`, matching the current server and laptop worker.
 
-Pull requests receive a temporary `pr-<number>` metadata tag for build reporting, but the workflow never pushes PR images.
+## Services and ports
 
-Images are built for `linux/amd64`, matching the current util-pve and Ryzen laptop deployment targets. Add ARM64 only when an ARM worker or host is introduced and tested.
+The root Compose file runs:
 
-The workflow uses Docker Buildx, GitHub Actions layer cache, SBOM generation and minimal provenance metadata.
+- `playframe-server`: authenticated Studio/API on `127.0.0.1:8100`.
+- `playframe-site`: public marketing site on `127.0.0.1:8101`.
 
-## util-pve deployment
+Keep the Caddy routes separate. The public hostname should reverse-proxy to port 8101. The existing private Studio hostname should continue to reverse-proxy to port 8100 until a dedicated Studio hostname is configured.
 
-The root Compose file references the published server image. From the checked-out deployment directory:
+## Deployment
+
+After a PR is merged and the three images have been published, run from the deployment directory:
 
 ```bash
 docker compose pull
 docker compose up -d
-docker compose logs -f savage-editor
+sleep 2
+docker compose ps
 ```
 
-To pin a specific commit image instead of `latest`, set `SAVAGE_EDITOR_TAG=sha-<short-commit>` in the deployment `.env` file.
-
-## Worker deployment
-
-The worker image is published independently. Do not install it on the Ryzen laptop until the laptop OS, SMB mount method, scratch SSD path and NVIDIA GPU access are confirmed. Existing Ollama is not part of this image and must remain untouched.
+To pin an exact release, set `PLAYFRAME_IMAGE_TAG=sha-<short-commit>` in the private `.env` file.

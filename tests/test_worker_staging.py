@@ -9,7 +9,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "worker"))
 
-from savage_worker.agent import Worker
+from playframe_worker.agent import Worker
 
 
 class WorkerStagingTests(unittest.TestCase):
@@ -21,16 +21,16 @@ class WorkerStagingTests(unittest.TestCase):
         self.raw.mkdir()
         self.scratch.mkdir()
         self.source = self.raw / "gameplay.mp4"
-        self.payload = (b"SavageEditor staging test data\x00" * 4096)
+        self.payload = (b"Playframe staging test data\x00" * 4096)
         self.source.write_bytes(self.payload)
 
         environment = {
-            "SAVAGE_API_URL": "https://savage-editor.invalid",
-            "SAVAGE_WORKER_TOKEN": "test-token",
-            "SAVAGE_RAW_DIR": str(self.raw),
-            "SAVAGE_SCRATCH_DIR": str(self.scratch),
-            "SAVAGE_WORKER_NAME": "staging-test-worker",
-            "SAVAGE_MIN_FREE_BYTES": "0",
+            "PLAYFRAME_API_URL": "https://playframe.invalid",
+            "PLAYFRAME_WORKER_TOKEN": "test-token",
+            "PLAYFRAME_RAW_DIR": str(self.raw),
+            "PLAYFRAME_SCRATCH_DIR": str(self.scratch),
+            "PLAYFRAME_WORKER_NAME": "staging-test-worker",
+            "PLAYFRAME_MIN_FREE_BYTES": "0",
         }
         with patch.dict(os.environ, environment):
             self.worker = Worker()
@@ -79,7 +79,7 @@ class WorkerStagingTests(unittest.TestCase):
             self.worker.stage_job(job)
 
     def test_worker_identity_is_stable_for_configured_name(self):
-        with patch.dict(os.environ, {"SAVAGE_WORKER_NAME": "stable-name"}):
+        with patch.dict(os.environ, {"PLAYFRAME_WORKER_NAME": "stable-name"}):
             first = Worker()
             second = Worker()
 

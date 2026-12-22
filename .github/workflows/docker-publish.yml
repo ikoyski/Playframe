@@ -1,4 +1,4 @@
-name: Build and publish Docker images
+name: Build and publish Playframe images
 
 on:
   push:
@@ -19,13 +19,17 @@ jobs:
       matrix:
         include:
           - component: server
-            image: savage-editor-server
+            image: playframe-server
             context: ./server
             dockerfile: ./server/Dockerfile
           - component: worker
-            image: savage-editor-worker
+            image: playframe-worker
             context: ./worker
             dockerfile: ./worker/Dockerfile
+          - component: public-site
+            image: playframe-site
+            context: ./website
+            dockerfile: ./website/Dockerfile
 
     steps:
       - name: Check out source
@@ -61,7 +65,7 @@ jobs:
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=savage-editor-${{ matrix.component }}
-          cache-to: type=gha,mode=max,scope=savage-editor-${{ matrix.component }}
+          cache-from: type=gha,scope=playframe-${{ matrix.component }}
+          cache-to: type=gha,mode=max,scope=playframe-${{ matrix.component }}
           provenance: mode=min
           sbom: true
