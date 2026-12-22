@@ -14,7 +14,7 @@ The worker runs on the Ryzen laptop, initiates outbound requests to the Playfram
 - Reports `staged` only after checksum verification.
 - Claims the staged job again on the same worker, then runs local gameplay analysis.
 - Uses FFmpeg/FFprobe for sparse frame sampling, scene changes and media metadata.
-- Uses Tesseract OCR to detect MLBB announcements such as Savage, Maniac, Legendary, multi-kills and match-result text.
+- Uses Tesseract OCR to detect MLBB announcement phrases, named streak/multi-kill cues, and match-result text.
 - Measures one-second audio activity windows and combines independent signals into timestamped highlight candidates.
 - Saves the structured candidate timeline in the control-plane SQLite database.
 - Polls for preview requests for its own staged jobs after analysis.
