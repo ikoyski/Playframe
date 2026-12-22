@@ -165,8 +165,24 @@ class ApprovedRenderingApiTests(unittest.TestCase):
 
         with main.connect_db() as db:
             db.execute(
-                "UPDATE render_requests SET status='completed', progress=100, completed_at=?, updated_at=? WHERE id=?",
-                (main.utc_now(), main.utc_now(), queued["id"]),
+                """
+                UPDATE render_requests
+                   SET status='completed', progress=100, output_manifest_json=?,
+                       completed_at=?, updated_at=?
+                 WHERE id=?
+                """,
+                (
+                    json.dumps({
+                        "output_file": (
+                            f"{main.export_directory_name('mlbb/gameplay.mp4', 2048, 123456789)}"
+                            "/export-v01-720x1280.mp4"
+                        ),
+                        "sha256": "b" * 64,
+                    }),
+                    main.utc_now(),
+                    main.utc_now(),
+                    queued["id"],
+                ),
             )
 
         dashboard = main.dashboard_data()
