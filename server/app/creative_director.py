@@ -176,6 +176,7 @@ def build_evidence_payload(analysis_report: dict[str, Any]) -> dict[str, Any]:
     media = analysis_report.get("media") if isinstance(analysis_report.get("media"), dict) else {}
     return {
         "game_profile": analysis_report.get("game_profile_resolved", "unknown"),
+        "game_profile_guidance": str(analysis_report.get("game_profile_guidance") or "")[:900],
         "duration_seconds": media.get("duration_seconds"),
         "video": media.get("video", {}),
         "candidate_count": len(compact_candidates),
@@ -511,7 +512,10 @@ def generate_edit_plan(
 
     autonomous_mode = settings.get("production_mode") == "autonomous"
     game_profile = str(evidence.get("game_profile") or "generic")
-    profile_guidance = PROFILE_CREATIVE_GUIDANCE.get(game_profile, PROFILE_CREATIVE_GUIDANCE["generic"])
+    profile_guidance = (
+        str(evidence.get("game_profile_guidance") or "").strip()
+        or PROFILE_CREATIVE_GUIDANCE.get(game_profile, PROFILE_CREATIVE_GUIDANCE["generic"])
+    )
     workflow_instructions = (
         "This run uses fully autonomous production. Do not describe the plan as a human-editor draft, "
         "do not state that human review or human approval is required, and do not claim that machine approval "
