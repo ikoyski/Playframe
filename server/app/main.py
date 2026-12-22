@@ -1315,6 +1315,13 @@ def claim_next_youtube_publish(payload: WorkerPublishClaimRequest) -> dict[str, 
             """,
             (now, now),
         )
+        worker = db.execute(
+            "SELECT status, last_seen FROM workers WHERE id=?",
+            (payload.worker_id,),
+        ).fetchone()
+        stale_before = (now_dt - timedelta(seconds=90)).isoformat()
+        if not worker or worker["status"] != "online" or worker["last_seen"] < stale_before:
+            raise HTTPException(status_code=409, detail="Worker must send a recent heartbeat before claiming publishing jobs")
         account = db.execute(
             "SELECT refresh_token_encrypted FROM platform_accounts WHERE platform='youtube_shorts'"
         ).fetchone()
