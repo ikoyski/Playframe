@@ -225,7 +225,7 @@
     .settings-column:last-child{border-right:0}
     .field{margin-bottom:15px}
     label{display:block;margin-bottom:7px;color:var(--muted);font:9px var(--mono);letter-spacing:.12em;text-transform:uppercase}
-    input[type=text],select{width:100%;min-height:39px;padding:9px 11px;border:1px solid #424a3d;border-radius:0;outline:0;background:#11140f;color:var(--text);font:11px var(--mono)}
+    input[type=text],input[type=search],select{width:100%;min-height:39px;padding:9px 11px;border:1px solid #424a3d;border-radius:0;outline:0;background:#11140f;color:var(--text);font:11px var(--mono)}
     input[type=text]:focus,select:focus{border-color:var(--acid);box-shadow:0 0 0 2px rgba(217,255,96,.08)}
     .profile-options{display:flex;gap:8px;flex-wrap:wrap}
     .profile-option{display:inline-flex;align-items:center;gap:7px;padding:8px 10px;border:1px solid var(--line);color:var(--muted);font-size:10px;cursor:pointer}
@@ -406,7 +406,7 @@
         <form id="settings-form" class="settings-body">
           <div class="settings-column">
             <div class="field"><label for="raw-folder">Raw footage directory</label><input type="text" id="raw-folder" autocomplete="off"><p class="field-note">Read-only source material. Originals are never modified by SavageEditor.</p></div>
-            <div class="field"><label for="output-folder">Finished exports directory</label><input type="text" id="output-folder" autocomplete="off"><p class="field-note">Verified vertical exports are copied here after the worker milestone is implemented.</p></div>
+            <div class="field"><label for="output-folder">Finished exports directory</label><input type="text" id="output-folder" autocomplete="off"><p class="field-note">Verified MP4 exports are stored in readable per-recording folders. Reprocessing adds a new version without removing earlier exports.</p></div>
             <div class="field"><label>Publish targets</label><div class="profile-options">
               <label class="profile-option"><input type="checkbox" id="profile-tiktok" value="tiktok"> TikTok</label>
               <label class="profile-option"><input type="checkbox" id="profile-youtube" value="youtube_shorts"> YouTube Shorts</label>
@@ -455,7 +455,7 @@
       <footer class="footnote">
         <span><strong>SAVAGEEDITOR</strong> / CONTROL PLANE BUILD 0.1</span>
         <span id="updated-at">Waiting for first sync</span>
-        <span>ANALYSIS + CREATIVE PLANNING ENABLED / RENDERING NOT YET ENABLED</span>
+        <span>LOCAL ANALYSIS / APPROVAL-GATED EXPORTS / VERIFIED ARCHIVE</span>
       </footer>
     </main>
   </div>
@@ -565,9 +565,9 @@
       if (onlineCount === 0) {
         $("execution-note").textContent = "No worker connected";
       } else if (onlineCount === 1) {
-        $("execution-note").textContent = "1 worker online · analysis and creative planning enabled · rendering not enabled";
+        $("execution-note").textContent = "1 worker online · local analysis and export worker connected";
       } else {
-        $("execution-note").textContent = onlineCount + " workers online · analysis and creative planning enabled · rendering not enabled";
+        $("execution-note").textContent = onlineCount + " workers online · local analysis and export workers connected";
       }
     }
 
