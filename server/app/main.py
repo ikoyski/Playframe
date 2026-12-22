@@ -1334,7 +1334,7 @@ def claim_next_youtube_publish(payload: WorkerPublishClaimRequest) -> dict[str, 
         if not row:
             return None
         next_status = "uploading" if not row["provider_video_id"] else "processing"
-        db.execute(
+        claim_result = db.execute(
             """
             UPDATE publish_requests
                SET status=?, claimed_by=?, lease_expires_at=?,
@@ -1344,6 +1344,8 @@ def claim_next_youtube_publish(payload: WorkerPublishClaimRequest) -> dict[str, 
             (next_status, payload.worker_id, lease_expires,
              1 if next_status == "uploading" else 0, now, row["id"], now),
         )
+        if claim_result.rowcount != 1:
+            return None
         claimed = db.execute(
             "SELECT * FROM publish_requests WHERE id=? AND claimed_by=?",
             (row["id"], payload.worker_id),
