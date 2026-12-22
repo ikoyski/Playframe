@@ -2639,7 +2639,7 @@ def _validate_render_manifest(
     job: sqlite3.Row,
     export_version: int,
 ) -> dict[str, Any]:
-    relative_text = str(manifest.get("output_file", "")).replace("\\\\", "/")
+    relative_text = str(manifest.get("output_file", "")).replace("\\", "/")
     relative = PurePosixPath(relative_text)
     resolution = str(plan_record["plan"].get("output_resolution", ""))
     expected_folder = export_directory_name(
