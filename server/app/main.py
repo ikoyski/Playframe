@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import base64
 import hashlib
+import secrets
 import json
 import logging
 import math
@@ -10,6 +12,7 @@ import sqlite3
 import threading
 import uuid
 from urllib.request import Request as UrlRequest, urlopen
+from urllib.parse import urlencode
 from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
 from pathlib import Path
@@ -19,6 +22,17 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from .auth import AppAuthGate, SESSION_COOKIE_NAME, get_client_key, is_same_origin
 from .creative_director import CreativeDirectorError, PLAN_SCHEMA_VERSION, generate_edit_plan
+from .publishing import (
+    PublishingConfigurationError,
+    PublishingProviderError,
+    decrypt_secret,
+    encrypt_secret,
+    exchange_google_code,
+    get_google_channel_title,
+    publishing_encryption_configured,
+    refresh_google_access_token,
+    youtube_oauth_configured,
+)
 from pydantic import BaseModel, Field
 
 APP_ROOT = Path(__file__).resolve().parent
@@ -51,6 +65,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "music_enabled": True,
     "music_library_folder": "/mnt/shared-pve/gameplay-channel/music",
     "music_selection_count": 3,
+    "youtube_auto_upload": False,
+    "youtube_privacy_status": "private",
 }
 
 app = FastAPI(
@@ -73,6 +89,7 @@ WORKER_ONLY_ENDPOINTS = {
     ("POST", "/api/renders/claim"),
     ("POST", "/api/music/catalog"),
     ("POST", "/api/autonomous/advance"),
+    ("POST", "/api/publishing/claim"),
 }
 
 
@@ -115,7 +132,15 @@ async def application_auth_middleware(request: Request, call_next):
         and re.fullmatch(r"[0-9a-f]{32}", path_parts[2]) is not None
         and path_parts[3] == "preview"
     )
-    if (method, path) in WORKER_ONLY_ENDPOINTS or is_worker_progress or is_worker_preview_update or is_worker_render_update or is_worker_music_preview_upload:
+    is_worker_publish_update = (
+        method == "POST"
+        and len(path_parts) == 4
+        and path_parts[0] == "api"
+        and path_parts[1] == "publishing"
+        and re.fullmatch(r"[0-9a-f]{32}", path_parts[2]) is not None
+        and path_parts[3] in {"progress", "session", "uploaded", "status", "fail"}
+    )
+    if (method, path) in WORKER_ONLY_ENDPOINTS or is_worker_progress or is_worker_preview_update or is_worker_render_update or is_worker_music_preview_upload or is_worker_publish_update:
         return await call_next(request)
     if (method, path) == ("GET", "/api/health"):
         return await call_next(request)
@@ -309,6 +334,55 @@ def initialize_database() -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_music_tracks_active
                 ON music_tracks(active, eligible);
+            CREATE TABLE IF NOT EXISTS platform_accounts (
+                platform TEXT PRIMARY KEY,
+                account_label TEXT NOT NULL,
+                refresh_token_encrypted TEXT NOT NULL,
+                scopes TEXT NOT NULL DEFAULT '',
+                connected_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS publishing_oauth_states (
+                state_hash TEXT PRIMARY KEY,
+                platform TEXT NOT NULL,
+                code_verifier TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS publish_requests (
+                id TEXT PRIMARY KEY,
+                render_id TEXT NOT NULL,
+                job_id TEXT NOT NULL,
+                platform TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'queued',
+                claimed_by TEXT,
+                lease_expires_at TEXT,
+                attempt_count INTEGER NOT NULL DEFAULT 0,
+                progress REAL NOT NULL DEFAULT 0,
+                message TEXT NOT NULL DEFAULT 'Queued for platform upload',
+                output_file TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                sha256 TEXT NOT NULL,
+                title TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                privacy_status TEXT NOT NULL DEFAULT 'private',
+                upload_session_encrypted TEXT,
+                provider_video_id TEXT,
+                provider_url TEXT,
+                provider_processing_status TEXT,
+                error TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                completed_at TEXT,
+                UNIQUE(render_id, platform)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_publish_requests_queue
+                ON publish_requests(status, lease_expires_at, created_at);
+            CREATE INDEX IF NOT EXISTS idx_publish_requests_render
+                ON publish_requests(render_id, platform, created_at DESC);
             CREATE INDEX IF NOT EXISTS idx_jobs_status_created
                 ON jobs(status, created_at DESC);
             """
@@ -686,6 +760,8 @@ class SettingsUpdate(BaseModel):
     music_enabled: bool | None = None
     music_library_folder: str | None = Field(default=None, max_length=1024)
     music_selection_count: int | None = Field(default=None, ge=1, le=3)
+    youtube_auto_upload: bool | None = None
+    youtube_privacy_status: Literal["private", "unlisted", "public"] | None = None
 
 
 class CreativePlanApprovalRequest(BaseModel):
@@ -742,6 +818,43 @@ class WorkerRenderFailureRequest(BaseModel):
 
 class AutonomousAdvanceRequest(BaseModel):
     worker_id: str = Field(min_length=1, max_length=128)
+
+
+
+class PublishRequestPayload(BaseModel):
+    platform: Literal["youtube_shorts"] = "youtube_shorts"
+
+
+class WorkerPublishClaimRequest(BaseModel):
+    worker_id: str = Field(min_length=1, max_length=128)
+
+
+class WorkerPublishProgressRequest(BaseModel):
+    worker_id: str = Field(min_length=1, max_length=128)
+    progress: float = Field(ge=0, le=99)
+    message: str = Field(min_length=1, max_length=500)
+
+
+class WorkerPublishSessionRequest(BaseModel):
+    worker_id: str = Field(min_length=1, max_length=128)
+    session_url: str = Field(min_length=1, max_length=2048)
+
+
+class WorkerPublishUploadedRequest(BaseModel):
+    worker_id: str = Field(min_length=1, max_length=128)
+    video_id: str = Field(min_length=1, max_length=128)
+
+
+class WorkerPublishStatusRequest(BaseModel):
+    worker_id: str = Field(min_length=1, max_length=128)
+    processing_status: Literal["processing", "succeeded", "failed", "terminated"]
+    privacy_status: str = Field(default="", max_length=32)
+    message: str = Field(min_length=1, max_length=500)
+
+
+class WorkerPublishFailureRequest(BaseModel):
+    worker_id: str = Field(min_length=1, max_length=128)
+    error: str = Field(min_length=1, max_length=500)
 
 
 class WorkerMusicTrack(BaseModel):
@@ -1103,6 +1216,13 @@ def read_settings(db: sqlite3.Connection) -> dict[str, Any]:
     result["openrouter_model"] = OPENROUTER_MODEL
     result["jarvis_webhook_configured"] = jarvis_webhook_configured()
     result["rendering_enabled"] = RENDERING_ENABLED
+    account = db.execute(
+        "SELECT account_label, connected_at FROM platform_accounts WHERE platform='youtube_shorts'"
+    ).fetchone()
+    result["youtube_connected"] = account is not None
+    result["youtube_account_label"] = account["account_label"] if account else ""
+    result["youtube_oauth_configured"] = youtube_oauth_configured()
+    result["publishing_encryption_configured"] = publishing_encryption_configured()
     return result
 
 
