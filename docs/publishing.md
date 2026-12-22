@@ -6,6 +6,8 @@ Playframe keeps platform delivery separate from the verified production export. 
 
 Playframe uploads the verified MP4 through the YouTube Data API resumable upload flow. There is no separate Shorts upload endpoint; YouTube classifies eligible square or vertical videos up to three minutes as Shorts. Playframe currently creates vertical 45- or 60-second exports.
 
+Official references: [YouTube video uploads](https://developers.google.com/youtube/v3/guides/uploading_a_video) · [TikTok Content Posting API](https://developers.tiktok.com/doc/content-posting-api-get-started/) · [TikTok Content Sharing Guidelines](https://developers.tiktok.com/doc/content-sharing-guidelines/).
+
 The YouTube integration supports:
 - OAuth connection to one YouTube channel.
 - Encrypted refresh-token storage on the Playframe server.
