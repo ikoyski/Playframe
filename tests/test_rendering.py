@@ -171,6 +171,7 @@ class ApprovedRenderingApiTests(unittest.TestCase):
         dashboard = main.dashboard_data()
         self.assertEqual(dashboard["counts"]["render_queue"], 0)
         self.assertEqual(dashboard["counts"]["rendered"], 1)
+        self.assertNotIn(self.job_id, [job["id"] for job in dashboard["recent_jobs"]])
 
     def test_legacy_approved_plan_must_be_regenerated_for_effects_schema(self):
         legacy = json.loads(json.dumps(self.plan_record))
@@ -234,7 +235,7 @@ class ApprovedRenderingApiTests(unittest.TestCase):
         self.assertEqual(progress["progress"], 65)
 
         manifest = {
-            "output_file": f"{self.job_id}/{claimed['id']}/savageeditor.mp4",
+            "output_file": f"{main.export_directory_name('mlbb/gameplay.mp4', 2048, 123456789)}/export-v01-720x1280.mp4",
             "size_bytes": 4096,
             "sha256": "b" * 64,
             "duration_seconds": 48.0,
@@ -260,7 +261,7 @@ class ApprovedRenderingApiTests(unittest.TestCase):
         queued = main.request_job_render(self.job_id)["render"]
         claimed = main.claim_next_render(main.WorkerRenderClaimRequest(worker_id=self.worker_id))
         manifest = {
-            "output_file": f"{self.job_id}/{claimed['id']}/savageeditor.mp4",
+            "output_file": f"{main.export_directory_name('mlbb/gameplay.mp4', 2048, 123456789)}/export-v01-720x1280.mp4",
             "size_bytes": 4096,
             "sha256": "b" * 64,
             "duration_seconds": 48.0,
@@ -281,10 +282,30 @@ class ApprovedRenderingApiTests(unittest.TestCase):
         self.assertEqual(unchanged["status"], "completed")
 
         rerendered = main.request_job_render(self.job_id, force=True)["render"]
-        self.assertEqual(rerendered["id"], queued["id"])
+        self.assertNotEqual(rerendered["id"], queued["id"])
         self.assertEqual(rerendered["status"], "queued")
         self.assertIsNone(rerendered["output_manifest"])
         self.assertEqual(rerendered["progress"], 0)
+        with main.connect_db() as db:
+            previous = db.execute(
+                "SELECT status, output_manifest_json FROM render_requests WHERE id=?",
+                (queued["id"],),
+            ).fetchone()
+        self.assertEqual(previous["status"], "completed")
+        self.assertIsNotNone(previous["output_manifest_json"])
+        self.assertEqual(main.list_archive()["total"], 1)
+
+    def test_reprocess_creates_a_fresh_job_and_preserves_original_recording(self):
+        original = main.list_jobs(limit=10)["jobs"][0]
+        result = main.reprocess_job(self.job_id)
+        self.assertTrue(result["created"])
+        self.assertNotEqual(result["job"]["id"], self.job_id)
+        self.assertEqual(result["job"]["source_path"], original["source_path"])
+        self.assertEqual(result["job"]["source_size"], original["source_size"])
+        self.assertEqual(result["job"]["source_mtime_ns"], original["source_mtime_ns"])
+        self.assertEqual(result["job"]["status"], "queued")
+        jobs = main.list_jobs(limit=10)["jobs"]
+        self.assertEqual({job["id"] for job in jobs}, {self.job_id, result["job"]["id"]})
 
     def test_force_does_not_reset_an_active_render(self):
         queued = main.request_job_render(self.job_id)["render"]
@@ -352,7 +373,7 @@ class ApprovedRenderingApiTests(unittest.TestCase):
         queued = main.request_job_render(self.job_id)["render"]
         claimed = main.claim_next_render(main.WorkerRenderClaimRequest(worker_id=self.worker_id))
         manifest = {
-            "output_file": f"{self.job_id}/{claimed['id']}/savageeditor.mp4",
+            "output_file": f"{main.export_directory_name('mlbb/gameplay.mp4', 2048, 123456789)}/export-v01-720x1280.mp4",
             "size_bytes": 4096,
             "sha256": "b" * 64,
             "duration_seconds": 48.0,
