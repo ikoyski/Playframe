@@ -20,8 +20,10 @@ The YouTube integration supports:
 ### Google Cloud setup
 
 1. Create or select a Google Cloud project and enable **YouTube Data API v3**.
-2. Configure the OAuth consent screen and add your Google account as a test user when the consent app is in testing mode.
+2. Configure the OAuth consent screen. For initial testing, add your Google account as a test user.
 3. Create an OAuth client of type **Web application**.
+
+**Important for reliable operation:** Google documents that authorizations for an External OAuth app in **Testing** status expire after seven days, including refresh tokens issued for offline access. Testing is suitable for a short smoke test only. Before relying on automatic uploads, move the consent app to **Production** and complete any verification Google requires for the requested YouTube scopes. See [Google's app audience and publishing status guidance](https://support.google.com/cloud/answer/15549945).
 4. Add this exact authorized redirect URI:
 
    `https://util.pve.ikoyski.top:9449/api/integrations/youtube/callback`
