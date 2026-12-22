@@ -302,6 +302,10 @@ class ApprovedRenderingApiTests(unittest.TestCase):
         self.assertNotEqual(rerendered["id"], queued["id"])
         self.assertEqual(rerendered["status"], "queued")
         self.assertIsNone(rerendered["output_manifest"])
+        self.assertIn(
+            self.job_id,
+            [job["id"] for job in main.dashboard_data()["recent_jobs"]],
+        )
         self.assertEqual(rerendered["progress"], 0)
         with main.connect_db() as db:
             previous = db.execute(
