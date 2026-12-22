@@ -177,6 +177,8 @@ class YouTubePublishingTests(unittest.TestCase):
         self.assertEqual(completed["status"], "completed")
 
     def test_default_upload_settings_are_safe(self):
+        with main.connect_db() as db:
+            db.execute("DELETE FROM platform_accounts WHERE platform='youtube_shorts'")
         settings = main.get_settings()
         self.assertFalse(settings["youtube_auto_upload"])
         self.assertEqual(settings["youtube_privacy_status"], "private")
