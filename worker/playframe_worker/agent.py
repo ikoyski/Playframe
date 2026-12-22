@@ -728,7 +728,7 @@ class Worker:
                 )
                 return
 
-            relative_text = str(publish.get("output_file") or "").replace("\\\\", "/")
+            relative_text = str(publish.get("output_file") or "").replace("\\", "/")
             relative = PurePosixPath(relative_text)
             if (
                 not relative.parts
