@@ -3,7 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#11130f">\n  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <meta name="theme-color" content="#11130f">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <title>Playframe Studio | Production Pipeline</title>
   <style>
     :root {
@@ -512,7 +513,7 @@
       </dialog>
 
       <footer class="footnote">
-        <span><strong>SAVAGEEDITOR</strong> / STUDIO / CONTROL PLANE</span>
+        <span><strong>PLAYFRAME</strong> / STUDIO / CONTROL PLANE</span>
         <span id="updated-at">Waiting for first sync</span>
         <span>LOCAL ANALYSIS / APPROVAL-GATED EXPORTS / VERIFIED ARCHIVE</span>
       </footer>
@@ -640,14 +641,13 @@
         render: Array.isArray(job.renders) && job.renders.length ? job.renders[0] : null
       })).filter(item => item.render);
       const queuedRenders = renderRecords.filter(item => String(item.render.status || "").toLowerCase() === "queued");
-      const activeRenders = renderRecords.filter(item => ["rendering","publishing"].includes(String(item.render.status || "").toLowerCase()));
+      const activeRenders = renderRecords.filter(item => String(item.render.status || "").toLowerCase() === "rendering");
       const latestRender = activeRenders[0] || queuedRenders[0] || null;
       const queuedCount = Number(counts.render_queued ?? queuedRenders.length);
-      const renderingCount = Number(counts.rendering ?? activeRenders.filter(item => String(item.render.status || "").toLowerCase() === "rendering").length);
-      const publishingCount = Number(counts.publishing ?? activeRenders.filter(item => String(item.render.status || "").toLowerCase() === "publishing").length);
-      const renderQueueCount = Number(counts.render_queue ?? queuedCount + renderingCount + publishingCount);
+      const renderingCount = Number(counts.rendering ?? activeRenders.length);
+      const renderQueueCount = Number(counts.render_queue ?? queuedCount + renderingCount);
       const hasPendingRenders = renderQueueCount > 0;
-      const hasActiveRenders = renderingCount + publishingCount > 0;
+      const hasActiveRenders = renderingCount > 0;
       const latestJob = jobs.length ? jobs[0] : null;
       const latestJobRender = latestJob && Array.isArray(latestJob.renders) && latestJob.renders.length
         ? latestJob.renders[0]
@@ -672,17 +672,15 @@
 
       if (hasPendingRenders) {
         const currentRender = latestRender && latestRender.render;
-        const progress = currentRender && ["rendering","publishing"].includes(String(currentRender.status || "").toLowerCase())
+        const progress = currentRender && String(currentRender.status || "").toLowerCase() === "rendering"
           ? " · " + Math.max(0, Math.min(100, Math.round(Number(currentRender.progress) || 0))) + "% complete"
           : "";
         const activity = [
           queuedCount ? queuedCount + " queued" : "",
-          renderingCount ? renderingCount + " rendering" : "",
-          publishingCount ? publishingCount + " publishing" : ""
+          renderingCount ? renderingCount + " rendering" : ""
         ].filter(Boolean).join(" · ");
         label.textContent = "Current state";
-        title.textContent = publishingCount > 0 ? "04 / PUBLISHING EXPORT" :
-          renderingCount > 0 ? "04 / FINAL RENDER" : "04 / RENDER QUEUED";
+        title.textContent = renderingCount > 0 ? "04 / FINAL RENDER" : "04 / RENDER QUEUED";
         description.textContent = activity + progress + " · " +
           (currentRender && currentRender.message || "SAM-LAPTOP render worker is processing final exports.");
       } else if (activeJobs.length) {
@@ -718,14 +716,15 @@
     }
 
     function renderWorkers(workers) {
-      const onlineCount = workers.filter(worker => worker.status === "online").length;
+      const onlineWorkers = workers.filter(worker => worker.status === "online");
+      const onlineCount = onlineWorkers.length;
       renderExecutionStage(workers);
       $("worker-count").textContent = onlineCount + " ONLINE";
-      if (!workers.length) {
-        $("workers").innerHTML = '<div class="worker-blank"><div class="worker-blank-mark">+</div><div><strong>Waiting for first heartbeat</strong><p>The Ryzen laptop will appear here once its worker agent is installed and connected.</p></div></div>';
+      if (!onlineWorkers.length) {
+        $("workers").innerHTML = '<div class="worker-blank"><div class="worker-blank-mark">+</div><div><strong>No worker connected</strong><p>The laptop worker will appear here when it sends its next heartbeat.</p></div></div>';
         return;
       }
-      $("workers").innerHTML = '<div class="worker-list">' + workers.map(worker => {
+      $("workers").innerHTML = '<div class="worker-list">' + onlineWorkers.map(worker => {
         const status = String(worker.status || "unknown").toLowerCase();
         const capabilities = worker.capabilities || {};
         const outputReady = capabilities.output_mount_available === true && capabilities.output_writable === true;
