@@ -1297,6 +1297,231 @@ def _queue_youtube_upload(
     return dict(db.execute("SELECT * FROM publish_requests WHERE id=?", (request_id,)).fetchone())
 
 
+def claim_next_youtube_publish(payload: WorkerPublishClaimRequest) -> dict[str, Any] | None:
+    now_dt = datetime.now(timezone.utc)
+    now = now_dt.isoformat()
+    lease_expires = (now_dt + timedelta(minutes=20)).isoformat()
+    with connect_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute(
+            """
+            UPDATE publish_requests
+               SET status=CASE WHEN provider_video_id IS NULL THEN 'queued' ELSE 'processing' END,
+                   claimed_by=NULL, lease_expires_at=NULL,
+                   message='Worker lease expired; upload can resume safely', updated_at=?
+             WHERE platform='youtube_shorts'
+               AND status IN ('uploading','processing')
+               AND lease_expires_at IS NOT NULL AND lease_expires_at<=?
+            """,
+            (now, now),
+        )
+        account = db.execute(
+            "SELECT refresh_token_encrypted FROM platform_accounts WHERE platform='youtube_shorts'"
+        ).fetchone()
+        if not account:
+            return None
+        row = db.execute(
+            """
+            SELECT * FROM publish_requests
+             WHERE platform='youtube_shorts'
+               AND status IN ('queued','processing')
+               AND (claimed_by IS NULL OR lease_expires_at IS NULL OR lease_expires_at<=?)
+             ORDER BY CASE status WHEN 'queued' THEN 0 ELSE 1 END, created_at ASC
+             LIMIT 1
+            """,
+            (now,),
+        ).fetchone()
+        if not row:
+            return None
+        next_status = "uploading" if not row["provider_video_id"] else "processing"
+        db.execute(
+            """
+            UPDATE publish_requests
+               SET status=?, claimed_by=?, lease_expires_at=?,
+                   attempt_count=attempt_count+?, updated_at=?
+             WHERE id=? AND (claimed_by IS NULL OR lease_expires_at IS NULL OR lease_expires_at<=?)
+            """,
+            (next_status, payload.worker_id, lease_expires,
+             1 if next_status == "uploading" else 0, now, row["id"], now),
+        )
+        claimed = db.execute(
+            "SELECT * FROM publish_requests WHERE id=? AND claimed_by=?",
+            (row["id"], payload.worker_id),
+        ).fetchone()
+    try:
+        refresh_token = decrypt_secret(account["refresh_token_encrypted"])
+        token_response = refresh_google_access_token(
+            refresh_token=refresh_token,
+            client_id=os.getenv("PLAYFRAME_YOUTUBE_CLIENT_ID", "").strip(),
+            client_secret=os.getenv("PLAYFRAME_YOUTUBE_CLIENT_SECRET", "").strip(),
+        )
+        access_token = str(token_response.get("access_token") or "")
+        if not access_token:
+            raise PublishingProviderError("Google did not return a refreshed access token")
+        session_url = (
+            decrypt_secret(claimed["upload_session_encrypted"])
+            if claimed["upload_session_encrypted"] else None
+        )
+    except (PublishingConfigurationError, PublishingProviderError, ValueError) as exc:
+        with connect_db() as db:
+            db.execute(
+                """
+                UPDATE publish_requests SET status='failed', error=?,
+                    message='YouTube authentication failed; reconnect the channel',
+                    claimed_by=NULL, lease_expires_at=NULL, updated_at=?
+                 WHERE id=? AND claimed_by=?
+                """,
+                (str(exc)[:500], utc_now(), claimed["id"], payload.worker_id),
+            )
+        LOG.warning("Could not authorize YouTube publish request %s: %s", claimed["id"], exc)
+        return None
+    return {
+        "id": claimed["id"],
+        "mode": "poll" if claimed["provider_video_id"] else "upload",
+        "output_file": claimed["output_file"],
+        "size_bytes": claimed["size_bytes"],
+        "sha256": claimed["sha256"],
+        "title": claimed["title"],
+        "description": claimed["description"],
+        "privacy_status": claimed["privacy_status"],
+        "upload_session_url": session_url,
+        "video_id": claimed["provider_video_id"],
+        "access_token": access_token,
+    }
+
+
+def update_youtube_publish_progress(
+    publish_id: str, payload: WorkerPublishProgressRequest
+) -> dict[str, Any]:
+    now_dt = datetime.now(timezone.utc)
+    now = now_dt.isoformat()
+    lease_expires = (now_dt + timedelta(minutes=20)).isoformat()
+    with connect_db() as db:
+        result = db.execute(
+            """
+            UPDATE publish_requests
+               SET progress=?, message=?, lease_expires_at=?, updated_at=?
+             WHERE id=? AND platform='youtube_shorts' AND status='uploading'
+               AND claimed_by=? AND lease_expires_at>?
+            """,
+            (payload.progress, payload.message[:500], lease_expires, now,
+             publish_id, payload.worker_id, now),
+        )
+        if result.rowcount != 1:
+            raise HTTPException(status_code=409, detail="YouTube upload lease is no longer valid")
+        return {"id": publish_id, "status": "uploading", "progress": payload.progress}
+
+
+def save_youtube_upload_session(
+    publish_id: str, payload: WorkerPublishSessionRequest
+) -> dict[str, Any]:
+    if not payload.session_url.startswith("https://www.googleapis.com/upload/youtube/"):
+        raise HTTPException(status_code=422, detail="YouTube upload session URL is not trusted")
+    encrypted = encrypt_secret(payload.session_url)
+    now = utc_now()
+    with connect_db() as db:
+        result = db.execute(
+            """
+            UPDATE publish_requests SET upload_session_encrypted=?, updated_at=?
+             WHERE id=? AND platform='youtube_shorts' AND status='uploading' AND claimed_by=?
+            """,
+            (encrypted, now, publish_id, payload.worker_id),
+        )
+        if result.rowcount != 1:
+            raise HTTPException(status_code=409, detail="YouTube upload is no longer leased to this worker")
+    return {"id": publish_id, "session_saved": True}
+
+
+def mark_youtube_uploaded(
+    publish_id: str, payload: WorkerPublishUploadedRequest
+) -> dict[str, Any]:
+    now = utc_now()
+    with connect_db() as db:
+        row = db.execute(
+            """
+            SELECT * FROM publish_requests
+             WHERE id=? AND platform='youtube_shorts' AND status='uploading'
+               AND claimed_by=? AND lease_expires_at>?
+            """,
+            (publish_id, payload.worker_id, now),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=409, detail="YouTube upload is no longer leased to this worker")
+        provider_url = "https://www.youtube.com/watch?v=" + payload.video_id
+        db.execute(
+            """
+            UPDATE publish_requests
+               SET status='processing', progress=99, message='Uploaded to YouTube; waiting for video processing',
+                   provider_video_id=?, provider_url=?, provider_processing_status='processing',
+                   upload_session_encrypted=NULL, claimed_by=NULL, lease_expires_at=NULL,
+                   updated_at=?
+             WHERE id=? AND claimed_by=?
+            """,
+            (payload.video_id, provider_url, now, publish_id, payload.worker_id),
+        )
+    return {"id": publish_id, "status": "processing", "video_url": provider_url}
+
+
+def update_youtube_processing_status(
+    publish_id: str, payload: WorkerPublishStatusRequest
+) -> dict[str, Any]:
+    now = utc_now()
+    if payload.processing_status == "succeeded":
+        status = "completed"
+        message = "YouTube finished processing the Short"
+        error = None
+        completed_at = now
+        progress = 100
+    elif payload.processing_status in {"failed", "terminated"}:
+        status = "failed"
+        message = "YouTube could not process this video"
+        error = payload.message[:500]
+        completed_at = None
+        progress = 99
+    else:
+        status = "processing"
+        message = payload.message[:500]
+        error = None
+        completed_at = None
+        progress = 99
+    with connect_db() as db:
+        result = db.execute(
+            """
+            UPDATE publish_requests
+               SET status=?, progress=?, message=?, error=?,
+                   provider_processing_status=?, lease_expires_at=NULL,
+                   claimed_by=NULL, completed_at=?, updated_at=?
+             WHERE id=? AND platform='youtube_shorts' AND status='processing'
+               AND claimed_by=? AND lease_expires_at>?
+            """,
+            (status, progress, message, error, payload.processing_status,
+             completed_at, now, publish_id, payload.worker_id, now),
+        )
+        if result.rowcount != 1:
+            raise HTTPException(status_code=409, detail="YouTube processing check lease is no longer valid")
+    return {"id": publish_id, "status": status, "message": message}
+
+
+def fail_youtube_publish(
+    publish_id: str, payload: WorkerPublishFailureRequest
+) -> dict[str, Any]:
+    now = utc_now()
+    with connect_db() as db:
+        result = db.execute(
+            """
+            UPDATE publish_requests
+               SET status='failed', error=?, message='YouTube upload failed',
+                   lease_expires_at=NULL, claimed_by=NULL, updated_at=?
+             WHERE id=? AND platform='youtube_shorts'
+               AND status IN ('uploading','processing') AND claimed_by=?
+            """,
+            (payload.error[:500], now, publish_id, payload.worker_id),
+        )
+        if result.rowcount != 1:
+            raise HTTPException(status_code=409, detail="YouTube publish request is no longer leased to this worker")
+    return {"id": publish_id, "status": "failed"}
+
+
 def read_settings(db: sqlite3.Connection) -> dict[str, Any]:
     rows = db.execute("SELECT key, value_json FROM settings").fetchall()
     result = {row["key"]: json.loads(row["value_json"]) for row in rows}
@@ -1578,6 +1803,35 @@ def list_archive(limit: int = 50, offset: int = 0, q: str = "") -> dict[str, Any
             item["output_file"] = (item.get("output_manifest") or {}).get("output_file")
             items.append(item)
         return {"items": items, "total": total, "limit": limit, "offset": offset}
+
+
+@app.post("/api/archive/{render_id}/publish")
+def queue_archive_publish(render_id: str, payload: PublishRequestPayload) -> dict[str, Any]:
+    now = utc_now()
+    with connect_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        render_row = db.execute(
+            "SELECT * FROM render_requests WHERE id=?",
+            (render_id,),
+        ).fetchone()
+        if not render_row:
+            raise HTTPException(status_code=404, detail="Export not found")
+        job_row = db.execute(
+            "SELECT * FROM jobs WHERE id=?",
+            (render_row["job_id"],),
+        ).fetchone()
+        if not job_row:
+            raise HTTPException(status_code=404, detail="Source recording not found")
+        manifest = json.loads(render_row["output_manifest_json"] or "{}")
+        queued = _queue_youtube_upload(db, render_row, job_row, manifest, now=now)
+        return {
+            "publish": {
+                "id": queued["id"],
+                "platform": queued["platform"],
+                "status": queued["status"],
+                "message": queued["message"],
+            }
+        }
 
 
 @app.get("/api/music")
