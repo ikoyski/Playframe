@@ -553,20 +553,20 @@ class Worker:
         render_id = str(render.get("id", ""))
         job_id = str(render.get("job_id", ""))
         output_folder = str(render.get("output_folder_name", ""))
-        export_version = int(render.get("export_version") or 0)
-        safe_folder = PurePosixPath(output_folder)
-        if (
-            not re.fullmatch(r"[A-Za-z0-9._-]{1,96}", output_folder)
-            or safe_folder.is_absolute()
-            or len(safe_folder.parts) != 1
-            or output_folder in {"", ".", ".."}
-            or export_version < 1
-        ):
-            raise RenderError("Server supplied an unsafe or incomplete export destination")
         staging_dir = self.output_dir / ".savageeditor-staging" / render_id
         final_dir = self.output_dir / output_folder
         promoted_file: Path | None = None
         try:
+            export_version = int(render.get("export_version") or 0)
+            safe_folder = PurePosixPath(output_folder)
+            if (
+                not re.fullmatch(r"[A-Za-z0-9._-]{1,96}", output_folder)
+                or safe_folder.is_absolute()
+                or len(safe_folder.parts) != 1
+                or output_folder in {"", ".", ".."}
+                or export_version < 1
+            ):
+                raise RenderError("Server supplied an unsafe or incomplete export destination")
             LOG.info("Claimed approved render %s for job %s", render_id, job_id)
 
             def report_progress(percent: int, message: str) -> None:
