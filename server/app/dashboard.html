@@ -343,7 +343,7 @@
         <div class="metric"><span class="metric-label">Staged</span><strong class="metric-value" id="staged">—</strong><span class="metric-note">Source checksum verified</span></div>
         <div class="metric" data-tone="orange"><span class="metric-label">Analyzing</span><strong class="metric-value" id="analyzing">—</strong><span class="metric-note">Extracting gameplay evidence</span></div>
         <div class="metric"><span class="metric-label">Analyzed</span><strong class="metric-value" id="analyzed">—</strong><span class="metric-note">Candidate timeline saved</span></div>
-        <div class="metric" data-tone="orange"><span class="metric-label">Render queue</span><strong class="metric-value" id="render-queue">0</strong><span class="metric-note">Queued / rendering</span></div>
+        <div class="metric" data-tone="orange"><span class="metric-label">Render queue</span><strong class="metric-value" id="render-queue">0</strong><span class="metric-note">Queued / rendering / publishing</span></div>
         <div class="metric"><span class="metric-label">Rendered</span><strong class="metric-value" id="rendered">0</strong><span class="metric-note">Verified MP4 exports saved</span></div>
         <div class="metric" data-tone="red"><span class="metric-label">Failures</span><strong class="metric-value" id="failed">—</strong><span class="metric-note">Source, planning or render failures</span></div>
       </section>
@@ -641,13 +641,14 @@
         render: Array.isArray(job.renders) && job.renders.length ? job.renders[0] : null
       })).filter(item => item.render);
       const queuedRenders = renderRecords.filter(item => String(item.render.status || "").toLowerCase() === "queued");
-      const activeRenders = renderRecords.filter(item => String(item.render.status || "").toLowerCase() === "rendering");
+      const activeRenders = renderRecords.filter(item => ["rendering","publishing"].includes(String(item.render.status || "").toLowerCase()));
       const latestRender = activeRenders[0] || queuedRenders[0] || null;
       const queuedCount = Number(counts.render_queued ?? queuedRenders.length);
-      const renderingCount = Number(counts.rendering ?? activeRenders.length);
-      const renderQueueCount = Number(counts.render_queue ?? queuedCount + renderingCount);
+      const renderingCount = Number(counts.rendering ?? activeRenders.filter(item => String(item.render.status || "").toLowerCase() === "rendering").length);
+      const publishingCount = Number(counts.publishing ?? activeRenders.filter(item => String(item.render.status || "").toLowerCase() === "publishing").length);
+      const renderQueueCount = Number(counts.render_queue ?? queuedCount + renderingCount + publishingCount);
       const hasPendingRenders = renderQueueCount > 0;
-      const hasActiveRenders = renderingCount > 0;
+      const hasActiveRenders = renderingCount + publishingCount > 0;
       const latestJob = jobs.length ? jobs[0] : null;
       const latestJobRender = latestJob && Array.isArray(latestJob.renders) && latestJob.renders.length
         ? latestJob.renders[0]
@@ -672,15 +673,17 @@
 
       if (hasPendingRenders) {
         const currentRender = latestRender && latestRender.render;
-        const progress = currentRender && String(currentRender.status || "").toLowerCase() === "rendering"
+        const progress = currentRender && ["rendering","publishing"].includes(String(currentRender.status || "").toLowerCase())
           ? " · " + Math.max(0, Math.min(100, Math.round(Number(currentRender.progress) || 0))) + "% complete"
           : "";
         const activity = [
           queuedCount ? queuedCount + " queued" : "",
-          renderingCount ? renderingCount + " rendering" : ""
+          renderingCount ? renderingCount + " rendering" : "",
+          publishingCount ? publishingCount + " publishing" : ""
         ].filter(Boolean).join(" · ");
         label.textContent = "Current state";
-        title.textContent = renderingCount > 0 ? "04 / FINAL RENDER" : "04 / RENDER QUEUED";
+        title.textContent = publishingCount > 0 ? "04 / PUBLISHING EXPORT" :
+          renderingCount > 0 ? "04 / FINAL RENDER" : "04 / RENDER QUEUED";
         description.textContent = activity + progress + " · " +
           (currentRender && currentRender.message || "SAM-LAPTOP render worker is processing final exports.");
       } else if (activeJobs.length) {
