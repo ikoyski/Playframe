@@ -1,4 +1,4 @@
-# SavageEditor worker protocol
+# Playframe worker protocol
 
 The worker initiates all connections to the control plane. The control plane never SSHes into the laptop and requires no inbound laptop port.
 
@@ -7,7 +7,7 @@ The worker initiates all connections to the control plane. The control plane nev
 All worker endpoints require:
 
 ```http
-Authorization: Bearer <SAVAGE_WORKER_TOKEN>
+Authorization: Bearer <PLAYFRAME_WORKER_TOKEN>
 ```
 
 The token is shared through private deployment environment files. Never place it in source control, job data, logs, or dashboard responses.
@@ -28,7 +28,7 @@ queued -> staging -> staged -> analyzing -> analyzed
                   \-> failed             \-> failed
 ```
 
-A claim moves one queued job to `staging`, assigns it to the worker, increments `attempt_count`, and creates a 15-minute lease by default. The lease duration can be configured on the server with `SAVAGE_JOB_LEASE_SECONDS` (60–3600 seconds).
+A claim moves one queued job to `staging`, assigns it to the worker, increments `attempt_count`, and creates a 15-minute lease by default. The lease duration can be configured on the server with `PLAYFRAME_JOB_LEASE_SECONDS` (60–3600 seconds).
 
 Progress updates extend the lease and refresh the worker heartbeat. If a worker disappears before staging completes, the next claim request returns expired staging jobs to `queued`; the next attempt starts with a clean temporary copy.
 
@@ -51,7 +51,7 @@ The worker verifies the source size and modification time against the registered
 
 ## Worker identity and capabilities
 
-Set a unique, stable `SAVAGE_WORKER_NAME` per machine. Unless `SAVAGE_WORKER_ID` is explicitly supplied, the worker ID is derived from that name, so Docker container recreation does not create a new worker identity.
+Set a unique, stable `PLAYFRAME_WORKER_NAME` per machine. Unless `PLAYFRAME_WORKER_ID` is explicitly supplied, the worker ID is derived from that name, so Docker container recreation does not create a new worker identity.
 
 The worker reports:
 - OS and architecture

@@ -1,19 +1,21 @@
+name: playframe
+
 services:
-  savage-editor:
-    image: "ikoyski/savage-editor-server:${SAVAGE_EDITOR_TAG:-latest}"
-    container_name: savage-editor
+  playframe-server:
+    image: "ikoyski/playframe-server:${PLAYFRAME_IMAGE_TAG:-latest}"
+    container_name: playframe-server
     restart: unless-stopped
     environment:
-      SAVAGE_DATABASE_PATH: /data/savageeditor.db
-      SAVAGE_WORKER_TOKEN: ${SAVAGE_WORKER_TOKEN:?Set SAVAGE_WORKER_TOKEN in .env}
-      SAVAGE_JOB_LEASE_SECONDS: ${SAVAGE_JOB_LEASE_SECONDS:-900}
-      SAVAGE_RENDER_LEASE_SECONDS: ${SAVAGE_RENDER_LEASE_SECONDS:-1800}
-      SAVAGE_RENDERING_ENABLED: ${SAVAGE_RENDERING_ENABLED:-false}
-      SAVAGE_APP_PASSWORD_HASH: ${SAVAGE_APP_PASSWORD_HASH:?Set SAVAGE_APP_PASSWORD_HASH in .env}
-      SAVAGE_SESSION_SECRET: ${SAVAGE_SESSION_SECRET:?Set SAVAGE_SESSION_SECRET in .env}
-      SAVAGE_COOKIE_SECURE: ${SAVAGE_COOKIE_SECURE:-true}
-      SAVAGE_RAW_FOLDER: ${SAVAGE_RAW_FOLDER:-//shared-pve.local/shared/gameplay-channel/raw}
-      SAVAGE_OUTPUT_FOLDER: ${SAVAGE_OUTPUT_FOLDER:-//shared-pve.local/shared/gameplay-channel/output}
+      PLAYFRAME_DATABASE_PATH: /data/playframe.db
+      PLAYFRAME_WORKER_TOKEN: ${PLAYFRAME_WORKER_TOKEN:?Set PLAYFRAME_WORKER_TOKEN in .env}
+      PLAYFRAME_JOB_LEASE_SECONDS: ${PLAYFRAME_JOB_LEASE_SECONDS:-900}
+      PLAYFRAME_RENDER_LEASE_SECONDS: ${PLAYFRAME_RENDER_LEASE_SECONDS:-1800}
+      PLAYFRAME_RENDERING_ENABLED: ${PLAYFRAME_RENDERING_ENABLED:-false}
+      PLAYFRAME_APP_PASSWORD_HASH: ${PLAYFRAME_APP_PASSWORD_HASH:?Set PLAYFRAME_APP_PASSWORD_HASH in .env}
+      PLAYFRAME_SESSION_SECRET: ${PLAYFRAME_SESSION_SECRET:?Set PLAYFRAME_SESSION_SECRET in .env}
+      PLAYFRAME_COOKIE_SECURE: ${PLAYFRAME_COOKIE_SECURE:-true}
+      PLAYFRAME_RAW_FOLDER: ${PLAYFRAME_RAW_FOLDER:-//shared-pve.local/shared/gameplay-channel/raw}
+      PLAYFRAME_OUTPUT_FOLDER: ${PLAYFRAME_OUTPUT_FOLDER:-//shared-pve.local/shared/gameplay-channel/output}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       OPENROUTER_MODEL: ${OPENROUTER_MODEL:-openrouter/auto}
       JARVIS_WEBHOOK_URL: ${JARVIS_WEBHOOK_URL:-}
@@ -21,7 +23,7 @@ services:
     ports:
       - "127.0.0.1:8100:8000"
     volumes:
-      - savage_editor_data:/data
+      - playframe_data:/data
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
       interval: 30s
@@ -29,5 +31,18 @@ services:
       retries: 3
       start_period: 15s
 
+  playframe-site:
+    image: "ikoyski/playframe-site:${PLAYFRAME_IMAGE_TAG:-latest}"
+    container_name: playframe-site
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8101:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
 volumes:
-  savage_editor_data:
+  playframe_data:
+    name: playframe_data

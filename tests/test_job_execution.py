@@ -16,7 +16,7 @@ class JobExecutionTests(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.original_db_path = main.DB_PATH
-        main.DB_PATH = Path(self.temp_dir.name) / "savageeditor.db"
+        main.DB_PATH = Path(self.temp_dir.name) / "playframe.db"
         main.initialize_database()
 
         self.worker_id = "test-worker-01"

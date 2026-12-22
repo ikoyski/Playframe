@@ -51,9 +51,9 @@ class AppAuthGateTests(unittest.TestCase):
         self.assertEqual(self.gate.login_retry_after("192.0.2.11", now=101), 0)
 
     def test_same_origin_check(self):
-        self.assertTrue(is_same_origin("https://savage.example:9449", "savage.example:9449"))
-        self.assertFalse(is_same_origin("https://attacker.example", "savage.example:9449"))
-        self.assertTrue(is_same_origin(None, "savage.example:9449"))
+        self.assertTrue(is_same_origin("https://playframe.example:9449", "playframe.example:9449"))
+        self.assertFalse(is_same_origin("https://attacker.example", "playframe.example:9449"))
+        self.assertTrue(is_same_origin(None, "playframe.example:9449"))
 
 
 if __name__ == "__main__":

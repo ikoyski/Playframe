@@ -535,7 +535,7 @@ def build_render_file(
     plan = validated["plan"]
     opening_title, closing_card = _opening_title(plan), _closing_card_text(plan)
     brand_path = work_dir / "brand.txt"
-    brand_path.write_text("SAVAGEEDITOR", encoding="utf-8")
+    brand_path.write_text("PLAYFRAME", encoding="utf-8")
     segment_paths: list[Path] = []
     clip_durations: list[float] = []
     clips = validated["clips"]
@@ -602,7 +602,7 @@ def build_render_file(
             raise RenderError(f"FFmpeg did not produce a valid file for cut {index}")
 
     reporter(76, "Joining styled cuts with approved transitions")
-    output = work_dir / f"savageeditor-{validated['job_id']}-{validated['resolution']}.mp4"
+    output = work_dir / f"playframe-{validated['job_id']}-{validated['resolution']}.mp4"
     if len(segment_paths) == 1:
         output.write_bytes(segment_paths[0].read_bytes())
         expected_duration = clip_durations[0]

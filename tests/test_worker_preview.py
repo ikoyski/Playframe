@@ -7,7 +7,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "worker"))
 
-from savage_worker import agent
+from playframe_worker import agent
 
 
 class WorkerPreviewTests(unittest.TestCase):

@@ -22,22 +22,22 @@ from .creative_director import CreativeDirectorError, PLAN_SCHEMA_VERSION, gener
 from pydantic import BaseModel, Field
 
 APP_ROOT = Path(__file__).resolve().parent
-DB_PATH = Path(os.getenv("SAVAGE_DATABASE_PATH", "/data/savageeditor.db"))
-PREVIEW_ROOT = Path(os.getenv("SAVAGE_PREVIEW_DIR", str(DB_PATH.parent / "previews")))
+DB_PATH = Path(os.getenv("PLAYFRAME_DATABASE_PATH", "/data/playframe.db"))
+PREVIEW_ROOT = Path(os.getenv("PLAYFRAME_PREVIEW_DIR", str(DB_PATH.parent / "previews")))
 MAX_PREVIEW_BYTES = 16 * 1024 * 1024
-WORKER_TOKEN = os.getenv("SAVAGE_WORKER_TOKEN", "")
+WORKER_TOKEN = os.getenv("PLAYFRAME_WORKER_TOKEN", "")
 RAW_FOLDER = os.getenv(
-    "SAVAGE_RAW_FOLDER",
+    "PLAYFRAME_RAW_FOLDER",
     r"\\shared-pve.local\shared\gameplay-channel\raw",
 )
 OUTPUT_FOLDER = os.getenv(
-    "SAVAGE_OUTPUT_FOLDER",
+    "PLAYFRAME_OUTPUT_FOLDER",
     r"\\shared-pve.local\shared\gameplay-channel\output",
 )
 OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "openrouter/auto")
-JOB_LEASE_SECONDS = max(60, min(int(os.getenv("SAVAGE_JOB_LEASE_SECONDS", "900")), 3600))
-RENDER_LEASE_SECONDS = max(300, min(int(os.getenv("SAVAGE_RENDER_LEASE_SECONDS", "1800")), 3600))
-RENDERING_ENABLED = os.getenv("SAVAGE_RENDERING_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
+JOB_LEASE_SECONDS = max(60, min(int(os.getenv("PLAYFRAME_JOB_LEASE_SECONDS", "900")), 3600))
+RENDER_LEASE_SECONDS = max(300, min(int(os.getenv("PLAYFRAME_RENDER_LEASE_SECONDS", "1800")), 3600))
+RENDERING_ENABLED = os.getenv("PLAYFRAME_RENDERING_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
 MAX_RENDER_BYTES = 2 * 1024 * 1024 * 1024
 
 DEFAULT_SETTINGS: dict[str, Any] = {
@@ -54,14 +54,14 @@ DEFAULT_SETTINGS: dict[str, Any] = {
 }
 
 app = FastAPI(
-    title="SavageEditor",
+    title="Playframe",
     version="0.1.0",
     docs_url=None,
     redoc_url=None,
 )
 
 auth_gate = AppAuthGate()
-LOG = logging.getLogger("savage-editor")
+LOG = logging.getLogger("playframe")
 JARVIS_NOTIFICATION_MAX_ATTEMPTS = 12
 JARVIS_NOTIFICATION_DISPATCH_STOP = threading.Event()
 JARVIS_NOTIFICATION_DISPATCH_THREAD: threading.Thread | None = None
@@ -119,7 +119,7 @@ async def application_auth_middleware(request: Request, call_next):
         return await call_next(request)
     if (method, path) == ("GET", "/api/health"):
         return await call_next(request)
-    if (method, path) == ("GET", "/login"):
+    if (method, path) in {("GET", "/login"), ("GET", "/favicon.svg")}:
         return await call_next(request)
     if (method, path) == ("POST", "/api/auth/login"):
         if not is_same_origin(request.headers.get("origin"), request.headers.get("host")):
@@ -587,7 +587,7 @@ def on_startup() -> None:
         JARVIS_NOTIFICATION_DISPATCH_STOP.clear()
         JARVIS_NOTIFICATION_DISPATCH_THREAD = threading.Thread(
             target=_jarvis_notification_dispatch_loop,
-            name="savage-editor-jarvis-notifications",
+            name="playframe-jarvis-notifications",
             daemon=True,
         )
         JARVIS_NOTIFICATION_DISPATCH_THREAD.start()
@@ -1134,7 +1134,7 @@ def logout(request: Request):
 
 @app.get("/api/health")
 def health() -> dict[str, str]:
-    return {"status": "ok", "service": "savage-editor"}
+    return {"status": "ok", "service": "playframe"}
 
 
 @app.get("/api/dashboard")
@@ -1730,7 +1730,7 @@ def advance_autonomous_workflow(payload: AutonomousAdvanceRequest) -> dict[str, 
                 plan_digest = hashlib.sha256(plan_json.encode("utf-8")).hexdigest()
                 decision = {
                     "decision": "approved",
-                    "decision_by": "savage-editor-autonomous-policy-v1",
+                    "decision_by": "playframe-autonomous-policy-v1",
                     "decision_at": plan_updated_at,
                     "plan_updated_at": plan_updated_at,
                     "plan_sha256": plan_digest,
@@ -1807,7 +1807,7 @@ def advance_autonomous_workflow(payload: AutonomousAdvanceRequest) -> dict[str, 
             should_notify = changed.rowcount == 1
         if should_notify:
             enqueue_jarvis_notification(
-                event_id=f"savageeditor:{job_id}:autonomous-failed:{failed_attempt}",
+                event_id=f"playframe:{job_id}:autonomous-failed:{failed_attempt}",
                 status="failed",
                 title="Preparation failed",
                 text="Sir, there was an issue preparing a video. The editor dashboard has the details.",
@@ -1836,7 +1836,7 @@ def advance_autonomous_workflow(payload: AutonomousAdvanceRequest) -> dict[str, 
             should_notify = changed.rowcount == 1
         if should_notify:
             enqueue_jarvis_notification(
-                event_id=f"savageeditor:{job_id}:autonomous-failed:{failed_attempt}",
+                event_id=f"playframe:{job_id}:autonomous-failed:{failed_attempt}",
                 status="failed",
                 title="Preparation failed",
                 text="Sir, there was an issue preparing a video. The editor dashboard has the details.",
@@ -2814,7 +2814,7 @@ def finalize_render_output(render_id: str, payload: WorkerRenderFinalizeRequest)
     manifest = json.loads(row["output_manifest_json"] or "{}")
     enqueue_jarvis_notification(
         event_id=(
-            f"savageeditor:{row['job_id']}:{render_id}:completed:"
+            f"playframe:{row['job_id']}:{render_id}:completed:"
             f"{hashlib.sha256(now.encode('utf-8')).hexdigest()[:12]}"
         ),
         status="completed",
@@ -2854,7 +2854,7 @@ def fail_render_request(render_id: str, payload: WorkerRenderFailureRequest) -> 
         result = {"id": render_id, "status": "failed"}
     enqueue_jarvis_notification(
         event_id=(
-            f"savageeditor:{row['job_id']}:{render_id}:failed:"
+            f"playframe:{row['job_id']}:{render_id}:failed:"
             f"{hashlib.sha256(now.encode('utf-8')).hexdigest()[:12]}"
         ),
         status="failed",

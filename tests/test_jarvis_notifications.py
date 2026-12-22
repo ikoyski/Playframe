@@ -28,7 +28,7 @@ class JarvisNotificationOutboxTests(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.original_db = main.DB_PATH
-        main.DB_PATH = Path(self.temp_dir.name) / "savageeditor.db"
+        main.DB_PATH = Path(self.temp_dir.name) / "playframe.db"
         main.initialize_database()
 
     def tearDown(self):
@@ -37,10 +37,10 @@ class JarvisNotificationOutboxTests(unittest.TestCase):
 
     def enqueue(self):
         return main.enqueue_jarvis_notification(
-            event_id="savageeditor:job-123:render-456:completed",
+            event_id="playframe:job-123:render-456:completed",
             status="completed",
-            title="SavageEditor export ready",
-            text="Your SavageEditor export is ready.",
+            title="Playframe export ready",
+            text="Your Playframe export is ready.",
             job_id="a" * 24,
             render_id="b" * 32,
             output_file="a" * 24 + "/" + "b" * 32 + "/export.mp4",
@@ -56,7 +56,7 @@ class JarvisNotificationOutboxTests(unittest.TestCase):
 
     def test_outbox_sends_authenticated_event_and_marks_it_delivered(self):
         environment = {
-            "JARVIS_WEBHOOK_URL": "https://jarvis.example/api/savage-editor/events",
+            "JARVIS_WEBHOOK_URL": "https://jarvis.example/api/playframe/events",
             "JARVIS_WEBHOOK_SECRET": "test-webhook-secret",
         }
         with patch.dict("os.environ", environment):
@@ -68,7 +68,7 @@ class JarvisNotificationOutboxTests(unittest.TestCase):
         self.assertEqual(request.full_url, environment["JARVIS_WEBHOOK_URL"])
         self.assertEqual(request.get_header("Authorization"), "Bearer test-webhook-secret")
         payload = json.loads(request.data.decode("utf-8"))
-        self.assertEqual(payload["event_id"], "savageeditor:job-123:render-456:completed")
+        self.assertEqual(payload["event_id"], "playframe:job-123:render-456:completed")
         self.assertEqual(payload["status"], "completed")
         self.assertEqual(payload["output_file"], "a" * 24 + "/" + "b" * 32 + "/export.mp4")
 
@@ -83,7 +83,7 @@ class JarvisNotificationOutboxTests(unittest.TestCase):
 
     def test_delivery_failure_is_retried_with_the_same_event_id(self):
         environment = {
-            "JARVIS_WEBHOOK_URL": "https://jarvis.example/api/savage-editor/events",
+            "JARVIS_WEBHOOK_URL": "https://jarvis.example/api/playframe/events",
             "JARVIS_WEBHOOK_SECRET": "test-webhook-secret",
         }
         with patch.dict("os.environ", environment):
@@ -97,7 +97,7 @@ class JarvisNotificationOutboxTests(unittest.TestCase):
         with main.connect_db() as db:
             row = db.execute(
                 "SELECT * FROM notification_outbox WHERE event_id=?",
-                ("savageeditor:job-123:render-456:completed",),
+                ("playframe:job-123:render-456:completed",),
             ).fetchone()
         self.assertEqual(row["status"], "retry")
         self.assertEqual(row["attempts"], 1)

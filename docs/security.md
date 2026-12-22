@@ -1,12 +1,12 @@
 # Dashboard security
 
-SavageEditor protects its browser dashboard with the same application-level shared-password model used by Jarvis Command. This is separate from Caddy Basic Auth.
+Playframe protects its browser dashboard with the same application-level shared-password model used by Jarvis Command. This is separate from Caddy Basic Auth.
 
 ## Required deployment settings
 
-- `SAVAGE_APP_PASSWORD_HASH`: SHA-256 hexadecimal digest of the shared dashboard password.
-- `SAVAGE_SESSION_SECRET`: stable random secret with at least 32 characters, used to sign browser sessions.
-- `SAVAGE_COOKIE_SECURE`: leave `true` when using HTTPS through Caddy. Set it to `false` only for local HTTP development.
+- `PLAYFRAME_APP_PASSWORD_HASH`: SHA-256 hexadecimal digest of the shared dashboard password.
+- `PLAYFRAME_SESSION_SECRET`: stable random secret with at least 32 characters, used to sign browser sessions.
+- `PLAYFRAME_COOKIE_SECURE`: leave `true` when using HTTPS through Caddy. Set it to `false` only for local HTTP development.
 
 Generate the password hash without putting the plain password in shell history:
 
@@ -14,7 +14,7 @@ Generate the password hash without putting the plain password in shell history:
 python3 - <<'PY'
 import getpass
 import hashlib
-password = getpass.getpass("SavageEditor dashboard password: ")
+password = getpass.getpass("Playframe dashboard password: ")
 print(hashlib.sha256(password.encode("utf-8")).hexdigest())
 PY
 ```
@@ -37,7 +37,7 @@ Put the resulting hash and session secret in the private `.env` file. Do not com
 
 ## Separate machine authentication
 
-The Ryzen laptop does not use the browser password or session cookie. Its API calls continue to use `Authorization: Bearer <SAVAGE_WORKER_TOKEN>` on the worker-only endpoints:
+The Ryzen laptop does not use the browser password or session cookie. Its API calls continue to use `Authorization: Bearer <PLAYFRAME_WORKER_TOKEN>` on the worker-only endpoints:
 
 - `POST /api/workers/heartbeat`
 - `POST /api/jobs`

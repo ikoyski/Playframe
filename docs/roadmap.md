@@ -2,7 +2,7 @@
 
 ## Milestone 1 — Control plane and ingestion foundation
 
-- [x] Initialize independent SavageEditor repository.
+- [x] Initialize independent Playframe repository.
 - [x] Define shared storage, worker and AI boundaries.
 - [x] FastAPI control plane and SQLite job/worker registry.
 - [x] Web dashboard for queue, worker health and settings.
@@ -55,7 +55,7 @@
 - [x] Validate export codec, dimensions and duration; verify shared-output copy checksum before promotion and completion.
 - [ ] Real-footage CPU render smoke test and NVENC hardware test on SAM-LAPTOP.
 - [x] Per-clip clean/punch/cinematic grading and HUD-safe sharpening.
-- [x] Plan-driven caption overlays, SavageEditor label, opening title and closing-card overlay.
+- [x] Plan-driven caption overlays, Playframe label, opening title and closing-card overlay.
 - [x] Whitelisted cut, crossfade, flash, wipe and dip-to-black transitions.
 - [x] Normalize/fade original gameplay audio and crossfade audio at transitions.
 - [ ] Licensed/user-supplied music and sound-effect library.

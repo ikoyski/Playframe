@@ -1,10 +1,10 @@
 # Music library
 
-SavageEditor reads music from the laptop worker's mounted shared folder. The host folder is:
+Playframe reads music from the laptop worker's mounted shared folder. The host folder is:
 
 `/mnt/shared-pve/gameplay-channel/music`
 
-Inside the worker container, mount it read-only at `/media/music` and set `SAVAGE_MUSIC_DIR=/media/music`. The control-plane setting stores the host-side path; the worker reads the container mount. The server does not need the SMB share mounted.
+Inside the worker container, mount it read-only at `/media/music` and set `PLAYFRAME_MUSIC_DIR=/media/music`. The control-plane setting stores the host-side path; the worker reads the container mount. The server does not need the SMB share mounted.
 
 ## Track files and sidecars
 
@@ -37,7 +37,7 @@ Example:
 }
 ```
 
-The `rights.verified` field is an explicit operator declaration that the rights have been checked. SavageEditor does not independently validate a license URL or determine whether a license is legally sufficient. Only tracks with all of the following are marked eligible:
+The `rights.verified` field is an explicit operator declaration that the rights have been checked. Playframe does not independently validate a license URL or determine whether a license is legally sufficient. Only tracks with all of the following are marked eligible:
 
 - `verified: true`
 - A non-empty `license_name` and `rights_holder`

@@ -5,7 +5,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "worker"))
 
-from savage_worker.analyzer import build_candidates, extract_mlbb_events, normalize_ocr_text
+from playframe_worker.analyzer import build_candidates, extract_mlbb_events, normalize_ocr_text
 
 
 class GameplayAnalysisTests(unittest.TestCase):

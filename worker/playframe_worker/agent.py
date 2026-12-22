@@ -27,25 +27,25 @@ AGENT_VERSION = "0.6.1"
 
 class Worker:
     def __init__(self) -> None:
-        self.api_url = os.getenv("SAVAGE_API_URL", "http://127.0.0.1:8100").rstrip("/")
-        self.token = os.getenv("SAVAGE_WORKER_TOKEN", "")
-        self.raw_dir = Path(os.getenv("SAVAGE_RAW_DIR", "./media/raw")).expanduser()
-        self.scratch_dir = Path(os.getenv("SAVAGE_SCRATCH_DIR", "./scratch")).expanduser()
-        self.output_dir = Path(os.getenv("SAVAGE_OUTPUT_DIR", "/media/output")).expanduser()
-        self.music_dir = Path(os.getenv("SAVAGE_MUSIC_DIR", "/media/music")).expanduser()
-        self.scan_interval = max(10, int(os.getenv("SAVAGE_SCAN_INTERVAL", "30")))
-        self.stability_seconds = max(10, int(os.getenv("SAVAGE_STABILITY_SECONDS", "45")))
-        self.worker_name = os.getenv("SAVAGE_WORKER_NAME", socket.gethostname() + "-renderer")
+        self.api_url = os.getenv("PLAYFRAME_API_URL", "http://127.0.0.1:8100").rstrip("/")
+        self.token = os.getenv("PLAYFRAME_WORKER_TOKEN", "")
+        self.raw_dir = Path(os.getenv("PLAYFRAME_RAW_DIR", "./media/raw")).expanduser()
+        self.scratch_dir = Path(os.getenv("PLAYFRAME_SCRATCH_DIR", "./scratch")).expanduser()
+        self.output_dir = Path(os.getenv("PLAYFRAME_OUTPUT_DIR", "/media/output")).expanduser()
+        self.music_dir = Path(os.getenv("PLAYFRAME_MUSIC_DIR", "/media/music")).expanduser()
+        self.scan_interval = max(10, int(os.getenv("PLAYFRAME_SCAN_INTERVAL", "30")))
+        self.stability_seconds = max(10, int(os.getenv("PLAYFRAME_STABILITY_SECONDS", "45")))
+        self.worker_name = os.getenv("PLAYFRAME_WORKER_NAME", socket.gethostname() + "-renderer")
         # Container hostnames change when Docker recreates a container. The
         # configured worker name is the stable identity across restarts.
-        self.worker_id = os.getenv("SAVAGE_WORKER_ID") or str(
-            uuid.uuid5(uuid.NAMESPACE_DNS, f"savage-editor:{self.worker_name}")
+        self.worker_id = os.getenv("PLAYFRAME_WORKER_ID") or str(
+            uuid.uuid5(uuid.NAMESPACE_DNS, f"playframe:{self.worker_name}")
         )
-        self.min_free_bytes = max(0, int(os.getenv("SAVAGE_MIN_FREE_BYTES", str(512 * 1024 * 1024))))
+        self.min_free_bytes = max(0, int(os.getenv("PLAYFRAME_MIN_FREE_BYTES", str(512 * 1024 * 1024))))
         self.session = requests.Session()
         if self.token:
             self.session.headers.update({"Authorization": f"Bearer {self.token}"})
-        self.session.headers.update({"User-Agent": f"SavageEditor-Worker/{AGENT_VERSION}"})
+        self.session.headers.update({"User-Agent": f"Playframe-Worker/{AGENT_VERSION}"})
         self.observed: dict[str, tuple[int, int, float]] = {}
         self.registered: set[str] = set()
         self.scan_count = 0
@@ -553,7 +553,7 @@ class Worker:
         render_id = str(render.get("id", ""))
         job_id = str(render.get("job_id", ""))
         output_folder = str(render.get("output_folder_name", ""))
-        staging_dir = self.output_dir / ".savageeditor-staging" / render_id
+        staging_dir = self.output_dir / ".playframe-staging" / render_id
         final_dir = self.output_dir / output_folder
         promoted_file: Path | None = None
         try:
@@ -660,7 +660,7 @@ class Worker:
             local_work = self.scratch_dir / "renders" / render_id
             if local_work.exists():
                 shutil.rmtree(local_work, ignore_errors=True)
-            staging_root = self.output_dir / ".savageeditor-staging"
+            staging_root = self.output_dir / ".playframe-staging"
             try:
                 staging_root.rmdir()
             except OSError:
@@ -742,7 +742,7 @@ class Worker:
 
     def run(self) -> None:
         if not self.token:
-            raise RuntimeError("SAVAGE_WORKER_TOKEN is required")
+            raise RuntimeError("PLAYFRAME_WORKER_TOKEN is required")
         self.raw_dir = self.raw_dir.resolve()
         self.scratch_dir.mkdir(parents=True, exist_ok=True)
         LOG.info("Worker %s watching %s", self.worker_name, self.raw_dir)

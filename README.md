@@ -1,55 +1,58 @@
-# SavageEditor
+# Playframe
 
-AI-assisted, fully automated gameplay highlight and short-form video production.
+Playframe turns raw gameplay recordings into considered, vertical-ready highlight edits. It combines local media analysis, AI-assisted creative direction, source-cut review, approval-gated rendering, and verified exports.
 
-SavageEditor watches a shared raw-footage folder, analyzes recordings, asks an AI creative director for an editing plan, and renders vertical videos on a separate worker machine. The homelab hosts the dashboard and control plane; the Ryzen laptop performs the resource-intensive media work using its local SSD and (when available) NVIDIA hardware encoding.
+The control plane runs on the homelab. A separate worker machine performs media analysis and rendering from a local SSD scratch directory. Original source files remain untouched.
 
-## Target games
+## Product surfaces
 
-- Mobile Legends: Bang Bang
-- Call of Duty: Mobile
-- World War Z
-- Left 4 Dead 2
-- Generic mode for other games
+- **Public website (`website/`)** — the public-facing product and project site. Served independently from Studio.
+- **Playframe Studio (`server/`)** — authenticated dashboard, control plane, job orchestration, settings, and archive.
+- **Playframe Worker (`worker/playframe_worker/`)** — laptop-side ingestion, local analysis, preview, and rendering.
+- **Shared storage** — original recordings, music assets, and verified exports.
 
-Game-specific profiles are extensions to a game-agnostic analysis pipeline.
+## Pipelines
 
-## Deployment model
+**Production Pipeline** tracks a recording from raw intake through staging, local analysis, creative direction, rendering, and a verified master export.
 
-- **Control plane (`util-pve`)**: Web dashboard, API, SQLite, job queue, OpenRouter configuration, worker registry, and Jarvis webhook delivery.
-- **Media storage (`shared-pve`)**: Raw recordings and final outputs.
-- **Rendering worker (Ryzen laptop)**: Polls for jobs, copies source footage to local SSD scratch, analyzes/renders locally, uploads verified outputs, and reports status.
-- **AI provider (optional)**: OpenRouter supplies structured creative decisions. Rendering itself remains deterministic and local to the worker.
-- **Jarvis (optional)**: Receives outbound notifications only; SavageEditor does not depend on Jarvis.
+**Publishing Pipeline** is the next milestone. It will track YouTube Shorts automatic publishing and TikTok draft delivery independently from export completion. Publishing is not activated by this rebrand.
 
-## Dashboard access
+## Game profiles
 
-The browser dashboard uses a shared-password login, matching the application authentication model used by Jarvis Command. Configure `SAVAGE_APP_PASSWORD_HASH` and `SAVAGE_SESSION_SECRET` in the private deployment `.env` file before starting the server. See [Dashboard security](docs/security.md) for secure generation instructions and details. Worker API calls remain independently protected by `SAVAGE_WORKER_TOKEN`; `/api/health` stays public for container health checks.
+The current analyzer combines Mobile Legends: Bang Bang (MLBB)-specific OCR event phrases with generic activity signals. Its default `auto` profile is not yet a general-purpose game classifier: it runs MLBB phrase scanning plus generic activity detection. Other titles can be processed using generic evidence, but dedicated detection, highlight priorities, caption styles, and hashtag profiles for those games are future work.
 
-## Repository status
+The planned profile architecture keeps media analysis game-agnostic and applies per-game event vocabularies and creative guidance after a game is identified.
 
-The control plane, ingestion, local gameplay analysis, creative planning, source-cut review and explicit human approval are implemented. An initial deterministic FFmpeg renderer now supports one vertical H.264 master export per approved plan, with verified output promotion to shared storage. Final rendering remains disabled by default behind `SAVAGE_RENDERING_ENABLED=false`; enabling it is a deliberate operator action after the laptop output mount is configured. Captions, title cards, music, thumbnails, separate platform encodes and completion notifications remain future work.
+## Local-first media handling
 
-See [docs/architecture.md](docs/architecture.md) and [docs/roadmap.md](docs/roadmap.md).
+- Raw footage remains in the user's source folder and is never modified.
+- The worker copies source files to local SSD scratch and verifies the copy with size and SHA-256 checks.
+- OpenRouter receives candidate metadata for creative planning, not raw recordings, frames, or audio.
+- Final exports are verified before promotion to shared output storage.
 
-## Docker images
+## Deployment
 
-GitHub Actions builds and publishes two images to Docker Hub:
+The Docker Compose stack runs three separately named services:
 
-- `ikoyski/savage-editor-server` — util-pve control plane and dashboard.
-- `ikoyski/savage-editor-worker` — laptop-side scanner, analyzer, preview worker and approval-gated renderer.
+- `playframe-server` on host loopback port 8100.
+- `playframe-site` on host loopback port 8101.
+- `playframe-worker` on the laptop as a separate deployment.
 
-Each successful push to `main` publishes `latest`, `main`, and `sha-<short-commit>` tags. Pull requests build both images for validation without publishing them.
+GitHub Actions builds and publishes:
 
-Repository secrets required by the publishing workflow:
+- `ikoyski/playframe-server`
+- `ikoyski/playframe-worker`
+- `ikoyski/playframe-site`
+
+Each successful push to `main` publishes `latest`, `main`, and a commit-specific tag. Pull requests build all images without publishing them.
+
+Required GitHub repository secrets:
+
 - `DOCKER_USERNAME`
 - `DOCKER_PASSWORD` (Docker Hub access token)
 
-The server Compose deployment pulls the published image. Deploy updates with:
+Studio authentication uses `PLAYFRAME_APP_PASSWORD_HASH` and `PLAYFRAME_SESSION_SECRET`. Worker requests use `PLAYFRAME_WORKER_TOKEN`. See [docs/security.md](docs/security.md), [docs/architecture.md](docs/architecture.md), and [docs/docker-publishing.md](docs/docker-publishing.md).
 
-```bash
-docker compose pull
-docker compose up -d
-```
+## Game footage
 
-The worker image is published independently and will be deployed to the Ryzen laptop after its operating system, SMB mount and GPU access method are confirmed.
+Supported footage includes Mobile Legends: Bang Bang, Call of Duty: Mobile, World War Z, Left 4 Dead 2, and other games via generic activity signals. Game-specific profiles are being expanded; the README does not imply that full automatic game identification is already available.

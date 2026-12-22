@@ -15,7 +15,7 @@ from fastapi import HTTPException
 from starlette.requests import Request
 
 from app import main
-from savage_worker import music_library
+from playframe_worker import music_library
 
 
 class MusicCatalogTests(unittest.TestCase):
@@ -23,7 +23,7 @@ class MusicCatalogTests(unittest.TestCase):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.original_db_path = main.DB_PATH
         self.original_preview_root = main.PREVIEW_ROOT
-        main.DB_PATH = Path(self.temp_dir.name) / "savageeditor.db"
+        main.DB_PATH = Path(self.temp_dir.name) / "playframe.db"
         main.PREVIEW_ROOT = Path(self.temp_dir.name) / "previews"
         main.initialize_database()
         self.worker_id = "sam-laptop-renderer"
