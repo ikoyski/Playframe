@@ -267,12 +267,63 @@ class ApprovedRenderingApiTests(unittest.TestCase):
         )
         self.assertEqual(prepared["status"], "publishing")
 
+        main.PREVIEW_ROOT.mkdir(parents=True, exist_ok=True)
+        music_preview_dir = main.PREVIEW_ROOT / "music"
+        music_preview_dir.mkdir(parents=True, exist_ok=True)
+        source_preview_ids = [f"{index:032x}" for index in (1, 2, 3)]
+        for preview_id in source_preview_ids:
+            (main.PREVIEW_ROOT / f"{preview_id}.mp4").write_bytes(b"temporary gameplay preview")
+        music_preview = music_preview_dir / "track-preview.mp3"
+        music_preview.write_bytes(b"persistent music preview")
+
         completed = main.finalize_render_output(
             claimed["id"], main.WorkerRenderFinalizeRequest(worker_id=self.worker_id)
         )["render"]
         self.assertEqual(completed["status"], "completed")
         self.assertEqual(completed["output_manifest"]["sha256"], "b" * 64)
         self.assertEqual(completed["progress"], 100)
+        for preview_id in source_preview_ids:
+            self.assertFalse((main.PREVIEW_ROOT / f"{preview_id}.mp4").exists())
+        self.assertTrue(music_preview.is_file())
+        with main.connect_db() as db:
+            preview_statuses = [
+                row["status"] for row in db.execute(
+                    "SELECT status FROM preview_requests WHERE job_id=?",
+                    (self.job_id,),
+                )
+            ]
+        self.assertEqual(preview_statuses, ["stale", "stale", "stale"])
+
+    def test_startup_cleanup_removes_orphaned_gameplay_previews_but_keeps_ready_and_music(self):
+        main.PREVIEW_ROOT.mkdir(parents=True, exist_ok=True)
+        music_preview_dir = main.PREVIEW_ROOT / "music"
+        music_preview_dir.mkdir(parents=True, exist_ok=True)
+
+        ready_id = f"{1:032x}"
+        stale_id = f"{2:032x}"
+        orphan_id = f"{9:032x}"
+        ready_path = main.PREVIEW_ROOT / f"{ready_id}.mp4"
+        stale_path = main.PREVIEW_ROOT / f"{stale_id}.mp4"
+        orphan_path = main.PREVIEW_ROOT / f"{orphan_id}.mp4"
+        music_preview = music_preview_dir / "track-preview.mp3"
+
+        ready_path.write_bytes(b"ready review clip")
+        stale_path.write_bytes(b"expired review clip")
+        orphan_path.write_bytes(b"orphaned review clip")
+        music_preview.write_bytes(b"persistent music preview")
+
+        with main.connect_db() as db:
+            db.execute(
+                "UPDATE preview_requests SET status='stale' WHERE id=?",
+                (stale_id,),
+            )
+
+        main.cleanup_orphaned_source_preview_files()
+
+        self.assertTrue(ready_path.is_file())
+        self.assertFalse(stale_path.exists())
+        self.assertFalse(orphan_path.exists())
+        self.assertTrue(music_preview.is_file())
 
     def test_completed_render_requires_explicit_force_to_queue_again(self):
         queued = main.request_job_render(self.job_id)["render"]
