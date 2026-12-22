@@ -61,16 +61,6 @@ The laptop mounts the share and exposes the raw and output locations to its work
 
 The current implementation covers steps 1–20, with the final-render server gate off by default. A `staged` job means only that a verified source copy exists on local scratch. An `analyzed` job has a heuristic candidate report. A creative plan remains untrusted until all source previews are ready and an operator approves the exact plan. A completed render means the shared output copy was checksum-verified by the worker and its manifest accepted by the control plane; it does not mean the video was published.
 
-## Publishing lifecycle
-
-Publishing is a separate state machine from rendering. A completed render remains a verified export even if a platform upload is queued, delayed, or failed.
-
-YouTube Shorts currently supports one connected channel, encrypted refresh-token storage in the server database, worker-claimed resumable uploads, persisted encrypted upload-session URLs, and processing-status polling. The worker checks the shared-output file size and SHA-256 against the verified render manifest before transfer. The server refreshes the OAuth token and gives only a short-lived access token to the worker for the claimed task. Manual Archive uploads and optional automatic uploads after finalization are supported; new uploads default to private visibility.
-
-TikTok draft delivery is not active yet. It requires Content Posting API app approval and the video.upload scope, and the current TikTok sharing guidelines prohibit product branding/watermarks in uploaded content. Because the current master includes a PLAYFRAME watermark, TikTok needs a separate clean export variant before draft upload is enabled. An uploaded TikTok draft is completed and posted by the creator in TikTok; it is not an automatic public post.
-
-See [publishing setup](publishing.md) for the required Google OAuth configuration and TikTok prerequisites.
-
 ## Game profiles
 
 Game profiles are pluggable evidence providers, not separate pipelines.
@@ -83,6 +73,16 @@ Initial profile priorities:
 - Generic — scene changes, motion/action intensity, audio peaks, OCR changes and optional commentary transcript.
 
 Detectors produce timestamped evidence and confidence. The AI chooses moments; profile code must not silently declare a highlight based only on one noisy signal.
+
+## Publishing lifecycle
+
+Publishing is a separate state machine from rendering. A completed render remains a verified export even if a platform upload is queued, delayed, or failed.
+
+YouTube Shorts currently supports one connected channel, encrypted refresh-token storage in the server database, worker-claimed resumable uploads, persisted encrypted upload-session URLs, and processing-status polling. The worker checks the shared-output file size and SHA-256 against the verified render manifest before transfer. The server refreshes the OAuth token and gives only a short-lived access token to the worker for the claimed task. Manual Archive uploads and optional automatic uploads after finalization are supported; new uploads default to private visibility.
+
+TikTok draft delivery is not active yet. It requires Content Posting API app approval and the video.upload scope, and the current TikTok sharing guidelines prohibit product branding/watermarks in uploaded content. Because the current master includes a PLAYFRAME watermark, TikTok needs a separate clean export variant before draft upload is enabled. An uploaded TikTok draft is completed and posted by the creator in TikTok; it is not an automatic public post.
+
+See [publishing setup](publishing.md) for the required Google OAuth configuration and TikTok prerequisites.
 
 ## Resource policy
 
