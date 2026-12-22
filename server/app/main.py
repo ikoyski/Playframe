@@ -1996,6 +1996,7 @@ def disconnect_youtube() -> dict[str, str]:
             UPDATE publish_requests
                SET status='failed', error='YouTube account was disconnected',
                    message='Reconnect YouTube before retrying this upload',
+                   upload_session_encrypted=NULL,
                    claimed_by=NULL, lease_expires_at=NULL, updated_at=?
              WHERE platform='youtube_shorts' AND status IN ('queued','uploading','processing')
             """,
