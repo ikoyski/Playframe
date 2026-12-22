@@ -415,18 +415,18 @@
         </div>
         <div class="publishing-destinations">
           <article class="publishing-destination">
-            <div class="destination-top"><span>01 / VIDEO CHANNEL</span><span class="destination-state">INTEGRATION PENDING</span></div>
+            <div class="destination-top"><span>01 / VIDEO CHANNEL</span><span class="destination-state" id="youtube-integration-state">NOT CONNECTED</span></div>
             <div class="destination-brand" aria-hidden="true"><svg viewBox="0 0 32 24"><path d="M31.2 3.8A4 4 0 0 0 28.4 1C25.9.3 16 .3 16 .3S6.1.3 3.6 1A4 4 0 0 0 .8 3.8 41 41 0 0 0 0 12a41 41 0 0 0 .8 8.2A4 4 0 0 0 3.6 23c2.5.7 12.4.7 12.4.7s9.9 0 12.4-.7a4 4 0 0 0 2.8-2.8A41 41 0 0 0 32 12a41 41 0 0 0-.8-8.2Z" fill="currentColor"/><path d="m13 17.5 8-5.5-8-5.5v11Z" fill="#11130f"/></svg></div>
             <h3>YouTube Shorts</h3>
-            <p>Automatic publishing after export verification, with account connection and publication visibility controls.</p>
-            <div class="destination-foot"><span>Delivery</span><strong>Automatic upload</strong></div>
+            <p id="youtube-publishing-summary">Connect a YouTube channel in Settings, then choose private, unlisted or public visibility and enable automatic upload.</p>
+            <div class="destination-foot"><span>Delivery</span><strong>Verified MP4 · resumable upload</strong></div>
           </article>
           <article class="publishing-destination">
-            <div class="destination-top"><span>02 / CREATOR CHANNEL</span><span class="destination-state">INTEGRATION PENDING</span></div>
+            <div class="destination-top"><span>02 / CREATOR CHANNEL</span><span class="destination-state">PLANNED · APP REVIEW</span></div>
             <div class="destination-brand" aria-hidden="true"><svg viewBox="0 0 30 32"><path d="M20.7 0h-6.3v21.4a4.4 4.4 0 1 1-3.2-4.2V11a10.8 10.8 0 1 0 9.5 10.7V10.8c2.3 1.6 5.1 2.5 8 2.5V7a8.1 8.1 0 0 1-8-7Z" fill="currentColor"/></svg></div>
             <h3>TikTok</h3>
-            <p>Deliver finished edits to the creator's TikTok inbox as drafts for final review and posting.</p>
-            <div class="destination-foot"><span>Delivery</span><strong>Draft upload</strong></div>
+            <p>Draft delivery is planned. It needs TikTok Content Posting API approval and a clean export without the Playframe watermark before it can be activated.</p>
+            <div class="destination-foot"><span>Delivery</span><strong>Inbox draft · user posts</strong></div>
           </article>
           <aside class="publishing-next">
             <span class="next-kicker">THE HANDOFF</span>
@@ -435,7 +435,7 @@
             <span class="next-line">RENDERED ≠ PUBLISHED</span>
           </aside>
         </div>
-        <p class="publishing-note"><span></span>Publishing connections and live queue tracking will be enabled in the next milestone.</p>
+        <p class="publishing-note"><span></span>YouTube upload queue is available from Archive after connecting a channel. TikTok draft delivery remains gated on app eligibility and a watermark-free export.</p>
       </section>
 
       <section class="panel archive-panel" id="archive-view" data-app-view="archive" hidden>
@@ -478,11 +478,21 @@
             <div class="field"><label><input type="checkbox" id="music-enabled" checked> Add background music in both modes</label></div>
             <div class="field"><label for="music-library-folder">Licensed music library folder</label><input type="text" id="music-library-folder" autocomplete="off" value="/mnt/shared-pve/gameplay-channel/music"><p class="field-note">Shared host folder: /mnt/shared-pve/gameplay-channel/music. The laptop worker mounts it read-only at /media/music. When changing this path, update the worker bind mount too. Only tracks with complete, explicitly verified rights metadata are eligible.</p></div>
             <div class="field"><label for="music-selection-count">Assisted mode track selections</label><select id="music-selection-count"><option value="2">Choose up to 2 tracks</option><option value="3" selected>Choose up to 3 tracks</option></select><p class="field-note">Selected tracks will be assigned to sections of the same video. Autonomous mode chooses and arranges tracks automatically.</p></div>
+            <div class="field">
+              <label><input type="checkbox" id="youtube-auto-upload"> Automatically upload verified exports to YouTube Shorts</label>
+              <p class="field-note">Uploads begin only after the MP4 is checksum-verified in Archive. The default privacy is private until you choose otherwise below.</p>
+            </div>
+            <div class="field"><label for="youtube-privacy-status">YouTube upload visibility</label><select id="youtube-privacy-status"><option value="private">Private · only me</option><option value="unlisted">Unlisted · link access</option><option value="public">Public · visible to everyone</option></select><p class="field-note">This applies to new uploads. YouTube recognizes eligible vertical videos as Shorts; Playframe uploads through the standard video API.</p></div>
             <div class="integration-list" id="integrations">
               <div class="integration-row"><span>OpenRouter creative director</span><span class="integration-state">Checking</span></div>
               <div class="integration-row"><span>Jarvis notifications</span><span class="integration-state">Checking</span></div>
             </div>
-            <div class="settings-actions"><button class="primary-button" type="submit">Save configuration</button><span class="save-status" id="save-status" role="status"></span></div>
+            <div class="settings-actions">
+              <button class="archive-button" id="youtube-connect-button" type="button">Connect YouTube</button>
+              <button class="archive-button" id="youtube-disconnect-button" type="button" hidden>Disconnect</button>
+              <button class="primary-button" type="submit">Save configuration</button>
+              <span class="save-status" id="save-status" role="status"></span>
+            </div>
           </div>
         </form>
       </section>
@@ -584,6 +594,20 @@
           ? manifest.width + "x" + manifest.height : "MP4");
         const version = Number(item.export_version || 1);
         const completed = formatDate(item.completed_at || item.updated_at);
+        const publishing = Array.isArray(item.publishing) ? item.publishing : [];
+        const youtube = publishing.find(entry => entry.platform === "youtube_shorts");
+        const youtubeStatus = youtube ? String(youtube.status || "queued") : "";
+        const canQueueYouTube = window.playframeSettings && window.playframeSettings.youtube_connected &&
+          (!youtube || ["failed"].includes(youtubeStatus));
+        const publishingLine = youtube
+          ? '<div class="archive-sub">YouTube / <strong>' + esc(youtubeStatus.replaceAll("_"," ").toUpperCase()) +
+            '</strong>' + (youtube.provider_url ? ' · <a href="' + esc(youtube.provider_url) + '" target="_blank" rel="noopener">Open video ↗</a>' : '') +
+            (youtube.error ? '<br><span class="music-track-note">' + esc(youtube.error) + '</span>' : '') + '</div>'
+          : '';
+        const publishButton = canQueueYouTube
+          ? '<button class="archive-button" type="button" data-publish-render="' + esc(item.id) + '">' +
+            (youtube ? 'Retry YouTube upload' : 'Upload to YouTube Shorts') + '</button>'
+          : '';
         return '<article class="archive-card">' +
           '<div><div class="archive-title">' + esc(item.source_name || "Unknown recording") + '</div>' +
           '<div class="archive-sub">' + esc(fileName) + '</div>' +
@@ -592,8 +616,10 @@
           (sizeMb > 0 ? ' · ' + sizeMb.toFixed(1) + ' MB' : '') +
           ' · ' + esc(completed) + '</div>' +
           '<div class="archive-path">OUTPUT / <code>' + esc(outputFile || "Path not recorded") + '</code></div>' +
-          '<div class="archive-sub">Source / ' + esc(item.source_path || "") + '</div></div>' +
-          '<div class="archive-actions"><button class="archive-button" type="button" data-reprocess-job="' + esc(item.source_job_id || item.job_id || "") + '">Reprocess ↻</button></div>' +
+          '<div class="archive-sub">Source / ' + esc(item.source_path || "") + '</div>' +
+          publishingLine + '</div>' +
+          '<div class="archive-actions">' + publishButton +
+          '<button class="archive-button" type="button" data-reprocess-job="' + esc(item.source_job_id || item.job_id || "") + '">Reprocess ↻</button></div>' +
           '</article>';
       }).join("");
     }
@@ -1093,10 +1119,23 @@
       const openrouter = settings.openrouter_configured ? "Configured" : "Not configured";
       const jarvis = settings.jarvis_webhook_configured ? "Configured" : "Not configured";
       const rendering = settings.rendering_enabled ? "Enabled · approval required" : "Disabled · safety lock";
+      const youtube = settings.youtube_connected
+        ? "Connected · " + (settings.youtube_account_label || "YouTube channel")
+        : "Not connected";
+      const oauthReady = settings.youtube_oauth_configured && settings.publishing_encryption_configured;
       $("integrations").innerHTML =
         '<div class="integration-row"><span>OpenRouter creative director</span><span class="integration-state ' + (settings.openrouter_configured ? "ready" : "") + '">' + openrouter + '</span></div>' +
         '<div class="integration-row"><span>Jarvis notifications</span><span class="integration-state ' + (settings.jarvis_webhook_configured ? "ready" : "") + '">' + jarvis + '</span></div>' +
-        '<div class="integration-row"><span>Final rendering</span><span class="integration-state ' + (settings.rendering_enabled ? "ready" : "") + '">' + rendering + '</span></div>';
+        '<div class="integration-row"><span>Final rendering</span><span class="integration-state ' + (settings.rendering_enabled ? "ready" : "") + '">' + rendering + '</span></div>' +
+        '<div class="integration-row"><span>YouTube Shorts</span><span class="integration-state ' + (settings.youtube_connected ? "ready" : "") + '">' + esc(youtube) + '</span></div>' +
+        '<div class="integration-row"><span>YouTube OAuth setup</span><span class="integration-state ' + (oauthReady ? "ready" : "") + '">' + (oauthReady ? "Ready to connect" : "Environment setup required") + '</span></div>';
+      $("youtube-connect-button").hidden = !!settings.youtube_connected;
+      $("youtube-connect-button").disabled = !oauthReady;
+      $("youtube-disconnect-button").hidden = !settings.youtube_connected;
+      $("youtube-integration-state").textContent = settings.youtube_connected ? "CONNECTED" : "NOT CONNECTED";
+      $("youtube-publishing-summary").textContent = settings.youtube_connected
+        ? "Connected to " + (settings.youtube_account_label || "your channel") + ". Choose upload visibility and enable automatic uploads in Settings."
+        : "Connect a YouTube channel in Settings, then choose private, unlisted or public visibility and enable automatic upload.";
     }
 
     let musicCatalogSignature = null;
@@ -1186,6 +1225,7 @@
         renderJobs(data.recent_jobs || []);
         renderCandidates(data.recent_jobs || []);
         const settings = data.settings || {};
+        window.playframeSettings = settings;
         renderCreativePlans(data.recent_jobs || [], settings);
         syncWorkflowPanels(data.recent_jobs || []);
         if (!settingsFormDirty) {
@@ -1197,11 +1237,14 @@
           $("music-enabled").checked = settings.music_enabled !== false;
           $("music-library-folder").value = settings.music_library_folder || "/mnt/shared-pve/gameplay-channel/music";
           $("music-selection-count").value = String(settings.music_selection_count || 3);
+          $("youtube-auto-upload").checked = settings.youtube_auto_upload === true;
+          $("youtube-privacy-status").value = settings.youtube_privacy_status || "private";
           const profiles = settings.output_profiles || ["tiktok","youtube_shorts"];
           $("profile-tiktok").checked = profiles.includes("tiktok");
           $("profile-youtube").checked = profiles.includes("youtube_shorts");
         }
         renderIntegrations(settings);
+        if (activeAppView === "archive") await loadArchive();
         $("updated-at").textContent = "LAST SYNC / " + new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"});
       } catch (error) {
         console.error("Playframe dashboard refresh failed:", error);
@@ -1237,7 +1280,9 @@
             production_mode:$("production-mode").value,
             music_enabled:$("music-enabled").checked,
             music_library_folder:$("music-library-folder").value,
-            music_selection_count:Number($("music-selection-count").value)
+            music_selection_count:Number($("music-selection-count").value),
+            youtube_auto_upload:$("youtube-auto-upload").checked,
+            youtube_privacy_status:$("youtube-privacy-status").value
           })
         });
         const data = await response.json();
@@ -1483,7 +1528,49 @@
       archiveOffset += archivePageSize;
       loadArchive();
     });
+    $("youtube-connect-button").addEventListener("click", () => {
+      window.location.href = "/api/integrations/youtube/connect";
+    });
+    $("youtube-disconnect-button").addEventListener("click", async () => {
+      if (!window.confirm("Disconnect the YouTube channel? Queued and in-progress YouTube uploads will be marked failed.")) return;
+      $("youtube-disconnect-button").disabled = true;
+      try {
+        const response = await fetch("/api/integrations/youtube/disconnect", {method:"POST"});
+        const data = await response.json();
+        if (response.status === 401) { window.location.replace("/login"); return; }
+        if (!response.ok) throw new Error(data.detail || "Unable to disconnect YouTube");
+        settingsFormDirty = false;
+        await refresh();
+      } catch (error) {
+        window.alert(error.message || "YouTube disconnect failed");
+      } finally {
+        $("youtube-disconnect-button").disabled = false;
+      }
+    });
+
     $("archive-list").addEventListener("click", async event => {
+      const publishButton = event.target.closest("button[data-publish-render]");
+      if (publishButton && !publishButton.disabled) {
+        const renderId = publishButton.getAttribute("data-publish-render");
+        publishButton.disabled = true;
+        publishButton.textContent = "Queueing…";
+        try {
+          const response = await fetch("/api/archive/" + encodeURIComponent(renderId) + "/publish", {
+            method:"POST",
+            headers:{"Content-Type":"application/json"},
+            body:JSON.stringify({platform:"youtube_shorts"})
+          });
+          const data = await response.json();
+          if (response.status === 401) { window.location.replace("/login"); return; }
+          if (!response.ok) throw new Error(data.detail || "Unable to queue YouTube upload");
+          await loadArchive();
+        } catch (error) {
+          publishButton.disabled = false;
+          publishButton.textContent = "Retry YouTube upload";
+          window.alert(error.message || "YouTube upload queue failed");
+        }
+        return;
+      }
       const button = event.target.closest("button[data-reprocess-job]");
       if (!button || button.disabled) return;
       const jobId = button.getAttribute("data-reprocess-job");
