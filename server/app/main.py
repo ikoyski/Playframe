@@ -661,6 +661,10 @@ class JobRegistration(BaseModel):
     game_profile: str = Field(default="auto", max_length=64)
 
 
+class JobGameProfileUpdate(BaseModel):
+    game_profile: Literal["auto", "mlbb", "codm", "world_war_z", "left_4_dead_2", "generic"]
+
+
 class JobClaimRequest(BaseModel):
     worker_id: str = Field(min_length=1, max_length=128)
 
@@ -3204,3 +3208,25 @@ def register_job(payload: JobRegistration) -> dict[str, Any]:
         )
         row = db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         return {"created": True, "job": serialize_job(row)}
+
+
+@app.put("/api/jobs/{job_id}/game-profile")
+def update_job_game_profile(job_id: str, payload: JobGameProfileUpdate) -> dict[str, Any]:
+    """Set a recording's game profile before its worker analysis begins."""
+    now = utc_now()
+    with connect_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        job = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if not job:
+            raise HTTPException(status_code=404, detail="Recording not found")
+        if job["status"] not in {"queued", "staged"}:
+            raise HTTPException(
+                status_code=409,
+                detail="Game profile is locked once analysis has started. Reprocess the recording to analyze it with another profile.",
+            )
+        db.execute(
+            "UPDATE jobs SET game_profile=?, updated_at=? WHERE id=? AND status IN ('queued','staged')",
+            (payload.game_profile, now, job_id),
+        )
+        updated = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        return {"job": serialize_job(updated)}
