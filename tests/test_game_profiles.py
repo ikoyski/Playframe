@@ -16,7 +16,7 @@ from playframe_worker.game_profiles import (
 
 class GameProfileTests(unittest.TestCase):
     def test_normalizes_supported_profile_aliases(self):
-        self.assertEqual(normalize_game_profile("Mobile Legends: Bang Bang"), "generic")
+        self.assertEqual(normalize_game_profile("Mobile Legends: Bang Bang"), "mlbb")
         self.assertEqual(normalize_game_profile("mlbb"), "mlbb")
         self.assertEqual(normalize_game_profile("wwz"), "world_war_z")
         self.assertEqual(normalize_game_profile("l4d2"), "left_4_dead_2")
