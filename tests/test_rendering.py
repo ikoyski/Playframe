@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import os
 import sys
 import tempfile
@@ -294,6 +295,72 @@ class ApprovedRenderingApiTests(unittest.TestCase):
         self.assertEqual(previous["status"], "completed")
         self.assertIsNotNone(previous["output_manifest_json"])
         self.assertEqual(main.list_archive()["total"], 1)
+
+    def test_legacy_render_unique_constraint_migrates_without_losing_exports(self):
+        legacy_path = Path(self.temp_dir.name) / "legacy.db"
+        now = main.utc_now()
+        with sqlite3.connect(legacy_path) as db:
+            db.execute(
+                """
+                CREATE TABLE render_requests (
+                    id TEXT PRIMARY KEY,
+                    job_id TEXT NOT NULL,
+                    plan_updated_at TEXT NOT NULL,
+                    approved_at TEXT NOT NULL,
+                    plan_json TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'queued',
+                    claimed_by TEXT,
+                    lease_expires_at TEXT,
+                    progress REAL NOT NULL DEFAULT 0,
+                    message TEXT NOT NULL,
+                    output_manifest_json TEXT,
+                    error TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    completed_at TEXT,
+                    UNIQUE(job_id, plan_updated_at)
+                )
+                """
+            )
+            db.execute(
+                """
+                INSERT INTO render_requests(
+                    id, job_id, plan_updated_at, approved_at, plan_json, status,
+                    message, output_manifest_json, created_at, updated_at, completed_at
+                ) VALUES (?, ?, ?, ?, '{}', 'completed', 'Saved', '{}', ?, ?, ?)
+                """,
+                ("r" * 32, "j" * 24, now, now, now, now, now),
+            )
+
+        main.DB_PATH = legacy_path
+        main.initialize_database()
+        with main.connect_db() as db:
+            preserved = db.execute(
+                "SELECT status, output_manifest_json, export_version FROM render_requests WHERE id=?",
+                ("r" * 32,),
+            ).fetchone()
+            unique_indexes = []
+            for index in db.execute("PRAGMA index_list(render_requests)").fetchall():
+                if index["unique"]:
+                    columns = [
+                        item["name"]
+                        for item in db.execute(f"PRAGMA index_info('{index['name']}')").fetchall()
+                    ]
+                    unique_indexes.append(columns)
+        self.assertEqual(preserved["status"], "completed")
+        self.assertEqual(preserved["output_manifest_json"], "{}")
+        self.assertIsNone(preserved["export_version"])
+        self.assertNotIn(["job_id", "plan_updated_at"], unique_indexes)
+
+    def test_export_directory_name_is_readable_stable_and_source_specific(self):
+        first = main.export_directory_name("matches/My Gameplay.mp4", 2048, 123456789)
+        same = main.export_directory_name("matches/My Gameplay.mp4", 2048, 123456789)
+        changed = main.export_directory_name("matches/My Gameplay.mp4", 2048, 123456790)
+        self.assertTrue(first.startswith("My-Gameplay-"))
+        self.assertEqual(first, same)
+        self.assertNotEqual(first, changed)
+        self.assertNotIn("/", first)
+        self.assertNotIn("\\", first)
 
     def test_reprocess_creates_a_fresh_job_and_preserves_original_recording(self):
         original = main.list_jobs(limit=10)["jobs"][0]
