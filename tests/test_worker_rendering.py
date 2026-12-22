@@ -32,10 +32,10 @@ class WorkerRendererTests(unittest.TestCase):
                 "target_duration_seconds": 60,
                 "output_resolution": "720x1280",
                 "target_platforms": ["tiktok", "youtube_shorts"],
-                "plan_title": "Savage to the Finish",
+                "plan_title": "Clutch to the Finish",
                 "closing_card": "GG — FULL RUN IN BIO",
                 "clips": [
-                    {"candidate_id": "H001", "source_start_seconds": 100, "source_end_seconds": 118, "caption_overlay": "SAVAGE?", "visual_effect": "punch", "transition_effect": "cut"},
+                    {"candidate_id": "H001", "source_start_seconds": 100, "source_end_seconds": 118, "caption_overlay": "NO WAY!", "visual_effect": "punch", "transition_effect": "cut"},
                     {"candidate_id": "H002", "source_start_seconds": 208, "source_end_seconds": 226, "caption_overlay": "KEEP THE PRESSURE", "visual_effect": "clean", "transition_effect": "crossfade"},
                     {"candidate_id": "H003", "source_start_seconds": 310, "source_end_seconds": 322, "caption_overlay": "HAS SLAIN", "visual_effect": "cinematic", "transition_effect": "flash"},
                 ],
