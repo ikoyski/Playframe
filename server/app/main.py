@@ -1149,7 +1149,10 @@ def dashboard_data() -> dict[str, Any]:
                 SELECT j.status, COUNT(*) AS count
                   FROM jobs j
                  WHERE COALESCE((
-                       SELECT r.status FROM render_requests r
+                       SELECT CASE
+                              WHEN r.status='completed' AND r.output_manifest_json IS NOT NULL
+                              THEN 'completed' ELSE '' END
+                         FROM render_requests r
                         WHERE r.job_id=j.id
                           AND r.plan_updated_at=j.creative_plan_updated_at
                         ORDER BY r.created_at DESC, r.id DESC LIMIT 1
@@ -1208,7 +1211,10 @@ def dashboard_data() -> dict[str, Any]:
                 SELECT j.*
                   FROM jobs j
                  WHERE COALESCE((
-                       SELECT r.status FROM render_requests r
+                       SELECT CASE
+                              WHEN r.status='completed' AND r.output_manifest_json IS NOT NULL
+                              THEN 'completed' ELSE '' END
+                         FROM render_requests r
                         WHERE r.job_id=j.id
                           AND r.plan_updated_at=j.creative_plan_updated_at
                         ORDER BY r.created_at DESC, r.id DESC LIMIT 1
