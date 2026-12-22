@@ -660,6 +660,12 @@ class Worker:
             local_work = self.scratch_dir / "renders" / render_id
             if local_work.exists():
                 shutil.rmtree(local_work, ignore_errors=True)
+            staging_root = self.output_dir / ".savageeditor-staging"
+            try:
+                staging_root.rmdir()
+            except OSError:
+                # Another in-flight render may still own a staging directory.
+                pass
 
 
     def sync_music_library(self) -> None:
