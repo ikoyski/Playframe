@@ -3,8 +3,16 @@ name: Build and publish Playframe images
 on:
   push:
     branches: [main]
+    paths:
+      - "server/**"
+      - "worker/**"
+      - ".github/workflows/docker-publish.yml"
   pull_request:
     branches: [main]
+    paths:
+      - "server/**"
+      - "worker/**"
+      - ".github/workflows/docker-publish.yml"
   workflow_dispatch:
 
 permissions:
@@ -26,10 +34,6 @@ jobs:
             image: playframe-worker
             context: ./worker
             dockerfile: ./worker/Dockerfile
-          - component: public-site
-            image: playframe-site
-            context: ./website
-            dockerfile: ./website/Dockerfile
 
     steps:
       - name: Check out source
