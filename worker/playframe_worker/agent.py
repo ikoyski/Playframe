@@ -759,7 +759,6 @@ class Worker:
                 },
                 "status": {
                     "privacyStatus": str(publish.get("privacy_status") or "private"),
-                    "selfDeclaredMadeForKids": False,
                 },
             }
 
