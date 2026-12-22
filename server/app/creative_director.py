@@ -526,7 +526,7 @@ def generate_edit_plan(
         f"The requested total runtime is {target_duration_seconds} seconds. "
         "Prefer 8 to 14 second cuts, using longer holds only when the supplied window supports a sustained moment. "
         "Arrange selected clips in a compelling sequence, not necessarily source order. "
-        "Write a strong opening hook and short readable overlays. Keep each clip rationale to one short sentence, "
+        "Write a strong opening hook and readable overlays in a witty, playful gaming-creator voice. Captions should be fresh reactions, not robotic OCR labels. Do not repeat kill-feed text such as HAS SLAIN or SHUT DOWN, and never append words like cue, detected, or event. Use grounded, playful reactions inspired by the evidence (for example, a streak getting cancelled or the respawn queue getting busy) without inventing heroes, skills, tactics, dialogue, or unseen visuals. Aim for 3–8 words per overlay and vary the framing across clips. Keep each clip rationale to one short sentence, "
         "pacing and sound-design notes to one short phrase, and avoid repeating information across fields. "
         "For each clip, select visual_effect "
         "from clean, punch, cinematic and transition_effect from cut, crossfade, flash, wipe, dip_to_black. "
