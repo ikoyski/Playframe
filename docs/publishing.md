@@ -24,11 +24,13 @@ The YouTube integration supports:
 3. Create an OAuth client of type **Web application**.
 
 **Important for reliable operation:** Google documents that authorizations for an External OAuth app in **Testing** status expire after seven days, including refresh tokens issued for offline access. Testing is suitable for a short smoke test only. Before relying on automatic uploads, move the consent app to **Production** and complete any verification Google requires for the requested YouTube scopes. See [Google's app audience and publishing status guidance](https://support.google.com/cloud/answer/15549945).
-4. Add this exact authorized redirect URI:
+4. Set the authorized redirect URI using the public HTTPS base URL selected for your Playframe Studio deployment:
 
-   `https://util.pve.ikoyski.top:9449/api/integrations/youtube/callback`
+   `https://<studio-public-host>/api/integrations/youtube/callback`
 
-5. Add the following variables to the private Playframe server environment file on util-pve. Do not commit them to Git:
+   Replace `<studio-public-host>` with the actual Studio hostname. The URI registered in Google Cloud must exactly match `PLAYFRAME_YOUTUBE_REDIRECT_URI` below.
+
+5. Add the following variables to the private environment/configuration used by the selected Playframe Studio server deployment. Do not commit them to Git. The Studio deployment target is not fixed by this repository; do not assume a particular homelab LXC or host:
 
    - `PLAYFRAME_YOUTUBE_CLIENT_ID`
    - `PLAYFRAME_YOUTUBE_CLIENT_SECRET`
