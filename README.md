@@ -2,7 +2,7 @@
 
 Playframe turns raw gameplay recordings into considered, vertical-ready highlight edits. It combines local media analysis, AI-assisted creative direction, source-cut review, approval-gated rendering, and verified exports.
 
-The control plane runs on the homelab. A separate worker machine performs media analysis and rendering from a local SSD scratch directory. Original source files remain untouched.
+The control plane is a self-hosted service, while a separate worker machine performs media analysis and rendering from a local SSD scratch directory. In the current private homelab deployment plan, the Studio server has no assigned LXC target; do not infer that it is running on util-pve or move it to another guest without an explicit placement decision. Original source files remain untouched.
 
 ## Product surfaces
 
@@ -32,25 +32,28 @@ The planned profile architecture keeps media analysis game-agnostic and applies 
 
 ## Deployment
 
-The Docker Compose stack on util-pve runs the Studio control plane:
+The application produces two Docker images, but image publication does not establish a running homelab deployment.
 
-- `playframe-server` on host loopback port 8100.
+- **Studio server:** available as `ikoyski/playframe-server`. Its current private homelab LXC target is unassigned after the former CT110 plan was retired. Do not describe it as deployed on util-pve and do not place it in CT102 `ai-pve` by assumption.
+- **Laptop worker:** available as `ikoyski/playframe-worker`; it remains a separate laptop-side deployment that initiates outbound requests to the configured Studio API.
+- **Public website:** static files are deployed independently to the Pages directory on prod-pve and served by Caddy. It is not a Docker container.
+- **Shared data:** raw footage, music and verified exports remain on shared storage. The worker uses local SSD scratch for staging and rendering.
 
-The `playframe-worker` image is deployed separately on the laptop worker. The public website is not a container: its static files are deployed directly to the Pages directory on prod-pve and served by Caddy.
-
-GitHub Actions builds and publishes two Docker Hub images:
+GitHub Actions builds the server and worker images:
 
 - `ikoyski/playframe-server`
 - `ikoyski/playframe-worker`
 
-Changes under `server/` or `worker/` trigger the image workflow. Website-only changes do not build or publish Docker images. Each successful push to `main` publishes `latest`, `main`, and a commit-specific tag. Pull requests build the two images without publishing them.
+Changes under `server/` or `worker/` trigger the image workflow. Website-only changes do not build or publish Docker images. Successful pushes to `main` publish default and commit-specific tags; pull requests build without publishing.
 
 Required GitHub repository secrets:
 
 - `DOCKER_USERNAME`
 - `DOCKER_PASSWORD` (Docker Hub access token)
 
-Studio authentication uses `PLAYFRAME_APP_PASSWORD_HASH` and `PLAYFRAME_SESSION_SECRET`. Worker requests use `PLAYFRAME_WORKER_TOKEN`. See [docs/security.md](docs/security.md), [docs/architecture.md](docs/architecture.md), and [docs/docker-publishing.md](docs/docker-publishing.md).
+Studio authentication uses `PLAYFRAME_APP_PASSWORD_HASH` and `PLAYFRAME_SESSION_SECRET`. Worker requests use `PLAYFRAME_WORKER_TOKEN`. Keep runtime values and private storage paths in the selected deployment's protected configuration; never commit them.
+
+Before deploying Studio, explicitly assign a target guest or host, provision persistent data/backup paths, firewall and ingress, then update the private deployment documentation. Keep `PLAYFRAME_RENDERING_ENABLED=false` until the approval-gated production workflow has passed its own acceptance checks. Read [docs/architecture.md](docs/architecture.md), [docs/security.md](docs/security.md), [docs/docker-publishing.md](docs/docker-publishing.md) and [docs/production-notifications.md](docs/production-notifications.md).
 
 ## Game footage
 
