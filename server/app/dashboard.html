@@ -540,7 +540,7 @@
       return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString([], {month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"});
     };
     const prettyGame = value => {
-      const names = {"mlbb":"Mobile Legends","codm":"Call of Duty: Mobile","world_war_z":"World War Z","left_4_dead_2":"Left 4 Dead 2","auto":"Auto detect","generic":"Generic"};
+      const names = {"mlbb":"Mobile Legends: Bang Bang","codm":"Call of Duty: Mobile","world_war_z":"World War Z","left_4_dead_2":"Left 4 Dead 2","auto":"Auto detect","generic":"Generic"};
       return names[value] || String(value || "Auto").replaceAll("_"," ");
     };
     const setServiceStatus = (online, label) => {
