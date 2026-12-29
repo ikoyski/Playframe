@@ -93,7 +93,7 @@ Detectors produce timestamped evidence and confidence. The AI chooses moments; p
 ## Security and reliability
 
 - Worker-to-control-plane calls use a bearer token; never log or return it.
-- Bind the control-plane container to loopback on util-pve and publish it through the existing HTTPS reverse proxy. The browser dashboard uses a shared-password session gate; see [Dashboard security](security.md).
+- When a Studio target is selected, bind the control-plane container to host loopback and expose it only through that guest's approved HTTPS reverse proxy. No target guest is currently assigned in the homelab plan. The browser dashboard uses a shared-password session gate; see [Dashboard security](security.md).
 - Keep OpenRouter and Jarvis secrets in environment variables or a secret manager, never in SQLite or browser-visible settings.
 - Worker registration and job submission are idempotent.
 - Job claims are serialized in SQLite; each active staging job is owned by one worker and protected by an expiring lease.
