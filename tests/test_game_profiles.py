@@ -11,6 +11,7 @@ from playframe_worker.game_profiles.detector import (
     extract_profile_events,
     resolve_game_profile,
 )
+from playframe_worker.analyzer import build_candidates
 from playframe_worker.game_profiles.registry import GAME_PROFILES, get_game_profile
 from app.creative_director import build_evidence_payload
 
@@ -31,6 +32,12 @@ class GameProfileTests(unittest.TestCase):
         self.assertEqual(profile.profile_id, "codm")
         self.assertEqual(detection["method"], "auto")
         self.assertGreaterEqual(detection["confidence"], 0.97)
+
+    def test_auto_detection_recognizes_mlbb_and_world_war_z_abbreviations(self):
+        mlbb = detect_game_profile([{"timestamp_seconds": 0, "text": "MLBB MATCH"}])
+        wwz = detect_game_profile([{"timestamp_seconds": 0, "text": "WWZ"}])
+        self.assertEqual(mlbb["resolved_profile"], "mlbb")
+        self.assertEqual(wwz["resolved_profile"], "world_war_z")
 
     def test_auto_detection_falls_back_to_generic_when_identity_is_not_visible(self):
         samples = [
@@ -79,6 +86,15 @@ class GameProfileTests(unittest.TestCase):
         self.assertIn("EXTRACTION", {event["label"] for event in wwz})
         self.assertIn("TANK", {event["label"] for event in l4d})
         self.assertIn("INCAPACITATED", {event["label"] for event in l4d})
+
+    def test_profile_specific_candidates_use_the_matching_game_label(self):
+        codm_events = extract_profile_events(
+            [{"timestamp_seconds": 20, "text": "HEADSHOT FURY KILL"}],
+            get_game_profile("codm"),
+        )
+        candidates = build_candidates(120, codm_events, [], [], game_profile="codm")
+        self.assertEqual(candidates[0]["title"], "CODM Headshot Moment")
+        self.assertIn("codm_ocr", candidates[0]["evidence_types"])
 
     def test_unknown_profile_falls_back_to_generic(self):
         profile, detection = resolve_game_profile("made_up_game", [])
