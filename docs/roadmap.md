@@ -27,11 +27,11 @@
 - [x] Sparse frame sampling with a bounded sample count.
 - [x] FFmpeg scene-change timestamp extraction.
 - [x] One-second audio activity analysis and peak detection.
-- [x] Tesseract OCR for MLBB announcements and match-result phrases.
+- [x] Profile-aware Tesseract OCR for MLBB, CODM, World War Z, Left 4 Dead 2 and Generic gameplay cues.
 - [x] Heuristic candidate windows with evidence and confidence scores.
 - [x] Structured candidate timeline stored in SQLite and surfaced in the dashboard.
 - [ ] Optional speech transcription and scoreboard-specific OCR.
-- [ ] Extend game profiles to CODM, WWZ and L4D2.
+- [x] Extend the shared analyzer with modular CODM, WWZ, L4D2 and Generic game profiles.
 - [ ] Validate detection quality against a labelled gameplay test set.
 
 ## Milestone 4 — AI Creative Director
@@ -60,7 +60,7 @@
 - [x] Plan-driven caption overlays, Playframe label, opening title and closing-card overlay.
 - [x] Whitelisted cut, crossfade, flash, wipe and dip-to-black transitions.
 - [x] Normalize/fade original gameplay audio and crossfade audio at transitions.
-- [ ] Licensed/user-supplied music and sound-effect library.
+- [x] Worker-local, user-supplied music library with rights metadata and platform eligibility checks.
 - [ ] Separate platform-specific TikTok and YouTube Shorts encodes.
 - [ ] Thumbnail generation and visual export review.
 
@@ -90,5 +90,5 @@
 - A repeated scan does not create duplicate jobs.
 - Worker offline/restart does not lose source footage or job records.
 - Laptop scratch is local and is not the permanent source of truth.
-- A completed output is not announced until its upload has been verified.
+- A verified export remains in Archive independently of publishing; a YouTube request is marked complete only after YouTube processing succeeds.
 - Jarvis outage does not block video production.
