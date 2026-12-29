@@ -14,6 +14,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Any
 
+from .game_profiles.detector import (
+    extract_events_from_text, extract_profile_events, normalize_ocr_text, resolve_game_profile,
+)
+from .game_profiles.registry import get_game_profile
+
 ANALYZER_VERSION = "0.1.0"
 DEFAULT_SAMPLE_INTERVAL_SECONDS = 3.0
 MAX_SAMPLED_FRAMES = 360
@@ -46,31 +51,13 @@ class AnalysisError(RuntimeError):
     pass
 
 
-def normalize_ocr_text(text: str) -> str:
-    return re.sub(r"[^A-Z0-9]+", " ", text.upper()).strip()
-
-
 def extract_mlbb_events(
     text: str,
     timestamp_seconds: float,
     seen: dict[str, float] | None = None,
 ) -> list[dict[str, Any]]:
-    normalized = normalize_ocr_text(text)
-    last_seen = seen if seen is not None else {}
-    events: list[dict[str, Any]] = []
-    for label, pattern, weight in MLBB_PATTERNS:
-        if not re.search(pattern, normalized):
-            continue
-        if timestamp_seconds - last_seen.get(label, -10_000.0) < 9.0:
-            continue
-        last_seen[label] = timestamp_seconds
-        events.append({
-            "timestamp_seconds": round(max(0.0, timestamp_seconds), 2),
-            "label": label,
-            "weight": weight,
-            "text": normalized[:220],
-        })
-    return events
+    """Backward-compatible wrapper for callers that explicitly request MLBB cues."""
+    return extract_events_from_text(text, timestamp_seconds, get_game_profile("mlbb"), seen)
 
 
 def build_candidates(
@@ -78,7 +65,9 @@ def build_candidates(
     ocr_events: list[dict[str, Any]],
     scene_changes: list[float],
     audio_peaks: list[dict[str, Any]],
+    game_profile: str = "mlbb",
 ) -> list[dict[str, Any]]:
+    profile = get_game_profile(game_profile)
     anchors: list[dict[str, Any]] = []
     for event in ocr_events:
         anchors.append({
@@ -131,13 +120,13 @@ def build_candidates(
 
         strongest_event = max(ocr, key=lambda item: item.get("weight", 0)) if ocr else None
         title = (
-            f"MLBB {strongest_event['label'].title()} moment"
+            f"{profile.short_name} {strongest_event['label'].title()} moment"
             if strongest_event
             else "High-activity gameplay moment"
         )
         evidence: list[str] = []
         if ocr:
-            evidence.append("mlbb_ocr")
+            evidence.append(f"{profile.profile_id}_ocr")
         if audio:
             evidence.append("audio_peak")
         if nearby_scenes:
@@ -299,19 +288,19 @@ def _sample_frames(
     return frames[:MAX_SAMPLED_FRAMES], interval
 
 
-def _ocr_frames(
+def _read_ocr_samples(
     frames: list[Path],
     interval: float,
     progress: ProgressCallback,
     warnings: list[str],
 ) -> list[dict[str, Any]]:
+    """Read sampled UI text once so identification and all profiles share the same OCR work."""
     tesseract = shutil.which(os.getenv("TESSERACT", "tesseract"))
     if not tesseract:
-        warnings.append("Tesseract OCR is unavailable; visual event detection was skipped")
+        warnings.append("Tesseract OCR is unavailable; profile-specific visual event detection was skipped")
         return []
 
-    events: list[dict[str, Any]] = []
-    seen: dict[str, float] = {}
+    samples: list[dict[str, Any]] = []
     last_report = time.monotonic()
     for index, frame in enumerate(frames):
         timestamp = index * interval
@@ -324,14 +313,14 @@ def _ocr_frames(
                 check=False,
             )
             if result.returncode == 0 and result.stdout.strip():
-                events.extend(extract_mlbb_events(result.stdout, timestamp, seen))
+                samples.append({"timestamp_seconds": round(timestamp, 2), "text": result.stdout[:4000]})
         except subprocess.TimeoutExpired:
             warnings.append(f"OCR timed out on sample frame {index + 1}")
         if time.monotonic() - last_report >= 8 or index == len(frames) - 1:
             pct = 30 + int(28 * ((index + 1) / max(len(frames), 1)))
             progress(pct, f"Reading gameplay UI with OCR ({index + 1}/{len(frames)} frames)")
             last_report = time.monotonic()
-    return events[:120]
+    return samples[:MAX_SAMPLED_FRAMES]
 
 
 def _detect_scene_changes(
@@ -445,27 +434,27 @@ def analyze_video(
         frame_dir = Path(temporary)
         frames, interval = _sample_frames(media_path, frame_dir, duration, reporter)
         ocr_available = bool(shutil.which(os.getenv("TESSERACT", "tesseract")))
-        ocr_events = _ocr_frames(frames, interval, reporter, warnings)
+        ocr_samples = _read_ocr_samples(frames, interval, reporter, warnings)
         scene_changes = _detect_scene_changes(media_path, duration, reporter)
         audio_peaks = _audio_activity(
             media_path, duration, metadata.get("audio") is not None, reporter
         )
 
     requested_profile = (game_profile or "auto").strip().lower()
-    aliases = {
-        "mlbb": "mlbb",
-        "mobile_legends": "mlbb",
-        "mobile_legends_bang_bang": "mlbb",
-        "auto": "auto",
-        "generic": "generic",
-    }
-    resolved_profile = aliases.get(requested_profile, "generic")
-    if requested_profile not in aliases:
-        warnings.append(f"Unknown game profile '{requested_profile}'; using generic scoring")
-    if resolved_profile == "auto":
-        warnings.append("Auto profile enabled MLBB event phrase scanning plus generic activity signals")
+    profile, game_detection = resolve_game_profile(requested_profile, ocr_samples)
+    resolved_profile = profile.profile_id
+    ocr_events = extract_profile_events(ocr_samples, profile)
+    if game_detection.get("method") == "fallback":
+        warnings.append(f"Unknown game profile '{requested_profile}'; using generic analysis")
+    elif game_detection.get("method") == "auto" and resolved_profile == "generic":
+        warnings.append(
+            "Game auto-detection was inconclusive; generic activity analysis was selected. "
+            "Choose a game profile explicitly when the title is known."
+        )
 
-    candidates = build_candidates(duration, ocr_events, scene_changes, audio_peaks)
+    candidates = build_candidates(
+        duration, ocr_events, scene_changes, audio_peaks, game_profile=resolved_profile
+    )
     reporter(96, "Preparing structured highlight candidate timeline")
     return {
         "schema_version": 1,
@@ -473,6 +462,14 @@ def analyze_video(
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "game_profile_requested": requested_profile,
         "game_profile_resolved": resolved_profile,
+        "game_profile_name": profile.display_name,
+        "game_profile_context": {
+            "display_name": profile.display_name,
+            "highlight_priorities": list(profile.highlight_priorities),
+            "caption_guidance": profile.caption_guidance,
+            "hashtag_guidance": list(profile.hashtag_guidance),
+        },
+        "game_detection": game_detection,
         "media": metadata,
         "sampling": {
             "frame_interval_seconds": interval,
@@ -482,7 +479,10 @@ def analyze_video(
         },
         "scene_changes": scene_changes,
         "audio_activity_peaks": audio_peaks,
-        "mlbb_ocr_events": ocr_events,
+        "ocr_samples_read": len(ocr_samples),
+        "ocr_events": ocr_events,
+        # Retain this legacy field for older dashboards/report consumers.
+        "mlbb_ocr_events": ocr_events if resolved_profile == "mlbb" else [],
         "candidate_count": len(candidates),
         "candidates": candidates,
         "warnings": warnings,
