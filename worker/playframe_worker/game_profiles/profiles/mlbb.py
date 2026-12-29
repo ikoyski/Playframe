@@ -4,7 +4,7 @@ PROFILE = GameProfile(
     profile_id="mlbb",
     display_name="Mobile Legends: Bang Bang",
     short_name="MLBB",
-    aliases=("mobile_legends", "mobile_legends_bang_bang", "mobile legends", "mobile legends bang bang"),
+    aliases=("mlbb", "mobile_legends", "mobile_legends_bang_bang", "mobile legends", "mobile legends bang bang"),
     identification_patterns=(
         ("MOBILE LEGENDS", r"\bMOBILE\s+LEGENDS(?:\s*[:\-]?\s*BANG\s+BANG)?\b", 0.99),
     ),
