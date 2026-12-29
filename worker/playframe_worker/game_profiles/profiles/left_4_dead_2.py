@@ -21,7 +21,7 @@ PROFILE = GameProfile(
         ("REVIVED", r"\bREVIVED\b", 0.68),
         ("RESCUED", r"\bRESCUED\b", 0.64),
         ("SAFE ROOM", r"\bSAFE\s+ROOM\b", 0.62),
-        ("WITCH CR0WNED", r"\bWITCH\s+CROWNED\b", 0.92),
+        ("WITCH CROWNED", r"\bWITCH\s+CROWNED\b", 0.92),
         ("VICTORY", r"\bVICTORY\b", 0.40),
         ("DEFEAT", r"\bDEFEAT\b", 0.36),
     ),
