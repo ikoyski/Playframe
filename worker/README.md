@@ -25,7 +25,7 @@ The worker runs on the Ryzen laptop, initiates outbound requests to the Playfram
 - Polls for final render requests only when `/media/output` is a writable mounted volume. The server independently keeps this queue disabled unless `PLAYFRAME_RENDERING_ENABLED=true` is explicitly configured.
 - Before rendering, revalidates the job-scoped staged path, source size and SHA-256, then rechecks every approved cut and runtime constraint.
 - Produces one 9:16 H.264 master MP4 using FFmpeg. The full gameplay image is fitted over a blurred background to avoid cropping HUD elements; approved clean/punch/cinematic grading, readable text overlays and cut/crossfade/flash/wipe/dip transitions are applied without accepting arbitrary filter commands.
-- Adds the plan title, per-cut caption overlays and a cleaned closing-card suggestion when supplied. Original gameplay audio is loudness-normalized with short fades and transition crossfades; no music or synthetic sound effects are inserted.
+- Adds the plan title, per-cut caption overlays and a cleaned closing-card suggestion when supplied. Original gameplay audio is loudness-normalized with short fades and transition crossfades. When configured, verified local-library music segments are mixed into the final master with optional gameplay-audio ducking; no synthetic sound effects are inserted.
 - NVENC is tried only when available, with CPU x264 fallback. The worker image includes DejaVu Sans for deterministic FFmpeg text rendering.
 - Copies the completed export into `.playframe-staging/<render_id>` on shared output, verifies the copy's byte count and SHA-256, reports a validated manifest, then promotes it into `<job_id>/<render_id>/`. The server marks completion only after final plan-version and approval checks.
 
