@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#10120f">
-  <meta name="description" content="Playframe turns raw gameplay recordings into considered, vertical-ready highlight edits. Keep your footage local. Shape the story. Export with confidence.">
+  <meta name="description" content="Playframe turns gameplay recordings into vertical highlights with modular MLBB, CODM, World War Z and Left 4 Dead 2 profiles, local-first analysis, AI creative direction and verified exports.">
   <title>Playframe — Make the moment worth watching.</title>
   <link rel="icon" type="image/svg+xml" href="./assets/playframe-mark.svg">
   <style>
@@ -130,12 +130,23 @@
     .diagram-node.ai .node-icon{background:rgba(89,185,255,.12);color:var(--sky)}
     .diagram-node.ai small{color:#8daec1}
     .privacy-caption{position:absolute;right:22px;bottom:21px;color:#798375;font:8px var(--mono);letter-spacing:.1em;text-align:right;line-height:1.8}
+    .studio-features{padding:70px 0 76px;border-top:1px solid var(--line)}
+    .studio-grid{display:grid;grid-template-columns:repeat(3,1fr);border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+    .studio-feature{min-height:190px;padding:22px 24px 24px 0;border-right:1px solid var(--line);border-bottom:1px solid var(--line)}
+    .studio-feature:nth-child(3n+2),.studio-feature:nth-child(3n+3){padding-left:24px}
+    .studio-feature:nth-child(3n){border-right:0}
+    .studio-feature:nth-last-child(-n+3){border-bottom:0}
+    .studio-feature b{color:var(--mint);font:9px var(--mono);letter-spacing:.14em}
+    .studio-feature h3{margin:22px 0 9px;font-size:16px;letter-spacing:-.025em}
+    .studio-feature p{max-width:300px;margin:0;color:#9ca394;font-size:11px;line-height:1.75}
     .roadmap{padding:63px 0 68px;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
     .roadmap-row{display:grid;grid-template-columns:.7fr 1.3fr;gap:40px;align-items:start}
     .roadmap-row h2{margin:0;font-size:clamp(32px,4vw,48px);letter-spacing:-.06em}
     .roadmap-row p{max-width:600px;margin:7px 0 0;color:#9ca394;font-size:12px;line-height:1.8}
     .platform-tags{display:flex;gap:8px;flex-wrap:wrap;margin-top:22px}
     .platform-tags span{padding:8px 11px;border:1px solid var(--line);color:#c9cebf;font:9px var(--mono);letter-spacing:.06em}
+    .roadmap-note{max-width:680px;margin:20px 0 0;padding-top:17px;border-top:1px solid var(--line);color:#9ca394;font-size:11px;line-height:1.8}
+    .roadmap-note strong{color:#d9ff60;font-weight:650}
     .closing{position:relative;overflow:hidden;margin:78px auto 86px;padding:63px 62px;background:var(--lime);color:var(--ink)}
     .closing:after{content:"";position:absolute;right:-80px;top:-180px;width:480px;height:480px;border:1px solid rgba(16,18,15,.2);border-radius:50%;box-shadow:0 0 0 33px rgba(16,18,15,.035),0 0 0 66px rgba(16,18,15,.025),0 0 0 99px rgba(16,18,15,.02)}
     .closing-label{position:relative;z-index:1;color:#53613b;font:9px var(--mono);letter-spacing:.2em}
@@ -194,6 +205,12 @@
       .privacy h2{font-size:43px}
       .privacy-diagram{min-height:300px;padding:18px}
       .diagram-node{width:92%}
+      .studio-features{padding:48px 0}
+      .studio-grid{grid-template-columns:1fr}
+      .studio-feature,.studio-feature:nth-child(3n+2),.studio-feature:nth-child(3n+3){min-height:0;padding:20px 0;border-right:0;border-bottom:1px solid var(--line)}
+      .studio-feature:nth-last-child(-n+3){border-bottom:1px solid var(--line)}
+      .studio-feature:last-child{border-bottom:0}
+      .studio-feature h3{margin-top:15px}
       .roadmap{padding:48px 0}
       .roadmap-row{grid-template-columns:1fr;gap:15px}
       .closing{margin:50px auto;padding:38px 25px}
@@ -213,6 +230,7 @@
     <nav class="nav" aria-label="Main navigation">
       <a href="#approach">Approach</a>
       <a href="#workflow">Workflow</a>
+      <a href="#game-profiles">Games</a>
       <a href="#privacy">Local-first</a>
       <a class="nav-cta" href="https://util.pve.ikoyski.top:9449">Open Studio</a>
     </nav>
@@ -230,8 +248,8 @@
         </div>
         <div class="hero-foot">
           <span><i></i> Local media processing</span>
-          <span><i></i> Human-review friendly</span>
-          <span><i></i> Built for more than one game</span>
+          <span><i></i> Assisted or autonomous</span>
+          <span><i></i> Profile-aware gameplay analysis</span>
         </div>
       </div>
 
@@ -308,9 +326,26 @@
       </div>
     </section>
 
+
+    <section class="wrap studio-features" id="studio">
+      <div class="section-top">
+        <div><span class="section-index">04 / STUDIO CAPABILITIES</span><h2 class="section-title">More than a highlight detector.</h2></div>
+        <p class="section-sub">Editorial controls, local assets and integrity checks connect the proposed cut to the finished master.</p>
+      </div>
+      <div class="studio-grid">
+        <article class="studio-feature"><b>01 / SOURCE-CUT REVIEW</b><h3>Review the exact moment</h3><p>Studio creates low-resolution previews for proposed cuts. Assisted workflows require each cut to be reviewed and acknowledged before approval. Plan changes invalidate stale approvals.</p></article>
+        <article class="studio-feature"><b>02 / PRODUCTION MODES</b><h3>Assisted or autonomous</h3><p>Choose a human-reviewed workflow or autonomous creative planning. Final rendering has a separate server-side safety gate and does not start merely because a plan exists.</p></article>
+        <article class="studio-feature"><b>03 / RIGHTS-AWARE MUSIC</b><h3>Use your own soundtrack library</h3><p>Catalog local tracks with rights metadata and previews. Only tracks declared eligible for the selected platforms can be used; gameplay audio can be ducked beneath the mix.</p></article>
+        <article class="studio-feature"><b>04 / EDIT CONTROL</b><h3>Regenerate and refine</h3><p>Regenerate highlight analysis from the worker's verified local copy, edit captions per cut, and retain previous exports as separate versions.</p></article>
+        <article class="studio-feature"><b>05 / VERIFIED DELIVERY</b><h3>Check the finished master</h3><p>Playframe verifies the staged source, render output and shared-storage copy before marking an export complete. Original recordings are never modified.</p></article>
+        <article class="studio-feature"><b>06 / OPTIONAL INTEGRATION</b><h3>Notify through Jarvis</h3><p>An optional webhook can deliver durable, retryable completion notifications to Jarvis-Command. The editor remains usable without that integration.</p></article>
+      </div>
+      <p class="roadmap-note">TikTok and YouTube Shorts are supported export targets. Automatic account publishing and TikTok draft delivery are a separate publishing milestone and are not currently activated.</p>
+    </section>
+
     <section class="wrap privacy" id="privacy">
       <div>
-        <span class="section-index">04 / LOCAL-FIRST BY DESIGN</span>
+        <span class="section-index">05 / LOCAL-FIRST BY DESIGN</span>
         <h2>Your footage stays <em>yours.</em></h2>
         <p class="privacy-copy">Playframe separates the control plane from the machine that handles your media. Original recordings stay on your own storage. The worker copies them to local scratch for analysis and rendering; the creative-planning service receives compact candidate metadata, not raw video or audio.</p>
         <ul class="privacy-list">
@@ -332,11 +367,12 @@
     </section>
 
     <section class="wrap roadmap">
-      <div class="roadmap-row">
-        <div><span class="section-index">05 / BUILT TO GROW</span><h2>One workflow.<br>Many games.</h2></div>
+      <div class="roadmap-row" id="game-profiles">
+        <div><span class="section-index">06 / GAME-AWARE ANALYSIS</span><h2>One workflow.<br>Many games.</h2></div>
         <div>
-          <p>Playframe is designed around a game-agnostic media pipeline with profiles for titles that need their own event vocabulary and creative treatment. The current analyzer includes dedicated Mobile Legends: Bang Bang cues alongside generic activity signals; broader automatic game recognition and deeper game-specific caption profiles are being developed.</p>
-          <div class="platform-tags"><span>MOBILE LEGENDS: BANG BANG</span><span>CALL OF DUTY: MOBILE</span><span>WORLD WAR Z</span><span>LEFT 4 DEAD 2</span><span>MORE TO COME</span></div>
+          <p>One shared analyzer applies modular profiles for Mobile Legends: Bang Bang, Call of Duty: Mobile, World War Z and Left 4 Dead 2. Each profile adds title-specific OCR event phrases, highlight priorities and creative guidance for captions and hashtags. Other titles use the Generic profile without invented game mechanics.</p>
+          <div class="platform-tags"><span>MOBILE LEGENDS: BANG BANG</span><span>CALL OF DUTY: MOBILE</span><span>WORLD WAR Z</span><span>LEFT 4 DEAD 2</span><span>GENERIC GAMEPLAY</span></div>
+          <p class="roadmap-note"><strong>Identification stays evidence-led.</strong> Auto-detection currently relies on visible title branding or an unambiguous abbreviation in sampled OCR. When the title is not visible, Studio can set a default profile for new recordings; otherwise Playframe falls back to Generic. OCR events are heuristic evidence, not guaranteed recognition of every gameplay mechanic.</p>
         </div>
       </div>
     </section>

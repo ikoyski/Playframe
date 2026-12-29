@@ -40,7 +40,7 @@ The laptop mounts the share and exposes the raw and output locations to its work
 6. A recently heartbeating worker claims the oldest queued job. The control plane assigns an expiring lease and increments the attempt count.
 7. Worker checks local scratch capacity, verifies the raw source still matches the registered size and modification timestamp, then copies it to a job-specific scratch directory.
 8. Worker hashes the source stream and independently hashes the staged copy. It reports `staged` only after byte count and SHA-256 match. Progress updates renew the lease; expired leases return abandoned staging jobs to the queue.
-9. Analysis extracts sparse frames, FFmpeg scene-change timestamps, audio activity peaks and MLBB UI evidence with Tesseract OCR. Heuristic candidates combine timestamped signals and are stored as structured JSON in SQLite.
+9. Analysis extracts sparse frames, FFmpeg scene-change timestamps, audio activity peaks and sampled UI text with Tesseract OCR. The modular profile registry conservatively identifies a title from visible branding when possible, otherwise uses Generic or the explicitly selected default profile. The selected profile extracts timestamped event vocabulary and supplies bounded creative guidance. Heuristic candidates combine profile events with audio and nearby scene evidence and are stored as structured JSON in SQLite.
 
 **Highlight regeneration:** An operator may explicitly regenerate highlights for an analyzed recording. The control plane returns the job to the staged queue for the same worker that owns the verified local SSD copy, clears the old candidate analysis and invalidates its draft, previews and approval, then reruns local analysis without recopying or re-uploading the source. Completed exports remain untouched.
 
@@ -56,23 +56,25 @@ The laptop mounts the share and exposes the raw and output locations to its work
 17. The same laptop worker that owns the verified staged source claims the render through its outbound bearer-authenticated connection. The worker rechecks the job-scoped scratch path, file size and SHA-256 before invoking FFmpeg. A plan regeneration, rejection, approval timestamp change or expired worker lease prevents a stale render from being finalized.
 18. The renderer creates a single vertical 9:16 H.264 MP4 master using the approved cuts in plan order. The full gameplay frame is fitted over a blurred background rather than cropped, preserving the HUD. A strict enum in each cut selects clean/punch/cinematic grading and cut/crossfade/flash/wipe/dip-to-black transition behavior; the free-form transition note is display-only. Caption text is written to local text files and rendered through a fixed DejaVu font, never interpolated into FFmpeg filter syntax. A short opening title and a sanitized closing-card suggestion are overlaid in portrait-safe regions. CPU x264 is the fallback; NVENC is attempted only when the worker reports support. The output is probed for codec, dimensions, audio stream and duration.
 19. The worker copies the export to a temporary directory on the shared output mount, verifies its byte count and SHA-256, reports its manifest to the authenticated control plane, then atomically promotes it to `output/<job_id>/<render_id>/`. Only after the promotion and final plan/approval checks does the server mark the render complete. The original raw recording is never modified.
-20. The renderer loudness-normalizes original game audio, applies short segment fades, and crossfades audio at video transitions. It does not synthesize sound effects or add music; only user-supplied/licensed assets may be introduced in a future increment. Thumbnail generation and platform-specific transcodes remain future work. The output remains one master MP4 with the selected platform targets recorded in its manifest.
-21. The control plane will emit a durable completion notification event; Jarvis delivery is optional and retryable.
+20. The renderer preserves and normalizes original game audio, applies short segment fades, and crossfades audio at video transitions. When music is enabled and eligible assets are available, the Creative Director selects one to three segments from the worker-local music library. The worker revalidates each file and its rights metadata, mixes the selected tracks with gameplay audio, and ducks game audio when configured. No tracks are downloaded from third parties and no synthetic sound effects are generated. Thumbnail generation and platform-specific transcodes remain future work. The output remains one master MP4 with the selected platform targets recorded in its manifest.
+21. The control plane emits a durable completion notification event; Jarvis delivery is optional, independently configured and retryable.
 
-The current implementation covers steps 1–20, with the final-render server gate off by default. A `staged` job means only that a verified source copy exists on local scratch. An `analyzed` job has a heuristic candidate report. A creative plan remains untrusted until all source previews are ready and an operator approves the exact plan. A completed render means the shared output copy was checksum-verified by the worker and its manifest accepted by the control plane; it does not mean the video was published.
+The current implementation covers steps 1–21, with the final-render server gate off by default. A `staged` job means only that a verified source copy exists on local scratch. An `analyzed` job has a heuristic candidate report. A creative plan remains untrusted until all source previews are ready and an operator approves the exact plan. A completed render means the shared output copy was checksum-verified by the worker and its manifest accepted by the control plane; it does not mean the video was published.
 
 ## Game profiles
 
-Game profiles are pluggable evidence providers, not separate pipelines.
+Game profiles are pluggable evidence providers, not separate pipelines. The shared analyzer samples and reads OCR once; the selected profile contributes identity signatures, event vocabulary and creative guidance.
 
-Initial profile priorities:
-- Mobile Legends: Bang Bang — kill announcements (including Maniac/Savage), team fights, objectives, clutch escapes, match result.
-- Call of Duty: Mobile — kill feed, multi-kills, streaks, objective events, clutch plays, match result.
-- World War Z — horde density, special infected, swarm encounters, escapes, survival events.
-- Left 4 Dead 2 — horde and special infected encounters, rescues, incapacitations, escapes and funny failures.
-- Generic — scene changes, motion/action intensity, audio peaks, OCR changes and optional commentary transcript.
+Built-in profiles and initial priorities:
+- **Mobile Legends: Bang Bang (mlbb):** Maniac/Savage announcements, multi-kills, shutdowns, team fights, objectives and match results.
+- **Call of Duty: Mobile (codm):** headshots, multi-kills, kill streaks, objective cues, clutch plays, MVP and match results.
+- **World War Z (world_war_z):** swarm/horde cues, special-infected references, breaches, defense, rescues and extraction.
+- **Left 4 Dead 2 (left_4_dead_2):** special-infected names, incapacitations, revives, rescues, safe-room pushes and co-op recoveries.
+- **Generic (generic):** common mission/round results and non-game-specific activity evidence for other or unidentified titles.
 
-Detectors produce timestamped evidence and confidence. The AI chooses moments; profile code must not silently declare a highlight based only on one noisy signal.
+Auto-identification is conservative and currently relies on explicit game branding or title abbreviations visible in sampled OCR. The Studio default-game-profile setting can select a fixed profile for new recordings when the title is not visible. If no supported identity is recognized and no manual default is configured, Generic is selected. A profile's OCR event phrases are timestamped evidence, not proof of a gameplay event. Candidate confidence remains heuristic and source-cut review/validation is unchanged.
+
+See [game-profiles.md](game-profiles.md) for package layout, selection semantics, profile extension and test requirements.
 
 ## Resource policy
 

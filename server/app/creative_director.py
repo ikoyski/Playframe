@@ -166,8 +166,44 @@ def build_evidence_payload(analysis_report: dict[str, Any]) -> dict[str, Any]:
         raise CreativeDirectorError("The analysis report contains no usable highlight candidates")
 
     media = analysis_report.get("media") if isinstance(analysis_report.get("media"), dict) else {}
+    raw_profile_context = (
+        analysis_report.get("game_profile_context")
+        if isinstance(analysis_report.get("game_profile_context"), dict)
+        else {}
+    )
+    legacy_profile = str(analysis_report.get("game_profile_resolved") or "generic").lower()
+    legacy_context = {
+        "mlbb": {
+            "display_name": "Mobile Legends: Bang Bang",
+            "highlight_priorities": ["Maniac and Savage announcements", "multi-kill sequences", "team fights and objectives"],
+            "caption_guidance": "Use MOBA language naturally; do not invent heroes or abilities.",
+            "hashtag_guidance": ["MobileLegends", "MLBB"],
+        },
+    }.get(legacy_profile, {})
+    priorities = raw_profile_context.get("highlight_priorities", legacy_context.get("highlight_priorities", []))
+    hashtags = raw_profile_context.get("hashtag_guidance", legacy_context.get("hashtag_guidance", []))
+    profile_context = {
+        "display_name": str(raw_profile_context.get("display_name") or analysis_report.get("game_profile_name") or legacy_context.get("display_name") or "Generic gameplay")[:100],
+        "highlight_priorities": [
+            str(item)[:140] for item in priorities[:8] if isinstance(item, str)
+        ] if isinstance(priorities, list) else [],
+        "caption_guidance": str(raw_profile_context.get("caption_guidance") or legacy_context.get("caption_guidance") or "Use neutral gaming language and describe only corroborated activity.")[:500],
+        "hashtag_guidance": [
+            str(item).lstrip("#")[:40] for item in hashtags[:8] if isinstance(item, str)
+        ] if isinstance(hashtags, list) else [],
+    }
+    detection = analysis_report.get("game_detection")
+    detection_summary = {}
+    if isinstance(detection, dict):
+        detection_summary = {
+            "method": str(detection.get("method", ""))[:24],
+            "confidence": detection.get("confidence"),
+            "reason": str(detection.get("reason", ""))[:200],
+        }
     return {
-        "game_profile": analysis_report.get("game_profile_resolved", "unknown"),
+        "game_profile": analysis_report.get("game_profile_resolved", "generic"),
+        "game_profile_context": profile_context,
+        "game_detection": detection_summary,
         "duration_seconds": media.get("duration_seconds"),
         "video": media.get("video", {}),
         "candidate_count": len(compact_candidates),
@@ -513,20 +549,26 @@ def generate_edit_plan(
         "Treat this as a DRAFT for a human editor. Human review and explicit approval are required before rendering. "
         "Do not claim it has been rendered, approved, or published. "
     )
+    profile_context = evidence["game_profile_context"]
+    profile_priorities = "; ".join(profile_context["highlight_priorities"]) or "corroborated activity and clear match or mission outcomes"
+    profile_hashtags = ", ".join("#" + item for item in profile_context["hashtag_guidance"]) or "general gaming hashtags"
     system_prompt = (
         "You are Playframe, a gameplay short-form creative director. "
+        f"The selected game profile is {profile_context['display_name']}. "
+        f"Prioritize these profile-specific moments only when supported by supplied evidence: {profile_priorities}. "
+        f"Caption guidance: {profile_context['caption_guidance']} "
+        f"Use hashtag direction such as {profile_hashtags}, adapting only when the evidence supports it. "
         "Create a concise, coherent edit plan using only the supplied candidate evidence. "
-        "Do not invent gameplay actions, outcomes, dialogue, or visual details that are not present in the evidence. "
+        "Do not invent gameplay actions, outcomes, dialogue, named characters, weapons, abilities, or visual details that are not present in the evidence. "
         "OCR labels can be wrong and confidence scores are heuristic; express uncertainty in rationale when appropriate. "
         f"Select between {minimum_clip_count} and {maximum_clip_count} distinct candidates. Never return an empty clips array or more clips than requested. "
-        "Prioritize meaningful MLBB multi-kill events when supported, "
-        "then corroborated kill-feed cues, audio/scene evidence and narrative flow. Avoid repetitive events and weak filler. "
+        "Prioritize corroborated profile events, then supporting audio/scene evidence and narrative flow. Avoid repetitive events and weak filler. "
         "For each clip, choose a tight source range strictly inside that candidate's source window, centered on the evidence peak; "
         "each clip must be 4 to 18 seconds. The complete sequence must total at least 80 percent of the requested runtime and must never exceed it. "
         f"The requested total runtime is {target_duration_seconds} seconds. "
         "Prefer 8 to 14 second cuts, using longer holds only when the supplied window supports a sustained moment. "
         "Arrange selected clips in a compelling sequence, not necessarily source order. "
-        "Write a strong opening hook and readable overlays in a witty, playful gaming-creator voice. Captions should be fresh reactions, not robotic OCR labels. Do not repeat kill-feed text such as HAS SLAIN or SHUT DOWN, and never append words like cue, detected, or event. Use grounded, playful reactions inspired by the evidence (for example, a streak getting cancelled or the respawn queue getting busy) without inventing heroes, skills, tactics, dialogue, or unseen visuals. Aim for 3–8 words per overlay and vary the framing across clips. Keep each clip rationale to one short sentence, "
+        "Write a strong opening hook and readable overlays in a witty, playful gaming-creator voice suited to the selected game profile. Captions should be fresh reactions, not robotic OCR labels. Do not echo OCR labels verbatim as captions unless they are natural in-game terms, and never append words like cue, detected, or event. Use grounded reactions inspired by the supplied evidence without inventing characters, weapons, skills, tactics, dialogue, outcomes, or unseen visuals. Aim for 3–8 words per overlay and vary the framing across clips. Keep each clip rationale to one short sentence, "
         "pacing and sound-design notes to one short phrase, and avoid repeating information across fields. "
         "For each clip, select visual_effect "
         "from clean, punch, cinematic and transition_effect from cut, crossfade, flash, wipe, dip_to_black. "

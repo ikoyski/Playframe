@@ -466,6 +466,14 @@
           <div class="settings-column">
             <div class="field"><label for="raw-folder">Raw footage directory</label><input type="text" id="raw-folder" autocomplete="off"><p class="field-note">Read-only source material. Originals are never modified by Playframe.</p></div>
             <div class="field"><label for="output-folder">Finished exports directory</label><input type="text" id="output-folder" autocomplete="off"><p class="field-note">Verified MP4 exports are stored in readable per-recording folders. Reprocessing adds a new version without removing earlier exports.</p></div>
+            <div class="field"><label for="default-game-profile">Default game profile for new recordings</label><select id="default-game-profile">
+              <option value="auto">Auto-detect (recommended)</option>
+              <option value="mlbb">Mobile Legends: Bang Bang</option>
+              <option value="codm">Call of Duty: Mobile</option>
+              <option value="world_war_z">World War Z</option>
+              <option value="left_4_dead_2">Left 4 Dead 2</option>
+              <option value="generic">Generic gameplay</option>
+            </select><p class="field-note">Auto-detect uses visible game branding when OCR can identify it; otherwise Playframe uses Generic. Choose a specific title when all new recordings from this intake folder are from that game.</p></div>
             <div class="field"><label>Publish targets</label><div class="profile-options">
               <label class="profile-option"><input type="checkbox" id="profile-tiktok" value="tiktok"> TikTok</label>
               <label class="profile-option"><input type="checkbox" id="profile-youtube" value="youtube_shorts"> YouTube Shorts</label>
@@ -532,7 +540,7 @@
       return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString([], {month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"});
     };
     const prettyGame = value => {
-      const names = {"mlbb":"Mobile Legends","codm":"Call of Duty: Mobile","world_war_z":"World War Z","left_4_dead_2":"Left 4 Dead 2","auto":"Auto detect","generic":"Generic"};
+      const names = {"mlbb":"Mobile Legends: Bang Bang","codm":"Call of Duty: Mobile","world_war_z":"World War Z","left_4_dead_2":"Left 4 Dead 2","auto":"Auto detect","generic":"Generic"};
       return names[value] || String(value || "Auto").replaceAll("_"," ");
     };
     const setServiceStatus = (online, label) => {
@@ -1191,6 +1199,7 @@
         if (!settingsFormDirty) {
           $("raw-folder").value = settings.raw_folder || "";
           $("output-folder").value = settings.output_folder || "";
+          $("default-game-profile").value = settings.default_game_profile || "auto";
           $("quality").value = settings.render_quality || "1080x1920";
           $("duration").value = settings.target_duration || "60";
           $("production-mode").value = settings.production_mode || "assisted";
@@ -1231,6 +1240,7 @@
           body:JSON.stringify({
             raw_folder:$("raw-folder").value,
             output_folder:$("output-folder").value,
+            default_game_profile:$("default-game-profile").value,
             render_quality:$("quality").value,
             target_duration:$("duration").value,
             output_profiles:profiles,

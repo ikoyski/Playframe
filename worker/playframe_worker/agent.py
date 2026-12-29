@@ -17,12 +17,13 @@ from typing import Any
 import requests
 
 from .analyzer import analyze_video
+from .game_profiles.registry import list_game_profiles
 from .music_library import build_music_catalog
 from .renderer import RenderError, build_render_file, sha256_file
 
 LOG = logging.getLogger("playframe-worker")
 VIDEO_EXTENSIONS = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v"}
-AGENT_VERSION = "0.6.1"
+AGENT_VERSION = "0.7.0"
 
 
 class Worker:
@@ -108,6 +109,7 @@ class Worker:
                 pass
         return {
             "agent_version": AGENT_VERSION,
+            "game_profiles": list_game_profiles(),
             "platform": platform.platform(),
             "architecture": platform.machine(),
             "ffmpeg_version": ffmpeg_version,

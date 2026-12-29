@@ -19,10 +19,17 @@ The control plane is a self-hosted service, while a separate worker machine perf
 
 ## Game profiles
 
-The current analyzer combines Mobile Legends: Bang Bang (MLBB)-specific OCR event phrases with generic activity signals. Its default `auto` profile is not yet a general-purpose game classifier: it runs MLBB phrase scanning plus generic activity detection. Other titles can be processed using generic evidence, but dedicated detection, highlight priorities, caption styles, and hashtag profiles for those games are future work.
+Playframe now uses a modular profile registry with a shared game-agnostic analysis pipeline. Built-in profiles are:
 
-The planned profile architecture keeps media analysis game-agnostic and applies per-game event vocabularies and creative guidance after a game is identified.
+- **Mobile Legends: Bang Bang (mlbb)** — multi-kills, Maniac/Savage, shutdowns, objectives and match-result OCR cues.
+- **Call of Duty: Mobile (codm)** — headshots, multi-kills, streaks, objective cues, MVP and match-result OCR cues.
+- **World War Z (world_war_z)** — swarm/horde, special-infected, defense, rescue and extraction cues.
+- **Left 4 Dead 2 (left_4_dead_2)** — special-infected, incapacitation, revive, rescue and safe-room cues.
+- **Generic (generic)** — neutral activity and common mission/round cues for other games.
 
+Profiles contribute event vocabularies, highlight priorities, caption guidance and hashtag direction to the same analyzer and Creative Director. The Studio setting **Default game profile for new recordings** supports conservative OCR-based auto-identification or an explicit profile selection. Auto-identification currently requires visible game branding or an unambiguous title abbreviation in sampled OCR; when it cannot identify the title, Playframe safely falls back to Generic. This is not a trained visual game classifier, and OCR-derived events are evidence candidates rather than guaranteed detections.
+
+See [docs/game-profiles.md](docs/game-profiles.md) for the profile contract, selection behavior and extension guide. Publishing to TikTok or YouTube is a separate future milestone; current platform settings describe export targets and do not mean that automatic publishing is active.
 ## Local-first media handling
 
 - Raw footage remains in the user's source folder and is never modified.
@@ -57,4 +64,4 @@ Before deploying Studio, explicitly assign a target guest or host, provision per
 
 ## Game footage
 
-Supported footage includes Mobile Legends: Bang Bang, Call of Duty: Mobile, World War Z, Left 4 Dead 2, and other games via generic activity signals. Game-specific profiles are being expanded; the README does not imply that full automatic game identification is already available.
+The built-in profiles cover Mobile Legends: Bang Bang, Call of Duty: Mobile, World War Z and Left 4 Dead 2, with Generic analysis for other titles. Profile-specific OCR event cues and creative direction are implemented; automatic identity recognition remains conservative and depends on title branding or a clear abbreviation being visible in sampled OCR. See [Game profiles](docs/game-profiles.md) for the current behavior and limitations.

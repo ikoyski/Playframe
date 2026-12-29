@@ -14,7 +14,8 @@ The worker runs on the Ryzen laptop, initiates outbound requests to the Playfram
 - Reports `staged` only after checksum verification.
 - Claims the staged job again on the same worker, then runs local gameplay analysis.
 - Uses FFmpeg/FFprobe for sparse frame sampling, scene changes and media metadata.
-- Uses Tesseract OCR to detect MLBB announcement phrases, named streak/multi-kill cues, and match-result text.
+- Reads sampled UI text once with Tesseract, then applies the selected modular game profile's event vocabulary and creative context.
+- Auto-identifies MLBB, CODM, World War Z or Left 4 Dead 2 only when explicit game branding/title signatures are visible; otherwise it uses Generic unless Studio's default game profile is explicitly set for new recordings.
 - Measures one-second audio activity windows and combines independent signals into timestamped highlight candidates.
 - Saves the structured candidate timeline in the control-plane SQLite database.
 - Polls for preview requests for its own staged jobs after analysis.
@@ -24,11 +25,19 @@ The worker runs on the Ryzen laptop, initiates outbound requests to the Playfram
 - Polls for final render requests only when `/media/output` is a writable mounted volume. The server independently keeps this queue disabled unless `PLAYFRAME_RENDERING_ENABLED=true` is explicitly configured.
 - Before rendering, revalidates the job-scoped staged path, source size and SHA-256, then rechecks every approved cut and runtime constraint.
 - Produces one 9:16 H.264 master MP4 using FFmpeg. The full gameplay image is fitted over a blurred background to avoid cropping HUD elements; approved clean/punch/cinematic grading, readable text overlays and cut/crossfade/flash/wipe/dip transitions are applied without accepting arbitrary filter commands.
-- Adds the plan title, per-cut caption overlays and a cleaned closing-card suggestion when supplied. Original gameplay audio is loudness-normalized with short fades and transition crossfades; no music or synthetic sound effects are inserted.
+- Adds the plan title, per-cut caption overlays and a cleaned closing-card suggestion when supplied. Original gameplay audio is loudness-normalized with short fades and transition crossfades. When configured, verified local-library music segments are mixed into the final master with optional gameplay-audio ducking; no synthetic sound effects are inserted.
 - NVENC is tried only when available, with CPU x264 fallback. The worker image includes DejaVu Sans for deterministic FFmpeg text rendering.
 - Copies the completed export into `.playframe-staging/<render_id>` on shared output, verifies the copy's byte count and SHA-256, reports a validated manifest, then promotes it into `<job_id>/<render_id>/`. The server marks completion only after final plan-version and approval checks.
 
-**The creative-effects renderer still creates a single master MP4.** It applies whitelisted visual presets, plan-driven captions, opening/closing text, approved transitions and processing to the original gameplay audio. It does not add music or synthetic sound effects; use only user-supplied/licensed assets in a later increment. Thumbnails and platform-specific transcodes remain future work. The server-side rendering switch defaults to off; approval alone never queues a render.
+**The creative-effects renderer creates a single master MP4.** It applies whitelisted visual presets, plan-driven captions, opening/closing text and approved transitions. When enabled, it mixes one to three selected tracks from the worker-local music library with the original gameplay audio; every selected file is revalidated against its sidecar rights declaration and file fingerprint before use. Game audio can be ducked beneath background music. No third-party tracks are downloaded and no synthetic sound effects are generated. Thumbnails and platform-specific transcodes remain future work. The server-side rendering switch defaults to off; approval alone never queues a render.
+
+## Game profiles
+
+The analyzer uses the shared game-profile registry rather than a game-specific processing pipeline. Built-in profiles are MLBB, Call of Duty: Mobile, World War Z, Left 4 Dead 2 and Generic. Each profile supplies its own OCR identity signatures, event phrases, highlight priorities, caption guidance and hashtag direction.
+
+Studio's **Default game profile for new recordings** setting is sent with new jobs. Auto-detect is conservative: it requires a visible game title/signature in sampled OCR; otherwise the analyzer uses Generic. Select a specific title in Studio when the gameplay HUD does not show a recognizable title. Changing the default does not rewrite existing jobs or their saved profile.
+
+The profile package and extension guide are documented in [Game profiles](../docs/game-profiles.md).
 
 ## Native run (Windows or Linux)
 
