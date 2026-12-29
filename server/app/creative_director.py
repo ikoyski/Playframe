@@ -171,14 +171,23 @@ def build_evidence_payload(analysis_report: dict[str, Any]) -> dict[str, Any]:
         if isinstance(analysis_report.get("game_profile_context"), dict)
         else {}
     )
-    priorities = raw_profile_context.get("highlight_priorities", [])
-    hashtags = raw_profile_context.get("hashtag_guidance", [])
+    legacy_profile = str(analysis_report.get("game_profile_resolved") or "generic").lower()
+    legacy_context = {
+        "mlbb": {
+            "display_name": "Mobile Legends: Bang Bang",
+            "highlight_priorities": ["Maniac and Savage announcements", "multi-kill sequences", "team fights and objectives"],
+            "caption_guidance": "Use MOBA language naturally; do not invent heroes or abilities.",
+            "hashtag_guidance": ["MobileLegends", "MLBB"],
+        },
+    }.get(legacy_profile, {})
+    priorities = raw_profile_context.get("highlight_priorities", legacy_context.get("highlight_priorities", []))
+    hashtags = raw_profile_context.get("hashtag_guidance", legacy_context.get("hashtag_guidance", []))
     profile_context = {
-        "display_name": str(raw_profile_context.get("display_name") or analysis_report.get("game_profile_name") or "Generic gameplay")[:100],
+        "display_name": str(raw_profile_context.get("display_name") or analysis_report.get("game_profile_name") or legacy_context.get("display_name") or "Generic gameplay")[:100],
         "highlight_priorities": [
             str(item)[:140] for item in priorities[:8] if isinstance(item, str)
         ] if isinstance(priorities, list) else [],
-        "caption_guidance": str(raw_profile_context.get("caption_guidance") or "Use neutral gaming language and describe only corroborated activity.")[:500],
+        "caption_guidance": str(raw_profile_context.get("caption_guidance") or legacy_context.get("caption_guidance") or "Use neutral gaming language and describe only corroborated activity.")[:500],
         "hashtag_guidance": [
             str(item).lstrip("#")[:40] for item in hashtags[:8] if isinstance(item, str)
         ] if isinstance(hashtags, list) else [],
