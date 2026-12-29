@@ -19,7 +19,7 @@ from .game_profiles.detector import (
 )
 from .game_profiles.registry import get_game_profile
 
-ANALYZER_VERSION = "0.1.0"
+ANALYZER_VERSION = "0.2.0"
 DEFAULT_SAMPLE_INTERVAL_SECONDS = 3.0
 MAX_SAMPLED_FRAMES = 360
 MAX_CANDIDATES = 30
