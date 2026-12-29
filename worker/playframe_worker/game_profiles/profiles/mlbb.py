@@ -7,6 +7,7 @@ PROFILE = GameProfile(
     aliases=("mlbb", "mobile_legends", "mobile_legends_bang_bang", "mobile legends", "mobile legends bang bang"),
     identification_patterns=(
         ("MOBILE LEGENDS", r"\bMOBILE\s+LEGENDS(?:\s*[:\-]?\s*BANG\s+BANG)?\b", 0.99),
+        ("MLBB", r"\bMLBB\b", 0.98),
     ),
     event_patterns=(
         ("SAVAGE", r"\bSAVAGE\b", 0.99),
