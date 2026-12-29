@@ -8,7 +8,7 @@ The system is independent of Jarvis-Command. Jarvis is an optional notification 
 
 ## Physical layout
 
-- **Control plane — util-pve:** FastAPI, dashboard, SQLite, settings, job queue, worker registry and webhook outbox.
+- **Control plane — placement unassigned:** the FastAPI dashboard/API, SQLite, settings, job queue, worker registry and webhook outbox are packaged as the Studio service. The previous CT110 target has been retired; the current homelab plan does not assign this service to util-pve or CT102. A deployment location must be explicitly selected and documented before the server is started or migrated.
 - **Media repository — shared-pve:** SMB share at `\\shared-pve.local\shared\gameplay-channel`.
 - **Rendering worker — Ryzen laptop:** Watches the mounted SMB raw folder, uses its own SSD for scratch/intermediate media, and performs CPU/GPU media processing.
 - **AI provider — OpenRouter (optional):** Supplies a structured creative plan from compact candidate IDs, timestamps, confidence and evidence labels. Source media, frames and audio remain on the laptop and are not uploaded in the creative-plan workflow.
@@ -28,7 +28,7 @@ gameplay-channel/
   archive/      # Optional user-managed archive
 ```
 
-The laptop mounts the share and exposes the raw and output locations to its worker. It copies each source to a local SSD scratch directory before frame extraction or rendering. Scratch files are disposable and are only removed after successful output upload and verification.
+The laptop mounts the share and exposes the raw and output locations to its worker. It copies each source to a local SSD scratch directory before frame extraction or rendering. Scratch files are disposable and are only removed after successful output upload and verification. Keep actual UNC paths, mountpoints and host filesystem paths out of public docs; store them in the selected deployment's private configuration.
 
 ## Processing lifecycle
 
