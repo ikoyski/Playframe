@@ -93,7 +93,7 @@ class GameProfileTests(unittest.TestCase):
             get_game_profile("codm"),
         )
         candidates = build_candidates(120, codm_events, [], [], game_profile="codm")
-        self.assertEqual(candidates[0]["title"], "CODM Headshot moment")
+        self.assertEqual(candidates[0]["title"], "CODM Fury Kill moment")
         self.assertIn("codm_ocr", candidates[0]["evidence_types"])
 
     def test_unknown_profile_falls_back_to_generic(self):
