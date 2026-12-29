@@ -26,24 +26,6 @@ MAX_CANDIDATES = 30
 MAX_SCENE_CHANGES = 160
 MAX_AUDIO_PEAKS = 16
 
-# Stronger labels receive higher heuristic weights. OCR is evidence, not a
-# definitive declaration that a highlight occurred.
-MLBB_PATTERNS: tuple[tuple[str, str, float], ...] = (
-    ("SAVAGE", r"\bSAVAGE\b", 0.99),
-    ("MANIAC", r"\bMANIAC\b", 0.96),
-    ("GODLIKE", r"\bGODLIKE\b", 0.88),
-    ("LEGENDARY", r"\bLEGENDARY\b", 0.84),
-    ("TRIPLE KILL", r"\bTRIPLE\s+KILL\b", 0.84),
-    ("WIPED OUT", r"\bWIPED\s+OUT\b", 0.82),
-    ("KILLING SPREE", r"\bKILLING\s+SPREE\b", 0.76),
-    ("DOUBLE KILL", r"\bDOUBLE\s+KILL\b", 0.72),
-    ("SHUT DOWN", r"\bSHUT\s+DOWN\b", 0.70),
-    ("FIRST BLOOD", r"\bFIRST\s+BLOOD\b", 0.66),
-    ("HAS SLAIN", r"\bHAS\s+SLAIN\b", 0.57),
-    ("VICTORY", r"\bVICTORY\b", 0.42),
-    ("DEFEAT", r"\bDEFEAT\b", 0.38),
-)
-
 ProgressCallback = Callable[[int, str], None]
 
 
