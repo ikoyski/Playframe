@@ -7,6 +7,7 @@ PROFILE = GameProfile(
     aliases=("world war z", "world_war_z", "wwz"),
     identification_patterns=(
         ("WORLD WAR Z", r"\bWORLD\s+WAR\s*:?\s*Z\b", 0.99),
+        ("WWZ", r"\bWWZ\b", 0.96),
     ),
     event_patterns=(
         ("SWARM INCOMING", r"\bSWARM\s+(?:IS\s+)?(?:INCOMING|APPROACHING)\b", 0.96),
