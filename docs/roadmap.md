@@ -1,5 +1,7 @@
 # Development roadmap
 
+> **Current deployment status (2026-12-29):** Playframe Studio remains a packaged self-hosted service, but the current homelab plan assigns it no active guest target. The earlier util-pve/CT110 deployment target was retired. Do not interpret the completed historical Compose milestone below as an active deployment. The laptop worker and shared raw/output workflow remain separate; a new server target requires an explicit placement and deployment decision.
+
 ## Milestone 1 — Control plane and ingestion foundation
 
 - [x] Initialize independent Playframe repository.
@@ -8,7 +10,7 @@
 - [x] Web dashboard for queue, worker health and settings.
 - [x] Ryzen worker stable-file scanner and FFprobe validation.
 - [x] Idempotent job registration.
-- [x] Docker Compose deployment for util-pve.
+- [x] Historical Docker Compose deployment was created for util-pve (retired target; not the current Studio placement).
 
 ## Milestone 2 — Worker execution and scratch lifecycle
 

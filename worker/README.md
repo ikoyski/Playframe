@@ -39,7 +39,7 @@ cd worker
 py -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-$env:PLAYFRAME_API_URL = "https://util.pve.ikoyski.top:9449"
+$env:PLAYFRAME_API_URL = "<PLAYFRAME_SERVER_URL>"
 $env:PLAYFRAME_WORKER_TOKEN = "<same-token-as-control-plane>"
 $env:PLAYFRAME_WORKER_NAME = "SAM-LAPTOP-renderer"
 $env:PLAYFRAME_RAW_DIR = "Z:\gameplay-channel\raw"
@@ -47,11 +47,11 @@ $env:PLAYFRAME_SCRATCH_DIR = "D:\Playframe\scratch"
 python -m playframe_worker.agent
 ```
 
-Use a unique, stable `PLAYFRAME_WORKER_NAME` for each machine. The generated worker ID is based on this name and remains stable across container recreation. On Linux, use the equivalent mount point and export the same variables.
+Set `PLAYFRAME_API_URL` to the exact browser/API origin of the selected Studio deployment, as supplied through private operator configuration. Do not copy internal homelab hostnames, IPs or ports into this public example. Use a unique, stable `PLAYFRAME_WORKER_NAME` for each machine. The generated worker ID is based on this name and remains stable across container recreation. On Linux, use the equivalent mount point and export the same variables.
 
 ## Container run
 
-The included Dockerfile is a Linux worker image. Mount the host's SMB raw folder into `/media/raw:ro`, a local SSD directory into `/scratch`, and the shared `gameplay-channel/output` directory read-write into `/media/output`. Set `PLAYFRAME_OUTPUT_DIR=/media/output`. The worker refuses to claim final render work unless this output mount is present and writable, so it cannot accidentally save exports into ephemeral container storage. The WSL systemd unit should continue to verify `/mnt/shared-pve` is mounted before starting Docker.
+The included Dockerfile is a Linux worker image. Mount the host's SMB raw folder into `/media/raw:ro`, a local SSD directory into `/scratch`, and the shared `gameplay-channel/output` directory read-write into `/media/output`. Set `PLAYFRAME_OUTPUT_DIR=/media/output`. The worker refuses to claim final render work unless this output mount is present and writable, so it cannot accidentally save exports into ephemeral container storage. The WSL systemd unit should continue to verify `<SHARED_STORAGE_MOUNT>` is mounted before starting Docker.
 
 Example Compose mounts (retain the existing service name, environment and other mounts):
 
@@ -59,13 +59,13 @@ Example Compose mounts (retain the existing service name, environment and other 
 environment:
   PLAYFRAME_MUSIC_DIR: /media/music
 volumes:
-  - /mnt/shared-pve/gameplay-channel/raw:/media/raw:ro
-  - /mnt/shared-pve/gameplay-channel/music:/media/music:ro
-  - /home/ikoyski/playframe/scratch:/scratch
-  - /mnt/shared-pve/gameplay-channel/output:/media/output
+  - /path/to/shared-storage/gameplay-channel/raw:/media/raw:ro
+  - /path/to/shared-storage/gameplay-channel/music:/media/music:ro
+  - <LOCAL_SSD_SCRATCH_DIR>:/scratch
+  - /path/to/shared-storage/gameplay-channel/output:/media/output
 ```
 
-The music source folder is read-only. The worker scans supported audio files and matching `<filename>.<extension>.json` sidecars, creates 20-second MP3 previews in scratch, and uploads only those previews to the control plane for authenticated dashboard playback. See [the music library guide](../docs/music-library.md) for the sidecar schema and rights eligibility rules. The dashboard setting stores the host path `/mnt/shared-pve/gameplay-channel/music`; inside the worker container, the same folder must be mounted at `/media/music`.
+The music source folder is read-only. The worker scans supported audio files and matching `<filename>.<extension>.json` sidecars, creates 20-second MP3 previews in scratch, and uploads only those previews to the control plane for authenticated dashboard playback. See [the music library guide](../docs/music-library.md) for the sidecar schema and rights eligibility rules. Configure the dashboard with the selected deployment's private host path; inside the worker container, the same music folder must be mounted at `/media/music`.
 
 Set `PLAYFRAME_MIN_FREE_BYTES` to adjust the default 512 MiB scratch reserve when needed. The final-render queue is controlled separately by `PLAYFRAME_RENDERING_ENABLED` on the server and remains disabled by default.
 

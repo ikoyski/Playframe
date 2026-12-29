@@ -8,8 +8,8 @@ The system is independent of Jarvis-Command. Jarvis is an optional notification 
 
 ## Physical layout
 
-- **Control plane — util-pve:** FastAPI, dashboard, SQLite, settings, job queue, worker registry and webhook outbox.
-- **Media repository — shared-pve:** SMB share at `\\shared-pve.local\shared\gameplay-channel`.
+- **Control plane — placement unassigned:** the FastAPI dashboard/API, SQLite, settings, job queue, worker registry and webhook outbox are packaged as the Studio service. The previous CT110 target has been retired; the current homelab plan does not assign this service to util-pve or CT102. A deployment location must be explicitly selected and documented before the server is started or migrated.
+- **Media repository — shared storage:** an SMB share containing the `gameplay-channel` folders. Its server name, share path and mount point are deployment-specific and belong in private configuration.
 - **Rendering worker — Ryzen laptop:** Watches the mounted SMB raw folder, uses its own SSD for scratch/intermediate media, and performs CPU/GPU media processing.
 - **AI provider — OpenRouter (optional):** Supplies a structured creative plan from compact candidate IDs, timestamps, confidence and evidence labels. Source media, frames and audio remain on the laptop and are not uploaded in the creative-plan workflow.
 - **Notification receiver — Jarvis (optional):** Receives an outbound event after outputs have been validated.
@@ -28,7 +28,7 @@ gameplay-channel/
   archive/      # Optional user-managed archive
 ```
 
-The laptop mounts the share and exposes the raw and output locations to its worker. It copies each source to a local SSD scratch directory before frame extraction or rendering. Scratch files are disposable and are only removed after successful output upload and verification.
+The laptop mounts the share and exposes the raw and output locations to its worker. It copies each source to a local SSD scratch directory before frame extraction or rendering. Scratch files are disposable and are only removed after successful output upload and verification. Keep actual UNC paths, mountpoints and host filesystem paths out of public docs; store them in the selected deployment's private configuration.
 
 ## Processing lifecycle
 
@@ -93,7 +93,7 @@ Detectors produce timestamped evidence and confidence. The AI chooses moments; p
 ## Security and reliability
 
 - Worker-to-control-plane calls use a bearer token; never log or return it.
-- Bind the control-plane container to loopback on util-pve and publish it through the existing HTTPS reverse proxy. The browser dashboard uses a shared-password session gate; see [Dashboard security](security.md).
+- When a Studio target is selected, bind the control-plane container to host loopback and expose it only through that guest's approved HTTPS reverse proxy. No target guest is currently assigned in the homelab plan. The browser dashboard uses a shared-password session gate; see [Dashboard security](security.md).
 - Keep OpenRouter and Jarvis secrets in environment variables or a secret manager, never in SQLite or browser-visible settings.
 - Worker registration and job submission are idempotent.
 - Job claims are serialized in SQLite; each active staging job is owned by one worker and protected by an expiring lease.

@@ -1,10 +1,8 @@
 # Music library
 
-Playframe reads music from the laptop worker's mounted shared folder. The host folder is:
+Playframe reads music from the laptop worker's mounted shared folder. The host folder is the shared-storage `gameplay-channel/music` directory. Its actual host mount path is deployment-specific and belongs in private runtime settings, not this public guide.
 
-`/mnt/shared-pve/gameplay-channel/music`
-
-Inside the worker container, mount it read-only at `/media/music` and set `PLAYFRAME_MUSIC_DIR=/media/music`. The control-plane setting stores the host-side path; the worker reads the container mount. The server does not need the SMB share mounted.
+Inside the worker container, mount it read-only at `/media/music` and set `PLAYFRAME_MUSIC_DIR=/media/music`. The control-plane setting stores the host-side path; the worker reads the container mount. Keep the server-side setting aligned with the worker's mount. Do not copy private SMB hostnames, share paths or laptop mountpoints into public docs. The server does not need the SMB share mounted.
 
 ## Track files and sidecars
 

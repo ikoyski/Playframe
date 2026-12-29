@@ -32,13 +32,18 @@ The worker is deployed separately on the laptop. The public website is served fr
 
 ## Deployment
 
-After a PR is merged and the server image has been published, update Studio from the deployment directory:
+Publishing a Docker image does not deploy or certify the Studio service.
 
-```bash
-docker compose pull playframe-server
-docker compose up -d playframe-server
-sleep 2
-docker compose ps
-```
+The current private homelab plan does not assign Playframe Studio to an LXC guest. The previous CT110 target was retired. Do not use the util-pve deployment commands below as evidence of current placement and do not move the service into CT102 `ai-pve` (which is assigned to Ollama, Open WebUI and n8n).
 
-The laptop worker is updated separately using `ikoyski/playframe-worker:latest`. To pin an exact release, set `PLAYFRAME_IMAGE_TAG=sha-<short-commit>` in the private `.env` file.
+When an operator explicitly selects a target, the deployment owner must first provision:
+
+- A dedicated project directory and private `.env` file.
+- Persistent application data and a tested backup/restore path for the SQLite database and associated files.
+- The intended loopback listener, guest-local Caddy route, TLS and firewall policy.
+- Worker reachability to the API and read/write mounts for shared output.
+- A rollback image tag/digest and a verified restore point.
+
+Then follow the selected target guest's deployment runbook and record the exact image digest and end-to-end checks in the private infrastructure repository. Do not copy internal hostnames, IP addresses, storage paths or credentials into this public repository.
+
+The laptop worker remains a separate deployment. Use a commit-specific tag when pinning the server/worker pair. Keep `PLAYFRAME_RENDERING_ENABLED=false` until the server-side approval and rendering gates have been accepted in the chosen deployment.
