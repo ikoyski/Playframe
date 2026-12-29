@@ -1,0 +1,117 @@
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "worker"))
+sys.path.insert(0, str(ROOT / "server"))
+
+from playframe_worker.game_profiles.detector import (
+    detect_game_profile,
+    extract_profile_events,
+    resolve_game_profile,
+)
+from playframe_worker.game_profiles.registry import GAME_PROFILES, get_game_profile
+from app.creative_director import build_evidence_payload
+
+
+class GameProfileTests(unittest.TestCase):
+    def test_registry_contains_all_initial_profiles(self):
+        self.assertEqual(
+            set(GAME_PROFILES),
+            {"mlbb", "codm", "world_war_z", "left_4_dead_2", "generic"},
+        )
+
+    def test_auto_detection_requires_visible_game_identity_and_finds_codm(self):
+        samples = [
+            {"timestamp_seconds": 0, "text": "CALL OF DUTY MOBILE"},
+            {"timestamp_seconds": 12, "text": "HEADSHOT TRIPLE KILL"},
+        ]
+        profile, detection = resolve_game_profile("auto", samples)
+        self.assertEqual(profile.profile_id, "codm")
+        self.assertEqual(detection["method"], "auto")
+        self.assertGreaterEqual(detection["confidence"], 0.97)
+
+    def test_auto_detection_falls_back_to_generic_when_identity_is_not_visible(self):
+        samples = [
+            {"timestamp_seconds": 0, "text": "HEADSHOT DOUBLE KILL"},
+            {"timestamp_seconds": 6, "text": "VICTORY"},
+        ]
+        profile, detection = resolve_game_profile("auto", samples)
+        self.assertEqual(profile.profile_id, "generic")
+        self.assertEqual(detection["confidence"], 0.0)
+
+    def test_manual_profile_selection_works_without_branding(self):
+        profile, detection = resolve_game_profile(
+            "codm",
+            [{"timestamp_seconds": 0, "text": "HEADSHOT TRIPLE KILL"}],
+        )
+        self.assertEqual(profile.profile_id, "codm")
+        self.assertEqual(detection["method"], "manual")
+        self.assertEqual(detection["confidence"], 1.0)
+
+    def test_profile_aliases_resolve_canonical_game_ids(self):
+        self.assertEqual(get_game_profile("Call of Duty: Mobile").profile_id, "codm")
+        self.assertEqual(get_game_profile("L4D2").profile_id, "left_4_dead_2")
+
+    def test_codm_event_vocabulary_is_distinct(self):
+        profile = get_game_profile("codm")
+        events = extract_profile_events(
+            [{"timestamp_seconds": 12.0, "text": "HEADSHOT! FURY KILL! TRIPLE KILL!"}],
+            profile,
+        )
+        labels = {event["label"] for event in events}
+        self.assertIn("HEADSHOT", labels)
+        self.assertIn("FURY KILL", labels)
+        self.assertIn("TRIPLE KILL", labels)
+        self.assertTrue(all(event["game_profile"] == "codm" for event in events))
+
+    def test_world_war_z_and_left_4_dead_have_separate_event_vocabularies(self):
+        wwz = extract_profile_events(
+            [{"timestamp_seconds": 5, "text": "SWARM INCOMING! EXTRACTION"}],
+            get_game_profile("world_war_z"),
+        )
+        l4d = extract_profile_events(
+            [{"timestamp_seconds": 5, "text": "TANK! INCAPACITATED! SAFE ROOM"}],
+            get_game_profile("left_4_dead_2"),
+        )
+        self.assertIn("SWARM INCOMING", {event["label"] for event in wwz})
+        self.assertIn("EXTRACTION", {event["label"] for event in wwz})
+        self.assertIn("TANK", {event["label"] for event in l4d})
+        self.assertIn("INCAPACITATED", {event["label"] for event in l4d})
+
+    def test_unknown_profile_falls_back_to_generic(self):
+        profile, detection = resolve_game_profile("made_up_game", [])
+        self.assertEqual(profile.profile_id, "generic")
+        self.assertEqual(detection["method"], "fallback")
+
+    def test_creative_evidence_contains_profile_specific_guidance(self):
+        report = {
+            "game_profile_resolved": "codm",
+            "game_profile_context": {
+                "display_name": "Call of Duty: Mobile",
+                "highlight_priorities": ["kill-feed sequences", "headshots"],
+                "caption_guidance": "Use FPS terminology.",
+                "hashtag_guidance": ["CODM"],
+            },
+            "candidates": [{
+                "candidate_id": "H001",
+                "title": "CODM Headshot moment",
+                "start_seconds": 10,
+                "end_seconds": 25,
+                "peak_seconds": 17,
+                "confidence": 0.9,
+                "evidence_types": ["codm_ocr"],
+                "ocr_events": [{"label": "HEADSHOT", "timestamp_seconds": 17, "weight": 0.84}],
+                "audio_peaks": [],
+                "scene_changes": [],
+            }],
+        }
+        evidence = build_evidence_payload(report)
+        self.assertEqual(evidence["game_profile"], "codm")
+        self.assertEqual(evidence["game_profile_context"]["display_name"], "Call of Duty: Mobile")
+        self.assertIn("headshots", evidence["game_profile_context"]["highlight_priorities"])
+
+
+if __name__ == "__main__":
+    unittest.main()
