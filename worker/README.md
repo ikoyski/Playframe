@@ -39,7 +39,7 @@ cd worker
 py -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-$env:PLAYFRAME_API_URL = "https://util.pve.ikoyski.top:9449"
+$env:PLAYFRAME_API_URL = "<PLAYFRAME_SERVER_URL>"
 $env:PLAYFRAME_WORKER_TOKEN = "<same-token-as-control-plane>"
 $env:PLAYFRAME_WORKER_NAME = "SAM-LAPTOP-renderer"
 $env:PLAYFRAME_RAW_DIR = "Z:\gameplay-channel\raw"
@@ -47,11 +47,11 @@ $env:PLAYFRAME_SCRATCH_DIR = "D:\Playframe\scratch"
 python -m playframe_worker.agent
 ```
 
-Use a unique, stable `PLAYFRAME_WORKER_NAME` for each machine. The generated worker ID is based on this name and remains stable across container recreation. On Linux, use the equivalent mount point and export the same variables.
+Set `PLAYFRAME_API_URL` to the exact browser/API origin of the selected Studio deployment, as supplied through private operator configuration. Do not copy internal homelab hostnames, IPs or ports into this public example. Use a unique, stable `PLAYFRAME_WORKER_NAME` for each machine. The generated worker ID is based on this name and remains stable across container recreation. On Linux, use the equivalent mount point and export the same variables.
 
 ## Container run
 
-The included Dockerfile is a Linux worker image. Mount the host's SMB raw folder into `/media/raw:ro`, a local SSD directory into `/scratch`, and the shared `gameplay-channel/output` directory read-write into `/media/output`. Set `PLAYFRAME_OUTPUT_DIR=/media/output`. The worker refuses to claim final render work unless this output mount is present and writable, so it cannot accidentally save exports into ephemeral container storage. The WSL systemd unit should continue to verify `/mnt/shared-pve` is mounted before starting Docker.
+The included Dockerfile is a Linux worker image. Mount the host's SMB raw folder into `/media/raw:ro`, a local SSD directory into `/scratch`, and the shared `gameplay-channel/output` directory read-write into `/media/output`. Set `PLAYFRAME_OUTPUT_DIR=/media/output`. The worker refuses to claim final render work unless this output mount is present and writable, so it cannot accidentally save exports into ephemeral container storage. The WSL systemd unit should continue to verify `<SHARED_STORAGE_MOUNT>` is mounted before starting Docker.
 
 Example Compose mounts (retain the existing service name, environment and other mounts):
 
@@ -61,7 +61,7 @@ environment:
 volumes:
   - /mnt/shared-pve/gameplay-channel/raw:/media/raw:ro
   - /mnt/shared-pve/gameplay-channel/music:/media/music:ro
-  - /home/ikoyski/playframe/scratch:/scratch
+  - <LOCAL_SSD_SCRATCH_DIR>:/scratch
   - /mnt/shared-pve/gameplay-channel/output:/media/output
 ```
 
