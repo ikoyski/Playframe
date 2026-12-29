@@ -64,4 +64,4 @@ Before deploying Studio, explicitly assign a target guest or host, provision per
 
 ## Game footage
 
-Supported footage includes Mobile Legends: Bang Bang, Call of Duty: Mobile, World War Z, Left 4 Dead 2, and other games via generic activity signals. Game-specific profiles are being expanded; the README does not imply that full automatic game identification is already available.
+The built-in profiles cover Mobile Legends: Bang Bang, Call of Duty: Mobile, World War Z and Left 4 Dead 2, with Generic analysis for other titles. Profile-specific OCR event cues and creative direction are implemented; automatic identity recognition remains conservative and depends on title branding or a clear abbreviation being visible in sampled OCR. See [Game profiles](docs/game-profiles.md) for the current behavior and limitations.
