@@ -9,7 +9,7 @@ The system is independent of Jarvis-Command. Jarvis is an optional notification 
 ## Physical layout
 
 - **Control plane — placement unassigned:** the FastAPI dashboard/API, SQLite, settings, job queue, worker registry and webhook outbox are packaged as the Studio service. The previous CT110 target has been retired; the current homelab plan does not assign this service to util-pve or CT102. A deployment location must be explicitly selected and documented before the server is started or migrated.
-- **Media repository — shared-pve:** SMB share at `\\shared-pve.local\shared\gameplay-channel`.
+- **Media repository — shared storage:** an SMB share containing the `gameplay-channel` folders. Its server name, share path and mount point are deployment-specific and belong in private configuration.
 - **Rendering worker — Ryzen laptop:** Watches the mounted SMB raw folder, uses its own SSD for scratch/intermediate media, and performs CPU/GPU media processing.
 - **AI provider — OpenRouter (optional):** Supplies a structured creative plan from compact candidate IDs, timestamps, confidence and evidence labels. Source media, frames and audio remain on the laptop and are not uploaded in the creative-plan workflow.
 - **Notification receiver — Jarvis (optional):** Receives an outbound event after outputs have been validated.
