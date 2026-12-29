@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import base64
 import hashlib
+import secrets
 import json
 import logging
 import math
@@ -10,6 +12,7 @@ import sqlite3
 import threading
 import uuid
 from urllib.request import Request as UrlRequest, urlopen
+from urllib.parse import urlencode
 from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
 from pathlib import Path
@@ -19,6 +22,17 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from .auth import AppAuthGate, SESSION_COOKIE_NAME, get_client_key, is_same_origin
 from .creative_director import CreativeDirectorError, PLAN_SCHEMA_VERSION, generate_edit_plan
+from .publishing import (
+    PublishingConfigurationError,
+    PublishingProviderError,
+    decrypt_secret,
+    encrypt_secret,
+    exchange_google_code,
+    get_google_channel_title,
+    publishing_encryption_configured,
+    refresh_google_access_token,
+    youtube_oauth_configured,
+)
 from pydantic import BaseModel, Field
 
 APP_ROOT = Path(__file__).resolve().parent
@@ -51,6 +65,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "music_enabled": True,
     "music_library_folder": "/mnt/shared-pve/gameplay-channel/music",
     "music_selection_count": 3,
+    "youtube_auto_upload": False,
+    "youtube_privacy_status": "private",
 }
 
 app = FastAPI(
@@ -73,6 +89,7 @@ WORKER_ONLY_ENDPOINTS = {
     ("POST", "/api/renders/claim"),
     ("POST", "/api/music/catalog"),
     ("POST", "/api/autonomous/advance"),
+    ("POST", "/api/publishing/claim"),
 }
 
 
@@ -115,7 +132,15 @@ async def application_auth_middleware(request: Request, call_next):
         and re.fullmatch(r"[0-9a-f]{32}", path_parts[2]) is not None
         and path_parts[3] == "preview"
     )
-    if (method, path) in WORKER_ONLY_ENDPOINTS or is_worker_progress or is_worker_preview_update or is_worker_render_update or is_worker_music_preview_upload:
+    is_worker_publish_update = (
+        method == "POST"
+        and len(path_parts) == 4
+        and path_parts[0] == "api"
+        and path_parts[1] == "publishing"
+        and re.fullmatch(r"[0-9a-f]{32}", path_parts[2]) is not None
+        and path_parts[3] in {"progress", "session", "uploaded", "status", "fail"}
+    )
+    if (method, path) in WORKER_ONLY_ENDPOINTS or is_worker_progress or is_worker_preview_update or is_worker_render_update or is_worker_music_preview_upload or is_worker_publish_update:
         return await call_next(request)
     if (method, path) == ("GET", "/api/health"):
         return await call_next(request)
@@ -309,6 +334,55 @@ def initialize_database() -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_music_tracks_active
                 ON music_tracks(active, eligible);
+            CREATE TABLE IF NOT EXISTS platform_accounts (
+                platform TEXT PRIMARY KEY,
+                account_label TEXT NOT NULL,
+                refresh_token_encrypted TEXT NOT NULL,
+                scopes TEXT NOT NULL DEFAULT '',
+                connected_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS publishing_oauth_states (
+                state_hash TEXT PRIMARY KEY,
+                platform TEXT NOT NULL,
+                code_verifier TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS publish_requests (
+                id TEXT PRIMARY KEY,
+                render_id TEXT NOT NULL,
+                job_id TEXT NOT NULL,
+                platform TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'queued',
+                claimed_by TEXT,
+                lease_expires_at TEXT,
+                attempt_count INTEGER NOT NULL DEFAULT 0,
+                progress REAL NOT NULL DEFAULT 0,
+                message TEXT NOT NULL DEFAULT 'Queued for platform upload',
+                output_file TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                sha256 TEXT NOT NULL,
+                title TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                privacy_status TEXT NOT NULL DEFAULT 'private',
+                upload_session_encrypted TEXT,
+                provider_video_id TEXT,
+                provider_url TEXT,
+                provider_processing_status TEXT,
+                error TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                completed_at TEXT,
+                UNIQUE(render_id, platform)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_publish_requests_queue
+                ON publish_requests(status, lease_expires_at, created_at);
+            CREATE INDEX IF NOT EXISTS idx_publish_requests_render
+                ON publish_requests(render_id, platform, created_at DESC);
             CREATE INDEX IF NOT EXISTS idx_jobs_status_created
                 ON jobs(status, created_at DESC);
             """
@@ -686,6 +760,8 @@ class SettingsUpdate(BaseModel):
     music_enabled: bool | None = None
     music_library_folder: str | None = Field(default=None, max_length=1024)
     music_selection_count: int | None = Field(default=None, ge=1, le=3)
+    youtube_auto_upload: bool | None = None
+    youtube_privacy_status: Literal["private", "unlisted", "public"] | None = None
 
 
 class CreativePlanApprovalRequest(BaseModel):
@@ -742,6 +818,43 @@ class WorkerRenderFailureRequest(BaseModel):
 
 class AutonomousAdvanceRequest(BaseModel):
     worker_id: str = Field(min_length=1, max_length=128)
+
+
+
+class PublishRequestPayload(BaseModel):
+    platform: Literal["youtube_shorts"] = "youtube_shorts"
+
+
+class WorkerPublishClaimRequest(BaseModel):
+    worker_id: str = Field(min_length=1, max_length=128)
+
+
+class WorkerPublishProgressRequest(BaseModel):
+    worker_id: str = Field(min_length=1, max_length=128)
+    progress: float = Field(ge=0, le=99)
+    message: str = Field(min_length=1, max_length=500)
+
+
+class WorkerPublishSessionRequest(BaseModel):
+    worker_id: str = Field(min_length=1, max_length=128)
+    session_url: str = Field(min_length=1, max_length=2048)
+
+
+class WorkerPublishUploadedRequest(BaseModel):
+    worker_id: str = Field(min_length=1, max_length=128)
+    video_id: str = Field(min_length=1, max_length=128)
+
+
+class WorkerPublishStatusRequest(BaseModel):
+    worker_id: str = Field(min_length=1, max_length=128)
+    processing_status: Literal["processing", "succeeded", "failed", "terminated"]
+    privacy_status: str = Field(default="", max_length=32)
+    message: str = Field(min_length=1, max_length=500)
+
+
+class WorkerPublishFailureRequest(BaseModel):
+    worker_id: str = Field(min_length=1, max_length=128)
+    error: str = Field(min_length=1, max_length=500)
 
 
 class WorkerMusicTrack(BaseModel):
@@ -1096,6 +1209,330 @@ def read_music_catalog(db: sqlite3.Connection) -> dict[str, Any]:
     }
 
 
+def _youtube_metadata(render_row: sqlite3.Row, job_row: sqlite3.Row) -> tuple[str, str]:
+    try:
+        stored_plan = json.loads(render_row["plan_json"] or "{}")
+    except (TypeError, json.JSONDecodeError):
+        stored_plan = {}
+    plan = stored_plan.get("plan") if isinstance(stored_plan, dict) else {}
+    if not isinstance(plan, dict):
+        plan = {}
+    source_name = PurePosixPath(str(job_row["source_path"]).replace("\\", "/")).stem
+    title = re.sub(r"\s+", " ", str(plan.get("plan_title") or source_name or "Gameplay highlights")).strip()
+    title = title[:100] or "Gameplay highlights"
+    description_parts = []
+    caption = str(plan.get("post_caption") or "").strip()
+    if caption:
+        description_parts.append(caption)
+    description_parts.append("#Shorts")
+    description = "\n\n".join(description_parts)[:5000]
+    return title, description
+
+
+def _queue_youtube_upload(
+    db: sqlite3.Connection,
+    render_row: sqlite3.Row,
+    job_row: sqlite3.Row,
+    manifest: dict[str, Any],
+    *,
+    now: str,
+) -> dict[str, Any]:
+    account = db.execute(
+        "SELECT platform FROM platform_accounts WHERE platform='youtube_shorts'"
+    ).fetchone()
+    if not account:
+        raise HTTPException(status_code=409, detail="Connect a YouTube channel before queuing an upload")
+    if render_row["status"] != "completed" or not manifest:
+        raise HTTPException(status_code=409, detail="Only a verified completed export can be uploaded")
+    output_file = safe_relative_path(str(manifest.get("output_file") or ""))
+    size_bytes = int(manifest.get("size_bytes") or 0)
+    digest = str(manifest.get("sha256") or "").lower()
+    if size_bytes <= 0 or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise HTTPException(status_code=409, detail="The verified export manifest is incomplete")
+    title, description = _youtube_metadata(render_row, job_row)
+    settings = read_settings(db)
+    privacy = str(settings.get("youtube_privacy_status") or "private")
+    if privacy not in {"private", "unlisted", "public"}:
+        privacy = "private"
+    existing = db.execute(
+        "SELECT * FROM publish_requests WHERE render_id=? AND platform='youtube_shorts'",
+        (render_row["id"],),
+    ).fetchone()
+    if existing:
+        if existing["status"] in {"queued", "uploading", "processing", "completed"}:
+            return dict(existing)
+        next_status = "processing" if existing["provider_video_id"] else "queued"
+        db.execute(
+            """
+            UPDATE publish_requests
+               SET status=?, claimed_by=NULL, lease_expires_at=NULL,
+                   attempt_count=attempt_count+1, progress=0,
+                   message=?, error=NULL, updated_at=?, completed_at=NULL
+             WHERE id=?
+            """,
+            (
+                next_status,
+                "Resuming YouTube processing check" if next_status == "processing" else "Retry queued for YouTube upload",
+                now,
+                existing["id"],
+            ),
+        )
+        return dict(db.execute("SELECT * FROM publish_requests WHERE id=?", (existing["id"],)).fetchone())
+
+    request_id = uuid.uuid4().hex
+    db.execute(
+        """
+        INSERT INTO publish_requests(
+            id, render_id, job_id, platform, status, attempt_count, progress,
+            message, output_file, size_bytes, sha256, title, description,
+            privacy_status, created_at, updated_at
+        ) VALUES (?, ?, ?, 'youtube_shorts', 'queued', 0, 0,
+                  'Queued for YouTube Shorts upload', ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            request_id, render_row["id"], job_row["id"], output_file,
+            size_bytes, digest, title, description, privacy, now, now,
+        ),
+    )
+    return dict(db.execute("SELECT * FROM publish_requests WHERE id=?", (request_id,)).fetchone())
+
+
+def claim_next_youtube_publish(payload: WorkerPublishClaimRequest) -> dict[str, Any] | None:
+    now_dt = datetime.now(timezone.utc)
+    now = now_dt.isoformat()
+    lease_expires = (now_dt + timedelta(minutes=20)).isoformat()
+    with connect_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute(
+            """
+            UPDATE publish_requests
+               SET status=CASE WHEN provider_video_id IS NULL THEN 'queued' ELSE 'processing' END,
+                   claimed_by=NULL, lease_expires_at=NULL,
+                   message='Worker lease expired; upload can resume safely', updated_at=?
+             WHERE platform='youtube_shorts'
+               AND status IN ('uploading','processing')
+               AND lease_expires_at IS NOT NULL AND lease_expires_at<=?
+            """,
+            (now, now),
+        )
+        worker = db.execute(
+            "SELECT status, last_seen FROM workers WHERE id=?",
+            (payload.worker_id,),
+        ).fetchone()
+        stale_before = (now_dt - timedelta(seconds=90)).isoformat()
+        if not worker or worker["status"] != "online" or worker["last_seen"] < stale_before:
+            raise HTTPException(status_code=409, detail="Worker must send a recent heartbeat before claiming publishing jobs")
+        account = db.execute(
+            "SELECT refresh_token_encrypted FROM platform_accounts WHERE platform='youtube_shorts'"
+        ).fetchone()
+        if not account:
+            return None
+        row = db.execute(
+            """
+            SELECT * FROM publish_requests
+             WHERE platform='youtube_shorts'
+               AND status IN ('queued','processing')
+               AND (claimed_by IS NULL OR lease_expires_at IS NULL OR lease_expires_at<=?)
+             ORDER BY CASE status WHEN 'queued' THEN 0 ELSE 1 END, created_at ASC
+             LIMIT 1
+            """,
+            (now,),
+        ).fetchone()
+        if not row:
+            return None
+        next_status = "uploading" if not row["provider_video_id"] else "processing"
+        claim_result = db.execute(
+            """
+            UPDATE publish_requests
+               SET status=?, claimed_by=?, lease_expires_at=?,
+                   attempt_count=attempt_count+?, updated_at=?
+             WHERE id=? AND (claimed_by IS NULL OR lease_expires_at IS NULL OR lease_expires_at<=?)
+            """,
+            (next_status, payload.worker_id, lease_expires,
+             1 if next_status == "uploading" else 0, now, row["id"], now),
+        )
+        if claim_result.rowcount != 1:
+            return None
+        claimed = db.execute(
+            "SELECT * FROM publish_requests WHERE id=? AND claimed_by=?",
+            (row["id"], payload.worker_id),
+        ).fetchone()
+    try:
+        refresh_token = decrypt_secret(account["refresh_token_encrypted"])
+        token_response = refresh_google_access_token(
+            refresh_token=refresh_token,
+            client_id=os.getenv("PLAYFRAME_YOUTUBE_CLIENT_ID", "").strip(),
+            client_secret=os.getenv("PLAYFRAME_YOUTUBE_CLIENT_SECRET", "").strip(),
+        )
+        access_token = str(token_response.get("access_token") or "")
+        if not access_token:
+            raise PublishingProviderError("Google did not return a refreshed access token")
+        session_url = (
+            decrypt_secret(claimed["upload_session_encrypted"])
+            if claimed["upload_session_encrypted"] else None
+        )
+    except (PublishingConfigurationError, PublishingProviderError, ValueError) as exc:
+        with connect_db() as db:
+            db.execute(
+                """
+                UPDATE publish_requests SET status='failed', error=?,
+                    message='YouTube authentication failed; reconnect the channel',
+                    claimed_by=NULL, lease_expires_at=NULL, updated_at=?
+                 WHERE id=? AND claimed_by=?
+                """,
+                (str(exc)[:500], utc_now(), claimed["id"], payload.worker_id),
+            )
+        LOG.warning("Could not authorize YouTube publish request %s: %s", claimed["id"], exc)
+        return None
+    return {
+        "id": claimed["id"],
+        "mode": "poll" if claimed["provider_video_id"] else "upload",
+        "output_file": claimed["output_file"],
+        "size_bytes": claimed["size_bytes"],
+        "sha256": claimed["sha256"],
+        "title": claimed["title"],
+        "description": claimed["description"],
+        "privacy_status": claimed["privacy_status"],
+        "upload_session_url": session_url,
+        "video_id": claimed["provider_video_id"],
+        "access_token": access_token,
+    }
+
+
+def update_youtube_publish_progress(
+    publish_id: str, payload: WorkerPublishProgressRequest
+) -> dict[str, Any]:
+    now_dt = datetime.now(timezone.utc)
+    now = now_dt.isoformat()
+    lease_expires = (now_dt + timedelta(minutes=20)).isoformat()
+    with connect_db() as db:
+        result = db.execute(
+            """
+            UPDATE publish_requests
+               SET progress=?, message=?, lease_expires_at=?, updated_at=?
+             WHERE id=? AND platform='youtube_shorts' AND status='uploading'
+               AND claimed_by=? AND lease_expires_at>?
+            """,
+            (payload.progress, payload.message[:500], lease_expires, now,
+             publish_id, payload.worker_id, now),
+        )
+        if result.rowcount != 1:
+            raise HTTPException(status_code=409, detail="YouTube upload lease is no longer valid")
+        return {"id": publish_id, "status": "uploading", "progress": payload.progress}
+
+
+def save_youtube_upload_session(
+    publish_id: str, payload: WorkerPublishSessionRequest
+) -> dict[str, Any]:
+    if not payload.session_url.startswith("https://www.googleapis.com/upload/youtube/"):
+        raise HTTPException(status_code=422, detail="YouTube upload session URL is not trusted")
+    encrypted = encrypt_secret(payload.session_url)
+    now = utc_now()
+    with connect_db() as db:
+        result = db.execute(
+            """
+            UPDATE publish_requests SET upload_session_encrypted=?, updated_at=?
+             WHERE id=? AND platform='youtube_shorts' AND status='uploading'
+               AND claimed_by=? AND lease_expires_at>?
+            """,
+            (encrypted, now, publish_id, payload.worker_id, now),
+        )
+        if result.rowcount != 1:
+            raise HTTPException(status_code=409, detail="YouTube upload is no longer leased to this worker")
+    return {"id": publish_id, "session_saved": True}
+
+
+def mark_youtube_uploaded(
+    publish_id: str, payload: WorkerPublishUploadedRequest
+) -> dict[str, Any]:
+    now = utc_now()
+    with connect_db() as db:
+        row = db.execute(
+            """
+            SELECT * FROM publish_requests
+             WHERE id=? AND platform='youtube_shorts' AND status='uploading'
+               AND claimed_by=? AND lease_expires_at>?
+            """,
+            (publish_id, payload.worker_id, now),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=409, detail="YouTube upload is no longer leased to this worker")
+        provider_url = "https://www.youtube.com/watch?v=" + payload.video_id
+        db.execute(
+            """
+            UPDATE publish_requests
+               SET status='processing', progress=99, message='Uploaded to YouTube; waiting for video processing',
+                   provider_video_id=?, provider_url=?, provider_processing_status='processing',
+                   upload_session_encrypted=NULL, claimed_by=NULL, lease_expires_at=NULL,
+                   updated_at=?
+             WHERE id=? AND claimed_by=?
+            """,
+            (payload.video_id, provider_url, now, publish_id, payload.worker_id),
+        )
+    return {"id": publish_id, "status": "processing", "video_url": provider_url}
+
+
+def update_youtube_processing_status(
+    publish_id: str, payload: WorkerPublishStatusRequest
+) -> dict[str, Any]:
+    now = utc_now()
+    if payload.processing_status == "succeeded":
+        status = "completed"
+        message = "YouTube finished processing the Short"
+        error = None
+        completed_at = now
+        progress = 100
+    elif payload.processing_status in {"failed", "terminated"}:
+        status = "failed"
+        message = "YouTube could not process this video"
+        error = payload.message[:500]
+        completed_at = None
+        progress = 99
+    else:
+        status = "processing"
+        message = payload.message[:500]
+        error = None
+        completed_at = None
+        progress = 99
+    with connect_db() as db:
+        result = db.execute(
+            """
+            UPDATE publish_requests
+               SET status=?, progress=?, message=?, error=?,
+                   provider_processing_status=?, lease_expires_at=NULL,
+                   claimed_by=NULL, completed_at=?, updated_at=?
+             WHERE id=? AND platform='youtube_shorts' AND status='processing'
+               AND claimed_by=? AND lease_expires_at>?
+            """,
+            (status, progress, message, error, payload.processing_status,
+             completed_at, now, publish_id, payload.worker_id, now),
+        )
+        if result.rowcount != 1:
+            raise HTTPException(status_code=409, detail="YouTube processing check lease is no longer valid")
+    return {"id": publish_id, "status": status, "message": message}
+
+
+def fail_youtube_publish(
+    publish_id: str, payload: WorkerPublishFailureRequest
+) -> dict[str, Any]:
+    now = utc_now()
+    with connect_db() as db:
+        result = db.execute(
+            """
+            UPDATE publish_requests
+               SET status='failed', error=?, message='YouTube upload failed',
+                   lease_expires_at=NULL, claimed_by=NULL, updated_at=?
+             WHERE id=? AND platform='youtube_shorts'
+               AND status IN ('uploading','processing') AND claimed_by=?
+               AND lease_expires_at>?
+            """,
+            (payload.error[:500], now, publish_id, payload.worker_id, now),
+        )
+        if result.rowcount != 1:
+            raise HTTPException(status_code=409, detail="YouTube publish request is no longer leased to this worker")
+    return {"id": publish_id, "status": "failed"}
+
+
 def read_settings(db: sqlite3.Connection) -> dict[str, Any]:
     rows = db.execute("SELECT key, value_json FROM settings").fetchall()
     result = {row["key"]: json.loads(row["value_json"]) for row in rows}
@@ -1103,6 +1540,13 @@ def read_settings(db: sqlite3.Connection) -> dict[str, Any]:
     result["openrouter_model"] = OPENROUTER_MODEL
     result["jarvis_webhook_configured"] = jarvis_webhook_configured()
     result["rendering_enabled"] = RENDERING_ENABLED
+    account = db.execute(
+        "SELECT account_label, connected_at FROM platform_accounts WHERE platform='youtube_shorts'"
+    ).fetchone()
+    result["youtube_connected"] = account is not None
+    result["youtube_account_label"] = account["account_label"] if account else ""
+    result["youtube_oauth_configured"] = youtube_oauth_configured()
+    result["publishing_encryption_configured"] = publishing_encryption_configured()
     return result
 
 
@@ -1368,8 +1812,45 @@ def list_archive(limit: int = 50, offset: int = 0, q: str = "") -> dict[str, Any
             item = serialize_render(row)
             item["source_name"] = PurePosixPath(str(row["source_path"]).replace("\\", "/")).name
             item["output_file"] = (item.get("output_manifest") or {}).get("output_file")
+            item["publishing"] = [
+                dict(publish)
+                for publish in db.execute(
+                    "SELECT id, platform, status, progress, message, provider_url, error, created_at, updated_at, completed_at "
+                    "FROM publish_requests WHERE render_id=? ORDER BY created_at DESC",
+                    (row["id"],),
+                ).fetchall()
+            ]
             items.append(item)
         return {"items": items, "total": total, "limit": limit, "offset": offset}
+
+
+@app.post("/api/archive/{render_id}/publish")
+def queue_archive_publish(render_id: str, payload: PublishRequestPayload) -> dict[str, Any]:
+    now = utc_now()
+    with connect_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        render_row = db.execute(
+            "SELECT * FROM render_requests WHERE id=?",
+            (render_id,),
+        ).fetchone()
+        if not render_row:
+            raise HTTPException(status_code=404, detail="Export not found")
+        job_row = db.execute(
+            "SELECT * FROM jobs WHERE id=?",
+            (render_row["job_id"],),
+        ).fetchone()
+        if not job_row:
+            raise HTTPException(status_code=404, detail="Source recording not found")
+        manifest = json.loads(render_row["output_manifest_json"] or "{}")
+        queued = _queue_youtube_upload(db, render_row, job_row, manifest, now=now)
+        return {
+            "publish": {
+                "id": queued["id"],
+                "platform": queued["platform"],
+                "status": queued["status"],
+                "message": queued["message"],
+            }
+        }
 
 
 @app.get("/api/music")
@@ -1391,6 +1872,137 @@ def get_music_preview(track_id: str):
     if not row or not row["preview_ready"] or not preview_path.is_file():
         raise HTTPException(status_code=404, detail="Music preview is not available")
     return FileResponse(preview_path, media_type="audio/mpeg", headers={"Content-Disposition": "inline"})
+
+
+@app.get("/api/integrations/youtube/connect")
+def start_youtube_oauth() -> RedirectResponse:
+    if not youtube_oauth_configured():
+        raise HTTPException(
+            status_code=503,
+            detail="Configure PLAYFRAME_YOUTUBE_CLIENT_ID, PLAYFRAME_YOUTUBE_CLIENT_SECRET, and PLAYFRAME_YOUTUBE_REDIRECT_URI first.",
+        )
+    if not publishing_encryption_configured():
+        raise HTTPException(
+            status_code=503,
+            detail="Configure PLAYFRAME_OAUTH_ENCRYPTION_KEY before connecting YouTube.",
+        )
+    state = secrets.token_urlsafe(40)
+    verifier = secrets.token_urlsafe(64)[:96]
+    challenge = base64.urlsafe_b64encode(
+        hashlib.sha256(verifier.encode("ascii")).digest()
+    ).rstrip(b"=").decode("ascii")
+    now_dt = datetime.now(timezone.utc)
+    now = now_dt.isoformat()
+    expires = (now_dt + timedelta(minutes=10)).isoformat()
+    with connect_db() as db:
+        db.execute("DELETE FROM publishing_oauth_states WHERE expires_at<=?", (now,))
+        db.execute(
+            """
+            INSERT INTO publishing_oauth_states(state_hash, platform, code_verifier, created_at, expires_at)
+            VALUES (?, 'youtube_shorts', ?, ?, ?)
+            """,
+            (hashlib.sha256(state.encode("utf-8")).hexdigest(), verifier, now, expires),
+        )
+    params = {
+        "client_id": os.getenv("PLAYFRAME_YOUTUBE_CLIENT_ID", "").strip(),
+        "redirect_uri": os.getenv("PLAYFRAME_YOUTUBE_REDIRECT_URI", "").strip(),
+        "response_type": "code",
+        "scope": "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly",
+        "access_type": "offline",
+        "prompt": "consent",
+        "include_granted_scopes": "true",
+        "state": state,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+    }
+    return RedirectResponse(
+        "https://accounts.google.com/o/oauth2/v2/auth?" + urlencode(params),
+        status_code=302,
+    )
+
+
+@app.get("/api/integrations/youtube/callback")
+def finish_youtube_oauth(request: Request) -> RedirectResponse:
+    state = request.query_params.get("state", "")
+    code = request.query_params.get("code", "")
+    if not state or not code:
+        return RedirectResponse("/?youtube_error=authorization_cancelled", status_code=303)
+    now = utc_now()
+    state_hash = hashlib.sha256(state.encode("utf-8")).hexdigest()
+    with connect_db() as db:
+        saved = db.execute(
+            """
+            SELECT * FROM publishing_oauth_states
+             WHERE state_hash=? AND platform='youtube_shorts' AND expires_at>?
+            """,
+            (state_hash, now),
+        ).fetchone()
+        if not saved:
+            return RedirectResponse("/?youtube_error=invalid_or_expired_state", status_code=303)
+        db.execute("DELETE FROM publishing_oauth_states WHERE state_hash=?", (state_hash,))
+        existing = db.execute(
+            "SELECT refresh_token_encrypted FROM platform_accounts WHERE platform='youtube_shorts'"
+        ).fetchone()
+    try:
+        tokens = exchange_google_code(
+            code=code,
+            code_verifier=saved["code_verifier"],
+            client_id=os.getenv("PLAYFRAME_YOUTUBE_CLIENT_ID", "").strip(),
+            client_secret=os.getenv("PLAYFRAME_YOUTUBE_CLIENT_SECRET", "").strip(),
+            redirect_uri=os.getenv("PLAYFRAME_YOUTUBE_REDIRECT_URI", "").strip(),
+        )
+        refresh_token = str(tokens.get("refresh_token") or "")
+        if not refresh_token and existing:
+            refresh_token = decrypt_secret(existing["refresh_token_encrypted"])
+        if not refresh_token:
+            raise PublishingProviderError(
+                "Google did not return a refresh token. Reconnect and approve offline access."
+            )
+        access_token = str(tokens.get("access_token") or "")
+        if not access_token:
+            raise PublishingProviderError("Google did not return an access token")
+        account_label = get_google_channel_title(access_token)
+        encrypted_refresh = encrypt_secret(refresh_token)
+        scopes = str(tokens.get("scope") or "")
+        with connect_db() as db:
+            db.execute(
+                """
+                INSERT INTO platform_accounts(
+                    platform, account_label, refresh_token_encrypted, scopes, connected_at, updated_at
+                ) VALUES ('youtube_shorts', ?, ?, ?, ?, ?)
+                ON CONFLICT(platform) DO UPDATE SET
+                    account_label=excluded.account_label,
+                    refresh_token_encrypted=excluded.refresh_token_encrypted,
+                    scopes=excluded.scopes,
+                    updated_at=excluded.updated_at
+                """,
+                (account_label, encrypted_refresh, scopes, now, now),
+            )
+        return RedirectResponse("/?youtube_connected=1", status_code=303)
+    except (PublishingConfigurationError, PublishingProviderError, ValueError) as exc:
+        LOG.warning("YouTube account connection failed: %s", exc)
+        return RedirectResponse("/?youtube_error=connection_failed", status_code=303)
+
+
+@app.post("/api/integrations/youtube/disconnect")
+def disconnect_youtube() -> dict[str, str]:
+    with connect_db() as db:
+        db.execute("DELETE FROM platform_accounts WHERE platform='youtube_shorts'")
+        db.execute(
+            "UPDATE settings SET value_json='false' WHERE key='youtube_auto_upload'"
+        )
+        db.execute(
+            """
+            UPDATE publish_requests
+               SET status='failed', error='YouTube account was disconnected',
+                   message='Reconnect YouTube before retrying this upload',
+                   upload_session_encrypted=NULL,
+                   claimed_by=NULL, lease_expires_at=NULL, updated_at=?
+             WHERE platform='youtube_shorts' AND status IN ('queued','uploading','processing')
+            """,
+            (utc_now(),),
+        )
+    return {"status": "disconnected"}
 
 
 @app.get("/api/settings")
@@ -2867,6 +3479,17 @@ def finalize_render_output(render_id: str, payload: WorkerRenderFinalizeRequest)
                     "UPDATE jobs SET autonomous_status='completed', autonomous_error=NULL, message='Autonomous export verified and saved to shared output', updated_at=? WHERE id=?",
                     (now, row["job_id"]),
                 )
+            publish_settings = read_settings(db)
+            if publish_settings.get("youtube_auto_upload") and publish_settings.get("youtube_connected"):
+                publish_job = db.execute("SELECT * FROM jobs WHERE id=?", (row["job_id"],)).fetchone()
+                publish_manifest = json.loads(row["output_manifest_json"] or "{}")
+                completed_publish_render = db.execute(
+                    "SELECT * FROM render_requests WHERE id=?", (render_id,)
+                ).fetchone()
+                if publish_job and completed_publish_render:
+                    _queue_youtube_upload(
+                        db, completed_publish_render, publish_job, publish_manifest, now=now
+                    )
             completed_preview_ids = [
                 preview["id"]
                 for preview in db.execute(
@@ -2979,6 +3602,46 @@ def report_render_finalized(render_id: str, payload: WorkerRenderFinalizeRequest
 @app.post("/api/renders/{render_id}/fail", dependencies=[Depends(require_worker)])
 def report_render_failure(render_id: str, payload: WorkerRenderFailureRequest) -> dict[str, Any]:
     return fail_render_request(render_id, payload)
+
+
+@app.post("/api/publishing/claim", dependencies=[Depends(require_worker)])
+def claim_publishing(payload: WorkerPublishClaimRequest) -> dict[str, Any]:
+    return {"publish": claim_next_youtube_publish(payload)}
+
+
+@app.post("/api/publishing/{publish_id}/progress", dependencies=[Depends(require_worker)])
+def report_publishing_progress(
+    publish_id: str, payload: WorkerPublishProgressRequest
+) -> dict[str, Any]:
+    return update_youtube_publish_progress(publish_id, payload)
+
+
+@app.post("/api/publishing/{publish_id}/session", dependencies=[Depends(require_worker)])
+def report_publishing_session(
+    publish_id: str, payload: WorkerPublishSessionRequest
+) -> dict[str, Any]:
+    return save_youtube_upload_session(publish_id, payload)
+
+
+@app.post("/api/publishing/{publish_id}/uploaded", dependencies=[Depends(require_worker)])
+def report_publishing_uploaded(
+    publish_id: str, payload: WorkerPublishUploadedRequest
+) -> dict[str, Any]:
+    return mark_youtube_uploaded(publish_id, payload)
+
+
+@app.post("/api/publishing/{publish_id}/status", dependencies=[Depends(require_worker)])
+def report_publishing_status(
+    publish_id: str, payload: WorkerPublishStatusRequest
+) -> dict[str, Any]:
+    return update_youtube_processing_status(publish_id, payload)
+
+
+@app.post("/api/publishing/{publish_id}/fail", dependencies=[Depends(require_worker)])
+def report_publishing_failure(
+    publish_id: str, payload: WorkerPublishFailureRequest
+) -> dict[str, Any]:
+    return fail_youtube_publish(publish_id, payload)
 
 
 @app.post("/api/music/catalog", dependencies=[Depends(require_worker)])
@@ -3103,6 +3766,13 @@ def update_settings(payload: SettingsUpdate) -> dict[str, Any]:
         valid = {"tiktok", "youtube_shorts"}
         if not values["output_profiles"] or not set(values["output_profiles"]).issubset(valid):
             raise HTTPException(status_code=422, detail="Choose TikTok and/or YouTube Shorts")
+    if values.get("youtube_auto_upload") is True:
+        with connect_db() as db:
+            connected = db.execute(
+                "SELECT 1 FROM platform_accounts WHERE platform='youtube_shorts'"
+            ).fetchone()
+        if not connected:
+            raise HTTPException(status_code=409, detail="Connect a YouTube channel before enabling automatic uploads")
     for key, label in (
         ("raw_folder", "Raw footage directory"),
         ("output_folder", "Finished exports directory"),
