@@ -43,6 +43,7 @@ MAX_RENDER_BYTES = 2 * 1024 * 1024 * 1024
 DEFAULT_SETTINGS: dict[str, Any] = {
     "raw_folder": RAW_FOLDER,
     "output_folder": OUTPUT_FOLDER,
+    "default_game_profile": "auto",
     "target_duration": "60",
     "render_quality": "1080x1920",
     "max_parallel_jobs": 1,
@@ -678,6 +679,7 @@ class JobProgressUpdate(BaseModel):
 class SettingsUpdate(BaseModel):
     raw_folder: str | None = None
     output_folder: str | None = None
+    default_game_profile: Literal["auto", "mlbb", "codm", "world_war_z", "left_4_dead_2", "generic"] | None = None
     target_duration: str | None = None
     render_quality: str | None = None
     max_parallel_jobs: int | None = Field(default=None, ge=1, le=1)
@@ -3177,6 +3179,11 @@ def register_job(payload: JobRegistration) -> dict[str, Any]:
     fingerprint = hashlib.sha256(fingerprint_input.encode("utf-8")).hexdigest()
     now = utc_now()
     with connect_db() as db:
+        selected_game_profile = payload.game_profile.strip().lower()
+        if selected_game_profile == "auto":
+            configured_profile = read_settings(db).get("default_game_profile", "auto")
+            if configured_profile != "auto":
+                selected_game_profile = configured_profile
         existing = db.execute(
             "SELECT * FROM jobs WHERE source_fingerprint = ?", (fingerprint,)
         ).fetchone()
@@ -3197,7 +3204,7 @@ def register_job(payload: JobRegistration) -> dict[str, Any]:
                 payload.size_bytes,
                 payload.modified_ns,
                 fingerprint,
-                payload.game_profile,
+                selected_game_profile,
                 now,
                 now,
             ),
