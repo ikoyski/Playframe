@@ -25,9 +25,24 @@ class ProductionSettingsTests(unittest.TestCase):
         with main.connect_db() as db:
             settings = main.read_settings(db)
         self.assertEqual(settings["production_mode"], "assisted")
+        self.assertEqual(settings["default_game_profile"], "auto")
         self.assertTrue(settings["music_enabled"])
         self.assertEqual(settings["music_library_folder"], "/mnt/shared-pve/gameplay-channel/music")
         self.assertEqual(settings["music_selection_count"], 3)
+
+    def test_default_game_profile_is_applied_to_new_auto_registered_recordings(self):
+        main.update_settings(main.SettingsUpdate(default_game_profile="codm"))
+        registered = main.register_job(main.JobRegistration(
+            source_path="codm/session.mp4",
+            size_bytes=4096,
+            modified_ns=987654321,
+            game_profile="auto",
+        ))
+        self.assertEqual(registered["job"]["game_profile"], "codm")
+
+    def test_invalid_default_game_profile_is_rejected(self):
+        with self.assertRaises(ValueError):
+            main.SettingsUpdate(default_game_profile="unregistered_game")
 
     def test_empty_storage_paths_migrate_from_server_environment_defaults(self):
         with main.connect_db() as db:
