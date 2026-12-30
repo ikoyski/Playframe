@@ -18,9 +18,9 @@ from .game_profiles.detector import (
     extract_events_from_text, extract_profile_events, normalize_ocr_text, resolve_game_profile,
 )
 from .game_profiles.registry import get_game_profile
-from .pov_evaluator import evaluate_candidate_pov
+from .multimodal_evaluator import evaluate_candidate_intelligence
 
-ANALYZER_VERSION = "0.3.0"
+ANALYZER_VERSION = "0.4.0"
 DEFAULT_SAMPLE_INTERVAL_SECONDS = 3.0
 MAX_SAMPLED_FRAMES = 360
 MAX_CANDIDATES = 30
@@ -439,7 +439,7 @@ def analyze_video(
             duration, ocr_events, scene_changes, audio_peaks, game_profile=resolved_profile
         )
     
-        pov_summary = evaluate_candidate_pov(candidates, frames, interval, progress=reporter)
+        pov_summary = evaluate_candidate_intelligence(candidates, frames, interval, progress=reporter)
     reporter(96, "Preparing structured highlight candidate timeline")
     if pov_summary.get("status") == "not_configured":
         warnings.append(
@@ -448,6 +448,12 @@ def analyze_video(
     elif pov_summary.get("status") == "unavailable":
         warnings.append(
             "Local POV vision was unavailable; candidates remain unverified and autonomous planning will exclude them."
+        )
+
+    ocr_intelligence = pov_summary.get("ocr_intelligence", {})
+    if isinstance(ocr_intelligence, dict) and ocr_intelligence.get("status") == "unavailable":
+        warnings.append(
+            "GLM-OCR enrichment was unavailable; the existing Tesseract OCR discovery results were retained."
         )
 
     return {
