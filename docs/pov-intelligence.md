@@ -10,11 +10,11 @@ This milestone adds a local vision review to each detected candidate. The vision
 
 1. The existing worker probes the source and samples frames locally.
 2. OCR, audio activity and nearby scene changes continue to create candidate windows.
-3. For each candidate, the worker selects up to five sampled frames in chronological order.
-4. The worker sends those frames to the configured local Ollama vision endpoint. It does not send frames to OpenRouter.
-5. The vision model classifies what the main playable scene shows and returns a bounded POV assessment.
-6. Candidate reports store the classification, verdict, score, confidence, explanation and visible evidence.
-7. The dashboard shows both the original event-signal confidence and the separate POV assessment.
+3. For each candidate, the worker selects up to five chronological frames for POV assessment and the sampled frame nearest the candidate peak for OCR enrichment.
+4. The worker sends the two model requests concurrently to the configured local Ollama service: GLM-OCR reads the peak-near frame, while MiniCPM-V assesses the candidate frames. Neither sends footage through OpenRouter.
+5. GLM-OCR returns supplemental text evidence; MiniCPM-V classifies the main playable scene and returns a bounded POV assessment.
+6. The worker merges the independent results into each candidate. OCR text never changes the POV verdict or qualifies a candidate.
+7. The dashboard shows original event-signal confidence, the POV assessment and the separate GLM-OCR text.
 
 The original recording remains on the worker. Only compact candidate metadata is sent to OpenRouter for creative planning.
 
@@ -53,21 +53,26 @@ The model returns component scores from 0 to 100; the worker calculates the weig
 Set these variables in the worker's private runtime configuration, not in Git:
 
     PLAYFRAME_POV_VISION_URL=http://host.docker.internal:11434/api/generate
-    PLAYFRAME_POV_VISION_MODEL=minicpm-v4.6
+    PLAYFRAME_POV_VISION_MODEL=openbmb/minicpm-v4.7:1b
     PLAYFRAME_POV_MAX_CANDIDATES=12
     PLAYFRAME_POV_VISION_TIMEOUT_SECONDS=60
+    PLAYFRAME_OCR_VISION_URL=http://host.docker.internal:11434/api/generate
+    PLAYFRAME_OCR_VISION_MODEL=glm-ocr:q8_0
+    PLAYFRAME_OCR_VISION_MAX_CANDIDATES=12
+    PLAYFRAME_OCR_VISION_TIMEOUT_SECONDS=60
 
-The URL above is an example for a worker container that can reach the laptop's Ollama service through host.docker.internal. Use the endpoint that is reachable from the actual worker container. The model value must exactly match an installed Ollama vision-capable model; change the example if the installed model has a different tag.
+Both URLs may point to the same trusted local Ollama `/api/generate` endpoint. If `PLAYFRAME_OCR_VISION_URL` is omitted, the OCR evaluator reuses `PLAYFRAME_POV_VISION_URL`. GLM-OCR enrichment remains disabled unless `PLAYFRAME_OCR_VISION_MODEL` is set. Set the exact tags installed on the laptop; the tested tags are documented in [Laptop inference models](local-models.md).
 
-The worker sends images only to the configured endpoint. Configure a trusted local Ollama service; do not point this setting at a hosted inference API if the footage is intended to remain local. If the endpoint/model is unset or unavailable, candidates are marked unverified. Assisted review remains available, while autonomous planning is blocked from using those candidates.
+The worker sends images only to the configured local endpoint. Do not point either setting at a hosted inference API if the footage is intended to remain local. If the POV endpoint/model is unset or unavailable, candidates remain unverified and autonomous planning cannot use them. If GLM-OCR is unavailable, the existing Tesseract discovery results are retained and POV assessment continues independently.
 
-PLAYFRAME_POV_MAX_CANDIDATES is clamped to 1–30. The default of 12 limits inference work per recording; candidates outside the limit remain unverified. PLAYFRAME_POV_VISION_TIMEOUT_SECONDS is clamped to 10–240 seconds.
+`PLAYFRAME_POV_MAX_CANDIDATES` and `PLAYFRAME_OCR_VISION_MAX_CANDIDATES` are each clamped to 1–30, with defaults of 12. POV and OCR timeouts are clamped to 10–240 seconds.
 
 ## Current limitations
 
 - Candidate discovery in this milestone is still anchored by existing OCR and audio events. It validates whether those moments are relevant to the recorded POV; it does not yet independently discover every interesting POV moment that has no HUD or audio cue.
 - The evaluator uses the analyzer's existing sparse frame samples (normally one frame every three seconds), so very brief action may be missed.
-- The prompt instructs the vision model to ignore the minimap, kill feed and global event banners, but it does not perform a game-specific pixel crop or guarantee perfect HUD separation.
+- The prompt instructs the POV model to ignore the minimap, kill feed and global event banners, but it does not perform a game-specific pixel crop or guarantee perfect HUD separation.
+- GLM-OCR enriches only candidates already discovered by the Tesseract/audio stage, using one peak-near frame per candidate. It does not scan every frame, independently discover events, or determine which portrait belongs to each side of a kill notification.
 - relevant_observation is intentionally not auto-qualified because the player's participation may be unclear.
 - Model quality varies. Review explanations and source previews, especially while calibrating the local model and thresholds.
 
@@ -76,6 +81,7 @@ PLAYFRAME_POV_MAX_CANDIDATES is clamped to 1–30. The default of 12 limits infe
 Use recordings containing both a global event and unrelated POV footage, plus recordings where the player participates in action without a large announcer cue.
 
 - A Savage/Maniac banner while the hero is walking elsewhere should be classified as unrelated_global_event or inactive_traversal and rejected when the model is confident.
+- A Balmond POV using a skill against a jungle monster while allied Claude kills enemy Hanabi should be assessed as Balmond's local jungle combat; the separate global kill must not be attributed to Balmond.
 - A visible player-hero engagement should be classified as direct_combat.
 - An ally fighting at the edge of the scene while the camera-following player hero is only walking must not qualify as direct_combat.
 - A visible, meaningful pursuit, escape, ambush setup or objective engagement may be relevant_setup.
