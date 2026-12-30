@@ -149,7 +149,7 @@
     .candidate-score{color:var(--green)}
     .candidate-card h3{margin:9px 0 4px;font-size:12px;font-weight:750}
     .candidate-source{color:var(--dim);font:9px var(--mono);overflow-wrap:anywhere}
-    .candidate-meta{margin-top:8px;color:var(--muted);font:9px var(--mono);line-height:1.6}
+    .candidate-meta{margin-top:8px;color:var(--muted);font:9px var(--mono);line-height:1.6}.pov-result{display:block;margin-top:7px;padding-top:6px;border-top:1px solid var(--line-soft);font:9px var(--mono);line-height:1.55}.pov-result.qualified{color:var(--green)}.pov-result.rejected{color:var(--red)}.pov-result.unverified{color:var(--orange)}.pov-rationale{display:block;margin-top:3px;color:var(--muted);white-space:normal}.pov-breakdown{display:block;margin-top:4px;color:var(--muted);font:8px var(--mono);white-space:normal}.ocr-result{display:block;margin-top:6px;padding-top:6px;border-top:1px solid var(--line-soft);color:var(--muted);font:8px var(--mono);line-height:1.55;white-space:normal;overflow-wrap:anywhere}.ocr-result strong{color:var(--dim);letter-spacing:.08em}
     .candidate-empty{grid-column:1/-1;padding:24px;text-align:center;color:var(--muted);font-size:11px}
     .creative-panel{margin-top:18px}
     .creative-plan-list{display:grid;gap:12px;padding:16px}
@@ -380,7 +380,7 @@
 
       <section class="panel analysis-panel" data-app-view="dashboard">
         <div class="panel-head">
-          <div><p class="panel-kicker">Local intelligence / candidate review</p><h2>Highlight candidates</h2><p class="panel-description">Timestamped suggestions from OCR, scene changes and audio activity. Candidates require review before editing.</p></div>
+          <div><p class="panel-kicker">Local intelligence / candidate review</p><h2>Highlight candidates</h2><p class="panel-description">POV-aware checks separate visible player action from global HUD/audio events. Unverified candidates remain review-only.</p></div>
           <div class="panel-head-actions">
             <span class="count-tag" id="candidate-count">0 CANDIDATES</span>
             <button class="section-toggle" type="button" data-section-toggle="candidates" aria-controls="candidate-timeline" aria-expanded="true">Hide ▴</button>
@@ -829,11 +829,40 @@
       $("candidate-timeline").innerHTML = entries.slice(0, 24).map(({source, candidate}) => {
         const score = Math.round(Math.max(0, Math.min(1, Number(candidate.confidence) || 0)) * 100);
         const evidence = Array.isArray(candidate.evidence_types) ? candidate.evidence_types.join(" · ") : "heuristic";
+        const pov = candidate.pov_assessment || {};
+        const verdict = String(pov.verdict || "unverified");
+        const povClass = verdict === "qualified" ? "qualified" : verdict === "reject" ? "rejected" : "unverified";
+        const povLabel = verdict === "qualified" ? "POV QUALIFIED" : verdict === "reject" ? "POV REJECTED" : "POV UNVERIFIED";
+        const povScore = pov.score === null || pov.score === undefined || !Number.isFinite(Number(pov.score)) ? "—" : Math.round(Number(pov.score));
+        const povDetail = String(pov.classification || "not evaluated").replaceAll("_", " ");
+        const componentLabels = {
+          player_action: "Action",
+          enemy_interaction: "Engagement",
+          visible_outcome: "Outcome",
+          gameplay_context: "Context",
+          continuity: "Continuity"
+        };
+        const breakdown = pov.score_breakdown && typeof pov.score_breakdown === "object"
+          ? Object.entries(componentLabels)
+              .filter(([key]) => Number.isFinite(Number(pov.score_breakdown[key])))
+              .map(([key, label]) => label + " " + Math.round(Number(pov.score_breakdown[key])))
+          : [];
+        const breakdownMarkup = breakdown.length
+          ? '<span class="pov-breakdown">' + esc(breakdown.join(" · ")) + '</span>'
+          : "";
+        const ocr = candidate.ocr_intelligence || {};
+        const ocrText = String(ocr.text || "").trim();
+        const ocrMarkup = ocrText
+          ? '<span class="ocr-result"><strong>GLM-OCR</strong> · ' + esc(ocrText.slice(0, 360)) + '</span>'
+          : "";
         return '<article class="candidate-card">' +
-          '<div class="candidate-top"><span>' + esc(candidate.candidate_id || "Candidate") + ' · ' + esc(formatTimecode(candidate.start_seconds)) + '–' + esc(formatTimecode(candidate.end_seconds)) + '</span><span class="candidate-score">' + score + '%</span></div>' +
+          '<div class="candidate-top"><span>' + esc(candidate.candidate_id || "Candidate") + ' · ' + esc(formatTimecode(candidate.start_seconds)) + '–' + esc(formatTimecode(candidate.end_seconds)) + '</span><span class="candidate-score">' + score + '% signal</span></div>' +
           '<h3>' + esc(candidate.title || "Gameplay moment") + '</h3>' +
           '<div class="candidate-source">' + esc(source) + '</div>' +
-          '<div class="candidate-meta">Peak ' + esc(formatTimecode(candidate.peak_seconds)) + '<br>' + esc(evidence) + '</div>' +
+          '<div class="candidate-meta">Peak ' + esc(formatTimecode(candidate.peak_seconds)) + '<br>' + esc(evidence) +
+          '<span class="pov-result ' + povClass + '">' + povLabel + ' · ' + povScore + '/100 · ' + esc(povDetail) +
+          '<span class="pov-rationale">' + esc(pov.rationale || "Local POV vision assessment has not been completed.") + '</span>' +
+          breakdownMarkup + '</span>' + ocrMarkup + '</div>' +
           '</article>';
       }).join("");
     }

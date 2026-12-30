@@ -18,8 +18,9 @@ from .game_profiles.detector import (
     extract_events_from_text, extract_profile_events, normalize_ocr_text, resolve_game_profile,
 )
 from .game_profiles.registry import get_game_profile
+from .multimodal_evaluator import evaluate_candidate_intelligence
 
-ANALYZER_VERSION = "0.2.0"
+ANALYZER_VERSION = "0.4.0"
 DEFAULT_SAMPLE_INTERVAL_SECONDS = 3.0
 MAX_SAMPLED_FRAMES = 360
 MAX_CANDIDATES = 30
@@ -422,22 +423,39 @@ def analyze_video(
             media_path, duration, metadata.get("audio") is not None, reporter
         )
 
-    requested_profile = (game_profile or "auto").strip().lower()
-    profile, game_detection = resolve_game_profile(requested_profile, ocr_samples)
-    resolved_profile = profile.profile_id
-    ocr_events = extract_profile_events(ocr_samples, profile)
-    if game_detection.get("method") == "fallback":
-        warnings.append(f"Unknown game profile '{requested_profile}'; using generic analysis")
-    elif game_detection.get("method") == "auto" and resolved_profile == "generic":
+        requested_profile = (game_profile or "auto").strip().lower()
+        profile, game_detection = resolve_game_profile(requested_profile, ocr_samples)
+        resolved_profile = profile.profile_id
+        ocr_events = extract_profile_events(ocr_samples, profile)
+        if game_detection.get("method") == "fallback":
+            warnings.append(f"Unknown game profile '{requested_profile}'; using generic analysis")
+        elif game_detection.get("method") == "auto" and resolved_profile == "generic":
+            warnings.append(
+                "Game auto-detection was inconclusive; generic activity analysis was selected. "
+                "Choose a game profile explicitly when the title is known."
+            )
+    
+        candidates = build_candidates(
+            duration, ocr_events, scene_changes, audio_peaks, game_profile=resolved_profile
+        )
+    
+        pov_summary = evaluate_candidate_intelligence(candidates, frames, interval, progress=reporter)
+    reporter(96, "Preparing structured highlight candidate timeline")
+    if pov_summary.get("status") == "not_configured":
         warnings.append(
-            "Game auto-detection was inconclusive; generic activity analysis was selected. "
-            "Choose a game profile explicitly when the title is known."
+            "Local POV vision is not configured; candidates remain unverified and autonomous planning will exclude them."
+        )
+    elif pov_summary.get("status") == "unavailable":
+        warnings.append(
+            "Local POV vision was unavailable; candidates remain unverified and autonomous planning will exclude them."
         )
 
-    candidates = build_candidates(
-        duration, ocr_events, scene_changes, audio_peaks, game_profile=resolved_profile
-    )
-    reporter(96, "Preparing structured highlight candidate timeline")
+    ocr_intelligence = pov_summary.get("ocr_intelligence", {})
+    if isinstance(ocr_intelligence, dict) and ocr_intelligence.get("status") == "unavailable":
+        warnings.append(
+            "GLM-OCR enrichment was unavailable; the existing Tesseract OCR discovery results were retained."
+        )
+
     return {
         "schema_version": 1,
         "engine_version": ANALYZER_VERSION,
@@ -466,12 +484,15 @@ def analyze_video(
         # Retain this legacy field for older dashboards/report consumers.
         "mlbb_ocr_events": ocr_events if resolved_profile == "mlbb" else [],
         "candidate_count": len(candidates),
+        "pov_intelligence": pov_summary,
         "candidates": candidates,
         "warnings": warnings,
         "review_required": True,
         "notes": [
             "Candidates are heuristic suggestions, not automatically approved edits.",
             "OCR labels can be missed or misread; inspect source footage before rendering.",
-            "No frames, audio, or source media are uploaded to an AI provider in this milestone.",
+            "POV evaluation, when configured, sends selected sampled frames only to the configured local Ollama vision endpoint; frames are not sent to OpenRouter.",
+            "Global HUD and audio events are triggers, not proof that the recorded player participated.",
+            "No raw source media is uploaded to an AI provider.",
         ],
     }

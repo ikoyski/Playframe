@@ -29,7 +29,7 @@ Playframe now uses a modular profile registry with a shared game-agnostic analys
 
 Profiles contribute event vocabularies, highlight priorities, caption guidance and hashtag direction to the same analyzer and Creative Director. The Studio setting **Default game profile for new recordings** supports conservative OCR-based auto-identification or an explicit profile selection. Auto-identification currently requires visible game branding or an unambiguous title abbreviation in sampled OCR; when it cannot identify the title, Playframe safely falls back to Generic. This is not a trained visual game classifier, and OCR-derived events are evidence candidates rather than guaranteed detections.
 
-See [docs/game-profiles.md](docs/game-profiles.md) for the profile contract, selection behavior and extension guide.
+See [docs/game-profiles.md](docs/game-profiles.md) for the profile contract, selection behavior and extension guide. See [docs/local-models.md](docs/local-models.md) for the exact laptop-worker Ollama models, their responsibilities and GPU-only validation.
 
 YouTube Shorts publishing is implemented as a distinct pipeline: connect a channel through OAuth, upload verified exports manually from Archive, or enable optional automatic uploads after export verification. Upload sessions are resumable, processing status is tracked in Archive, and new uploads default to Private. TikTok draft delivery remains unavailable pending app eligibility and a watermark-free export variant. See [docs/publishing.md](docs/publishing.md) for setup and operational details.
 ## Local-first media handling
@@ -66,4 +66,4 @@ Before deploying Studio, explicitly assign a target guest or host, provision per
 
 ## Game footage
 
-The built-in profiles cover Mobile Legends: Bang Bang, Call of Duty: Mobile, World War Z and Left 4 Dead 2, with Generic analysis for other titles. Profile-specific OCR event cues and creative direction are implemented; automatic identity recognition remains conservative and depends on title branding or a clear abbreviation being visible in sampled OCR. See [Game profiles](docs/game-profiles.md) for the current behavior and limitations.
+The built-in profiles cover Mobile Legends: Bang Bang, Call of Duty: Mobile, World War Z and Left 4 Dead 2, with Generic analysis for other titles. Profile-specific OCR event cues and creative direction are implemented; automatic identity recognition remains conservative and depends on title branding or a clear abbreviation being visible in sampled OCR. See [Game profiles](docs/game-profiles.md) for the current behavior and limitations. See [POV-aware footage intelligence](docs/pov-intelligence.md) for local vision evaluation, qualification rules and worker configuration.

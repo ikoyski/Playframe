@@ -1,0 +1,193 @@
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "worker"))
+
+from playframe_worker.pov_evaluator import (
+    evaluate_candidate_pov,
+    normalize_pov_assessment,
+)
+
+
+class FakeVisionResponse:
+    def __init__(self, assessment):
+        self.assessment = assessment
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        return {"response": json.dumps(self.assessment)}
+
+
+class PovEvaluatorTests(unittest.TestCase):
+    def test_unrelated_global_event_is_rejected_when_confident(self):
+        result = normalize_pov_assessment({
+            "classification": "unrelated_global_event",
+            "pov_score": 82,
+            "confidence": 0.94,
+            "rationale": "A global kill banner appears while the visible hero walks elsewhere.",
+            "visible_evidence": ["The hero is traversing an empty lane"],
+        })
+
+        self.assertEqual(result["verdict"], "reject")
+        self.assertEqual(result["score"], 20)
+        self.assertEqual(result["classification"], "unrelated_global_event")
+
+    def test_direct_combat_is_qualified_when_confident(self):
+        result = normalize_pov_assessment({
+            "classification": "direct_combat",
+            "pov_score": 91,
+            "confidence": 0.91,
+            "rationale": "The POV hero visibly attacks an enemy hero.",
+            "visible_evidence": ["The player's hero uses an ability against an enemy"],
+        })
+
+        self.assertEqual(result["verdict"], "qualified")
+        self.assertEqual(result["score"], 91)
+
+    def test_pov_score_uses_deterministic_weighted_components(self):
+        result = normalize_pov_assessment({
+            "classification": "direct_combat",
+            "confidence": 0.9,
+            "score_breakdown": {
+                "player_action": 100,
+                "enemy_interaction": 80,
+                "visible_outcome": 60,
+                "gameplay_context": 40,
+                "continuity": 20,
+            },
+            "rationale": "The controlled hero is visibly engaged in combat.",
+        })
+
+        self.assertEqual(result["score"], 74)
+        self.assertEqual(result["verdict"], "qualified")
+        self.assertEqual(result["score_breakdown"]["player_action"], 100)
+        self.assertEqual(result["score_breakdown"]["continuity"], 20)
+
+    def test_low_confidence_classification_requires_review(self):
+        result = normalize_pov_assessment({
+            "classification": "direct_combat",
+            "pov_score": 90,
+            "confidence": 0.48,
+            "rationale": "The images are ambiguous.",
+        })
+
+        self.assertEqual(result["verdict"], "needs_review")
+
+    def test_missing_local_vision_configuration_leaves_candidates_unverified(self):
+        candidate = {
+            "candidate_id": "H001",
+            "confidence": 0.98,
+            "start_seconds": 10.0,
+            "end_seconds": 40.0,
+            "peak_seconds": 22.0,
+        }
+        with patch.dict(os.environ, {
+            "PLAYFRAME_POV_VISION_URL": "",
+            "PLAYFRAME_POV_VISION_MODEL": "",
+        }):
+            summary = evaluate_candidate_pov([candidate], [], 3.0)
+
+        self.assertEqual(summary["status"], "not_configured")
+        self.assertEqual(candidate["pov_assessment"]["verdict"], "unverified")
+        self.assertEqual(candidate["pov_assessment"]["status"], "not_configured")
+
+    def test_local_vision_rejects_global_event_when_pov_is_inactive(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            frames = []
+            for index in range(5):
+                frame = Path(temporary) / f"frame-{index + 1:05d}.jpg"
+                frame.write_bytes(f"sample-frame-{index}".encode("ascii"))
+                frames.append(frame)
+
+            candidate = {
+                "candidate_id": "H001",
+                "title": "MLBB Savage moment",
+                "confidence": 0.99,
+                "start_seconds": 0.0,
+                "end_seconds": 12.0,
+                "peak_seconds": 6.0,
+            }
+            assessment = {
+                "classification": "unrelated_global_event",
+                "pov_score": 10,
+                "confidence": 0.96,
+                "rationale": "The global announcement appears while the hero walks through an empty lane.",
+                "visible_evidence": ["No enemy or combat is visible in the main playfield"],
+            }
+            progress = []
+            with patch.dict(os.environ, {
+                "PLAYFRAME_POV_VISION_URL": "http://127.0.0.1:11434/api/generate",
+                "PLAYFRAME_POV_VISION_MODEL": "test-vision-model",
+                "PLAYFRAME_POV_MAX_CANDIDATES": "12",
+            }):
+                with patch(
+                    "playframe_worker.pov_evaluator.requests.post",
+                    return_value=FakeVisionResponse(assessment),
+                ) as post:
+                    summary = evaluate_candidate_pov(
+                        [candidate], frames, 3.0,
+                        progress=lambda percent, message: progress.append((percent, message)),
+                    )
+
+            self.assertEqual(summary["status"], "complete")
+            self.assertEqual(summary["evaluated_count"], 1)
+            self.assertEqual(summary["rejected_count"], 1)
+            self.assertEqual(candidate["pov_assessment"]["verdict"], "reject")
+            self.assertEqual(post.call_count, 1)
+            payload = post.call_args.kwargs["json"]
+            self.assertEqual(payload["model"], "test-vision-model")
+            self.assertTrue(payload["images"])
+            self.assertIn("Do not use the minimap", payload["prompt"])
+            self.assertIn("global savage", payload["prompt"].lower())
+            self.assertTrue(progress)
+
+    def test_candidates_over_evaluation_limit_remain_unverified(self):
+        candidates = [
+            {
+                "candidate_id": f"H{index:03d}",
+                "confidence": 1.0 - (index / 100),
+                "start_seconds": float(index * 30),
+                "end_seconds": float(index * 30 + 20),
+                "peak_seconds": float(index * 30 + 10),
+            }
+            for index in range(1, 4)
+        ]
+        with patch.dict(os.environ, {
+            "PLAYFRAME_POV_VISION_URL": "http://127.0.0.1:11434/api/generate",
+            "PLAYFRAME_POV_VISION_MODEL": "test-vision-model",
+            "PLAYFRAME_POV_MAX_CANDIDATES": "1",
+        }):
+            with patch(
+                "playframe_worker.pov_evaluator.requests.post",
+                return_value=FakeVisionResponse({
+                    "classification": "direct_combat",
+                    "pov_score": 90,
+                    "confidence": 0.9,
+                    "rationale": "The player fights an enemy.",
+                }),
+            ):
+                with tempfile.TemporaryDirectory() as temporary:
+                    frames = []
+                    for index in range(40):
+                        frame = Path(temporary) / f"frame-{index + 1:05d}.jpg"
+                        frame.write_bytes(b"frame")
+                        frames.append(frame)
+                    summary = evaluate_candidate_pov(candidates, frames, 3.0)
+
+        self.assertEqual(summary["evaluated_count"], 1)
+        self.assertEqual(summary["unverified_count"], 2)
+        self.assertEqual(candidates[0]["pov_assessment"]["verdict"], "qualified")
+        self.assertEqual(candidates[1]["pov_assessment"]["verdict"], "unverified")
+        self.assertEqual(candidates[2]["pov_assessment"]["verdict"], "unverified")
+
+
+if __name__ == "__main__":
+    unittest.main()

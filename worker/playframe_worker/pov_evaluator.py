@@ -1,0 +1,307 @@
+from __future__ import annotations
+
+import base64
+import json
+import math
+import os
+from pathlib import Path
+from typing import Any, Callable
+
+import requests
+
+
+CLASSIFICATIONS = {
+    "direct_combat",
+    "relevant_setup",
+    "relevant_observation",
+    "inactive_traversal",
+    "unrelated_global_event",
+    "unclear",
+}
+REJECT_CLASSIFICATIONS = {"inactive_traversal", "unrelated_global_event"}
+QUALIFIED_CLASSIFICATIONS = {"direct_combat", "relevant_setup"}
+DEFAULT_MAX_EVALUATIONS = 12
+DEFAULT_TIMEOUT_SECONDS = 60
+FRAME_TARGET_OFFSETS = (2.0, -4.0, 0.0, 4.0, -2.0)
+
+
+def _bounded_number(value: Any, minimum: float, maximum: float, default: float) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(number):
+        return default
+    return max(minimum, min(maximum, number))
+
+
+def normalize_pov_assessment(payload: dict[str, Any]) -> dict[str, Any]:
+    """Normalize a vision-model response and calculate a deterministic weighted POV score."""
+    classification = str(payload.get("classification", "unclear")).strip().lower()
+    if classification not in CLASSIFICATIONS:
+        classification = "unclear"
+
+    confidence = _bounded_number(payload.get("confidence"), 0.0, 1.0, 0.0)
+    default_scores = {
+        "direct_combat": 92,
+        "relevant_setup": 78,
+        "relevant_observation": 58,
+        "inactive_traversal": 8,
+        "unrelated_global_event": 0,
+        "unclear": 35,
+    }
+    weights = {
+        "player_action": 0.35,
+        "enemy_interaction": 0.25,
+        "visible_outcome": 0.20,
+        "gameplay_context": 0.15,
+        "continuity": 0.05,
+    }
+    raw_breakdown = payload.get("score_breakdown")
+    score_breakdown: dict[str, int] = {}
+    if isinstance(raw_breakdown, dict) and all(key in raw_breakdown for key in weights):
+        score_breakdown = {
+            key: int(round(_bounded_number(raw_breakdown.get(key), 0.0, 100.0, 0.0)))
+            for key in weights
+        }
+        score = int(round(sum(score_breakdown[key] * weight for key, weight in weights.items())))
+    else:
+        # Keep compatibility with local models that return only the aggregate score.
+        score = int(round(_bounded_number(
+            payload.get("pov_score"), 0.0, 100.0, float(default_scores[classification])
+        )))
+
+    rationale = str(payload.get("rationale", "")).strip()[:280]
+    evidence = payload.get("visible_evidence", [])
+    if not isinstance(evidence, list):
+        evidence = []
+    evidence = [
+        str(item).strip()[:120]
+        for item in evidence
+        if isinstance(item, (str, int, float)) and str(item).strip()
+    ][:5]
+
+    if classification in REJECT_CLASSIFICATIONS and confidence >= 0.65:
+        verdict = "reject"
+        score = min(score, 20)
+        if score_breakdown:
+            score_breakdown = {key: min(value, 20) for key, value in score_breakdown.items()}
+    elif classification in QUALIFIED_CLASSIFICATIONS and confidence >= 0.65 and score >= 65:
+        verdict = "qualified"
+    else:
+        verdict = "needs_review"
+
+    return {
+        "status": "evaluated",
+        "classification": classification,
+        "verdict": verdict,
+        "score": score,
+        "score_breakdown": score_breakdown,
+        "confidence": round(confidence, 3),
+        "rationale": rationale or "The vision model did not provide a usable explanation.",
+        "visible_evidence": evidence,
+    }
+
+def _unverified_assessment(status: str, rationale: str) -> dict[str, Any]:
+    return {
+        "status": status,
+        "classification": "unclear",
+        "verdict": "unverified",
+        "score": None,
+        "confidence": None,
+        "rationale": rationale[:280],
+        "visible_evidence": [],
+    }
+
+
+def _candidate_frame_payload(
+    candidate: dict[str, Any],
+    frames: list[Path],
+    interval_seconds: float,
+) -> list[str]:
+    if not frames:
+        return []
+
+    start = _bounded_number(candidate.get("start_seconds"), 0.0, 1e12, 0.0)
+    end = _bounded_number(candidate.get("end_seconds"), start, 1e12, start)
+    peak = _bounded_number(candidate.get("peak_seconds"), start, end, start)
+    targets = (
+        start + FRAME_TARGET_OFFSETS[0],
+        max(start, peak + FRAME_TARGET_OFFSETS[1]),
+        peak,
+        min(end, peak + FRAME_TARGET_OFFSETS[3]),
+        max(start, end + FRAME_TARGET_OFFSETS[4]),
+    )
+
+    selected: list[Path] = []
+    for timestamp in targets:
+        index = int(round(timestamp / max(interval_seconds, 0.1)))
+        index = max(0, min(len(frames) - 1, index))
+        frame = frames[index]
+        if frame not in selected:
+            selected.append(frame)
+
+    images: list[str] = []
+    for frame in selected:
+        try:
+            images.append(base64.b64encode(frame.read_bytes()).decode("ascii"))
+        except OSError:
+            continue
+    return images
+
+
+def _vision_prompt(candidate: dict[str, Any]) -> str:
+    duration = max(
+        0.0,
+        float(candidate.get("end_seconds", 0.0)) - float(candidate.get("start_seconds", 0.0)),
+    )
+    return (
+        "You are a strict gameplay point-of-view (POV) footage reviewer. "
+        "The attached images are chronological samples from one continuous candidate clip. "
+        f"Candidate duration: {duration:.1f} seconds. "
+        "Evaluate ONLY what is visibly happening in the main playable scene from the recorded player's camera. "
+        "Do not use the minimap, kill feed, scoreboard, announcer banner, global event text, or HUD notifications "
+        "as proof that the recorded player participated. Ignore those UI regions when judging the action. "
+        "A global Savage/Maniac/kill announcement can happen elsewhere on the map while this POV is just walking. "
+        "If the visible hero is merely traversing, farming, or standing while a global announcement appears, "
+        "classify it as unrelated_global_event or inactive_traversal, not as a highlight. "
+        "Identify the camera-following/player-controlled hero in the main scene before judging participation. In MLBB this is usually the hero centered by the camera, but do not assume if the images are ambiguous. " +
+                "Only credit an attack, ability, damage exchange, pursuit or escape to the player when the same controlled hero is visibly involved. " +
+                "An allied hero fighting elsewhere or at the edge of the scene does not make this a player highlight. " +
+                "If you cannot reliably identify the controlled hero, choose relevant_observation or unclear rather than direct_combat. " +
+                "Do not infer off-screen kills or actions. Distinguish the player's own visible engagement from activity "
+        "performed by other heroes. "
+        "Use exactly one classification: direct_combat (the POV hero visibly participates in combat), "
+        "relevant_setup (meaningful visible ambush setup, pursuit, escape, or objective engagement), "
+        "relevant_observation (a clearly relevant nearby fight/objective is visible but player participation is uncertain), "
+        "inactive_traversal (ordinary walking, rotation, farming, or inactivity without meaningful engagement), "
+        "unrelated_global_event (global UI suggests an event but the visible POV is unrelated), "
+        "or unclear (images do not provide enough evidence). "
+        "Score these five dimensions from 0 to 100: player_action, enemy_interaction, visible_outcome, gameplay_context, continuity. " +
+        "The deterministic aggregate weights are player_action 35%, enemy_interaction 25%, visible_outcome 20%, gameplay_context 15%, continuity 5%. " +
+        "Return the five values in score_breakdown, plus confidence from 0 to 1, a concise factual rationale, and up to five " +
+        "short observations of visible evidence. Be conservative: uncertain participation is not direct combat. "
+        'Return only JSON with keys "classification", "score_breakdown", "confidence", "rationale", "visible_evidence".'
+    )
+
+
+def evaluate_candidate_pov(
+    candidates: list[dict[str, Any]],
+    frames: list[Path],
+    interval_seconds: float,
+    progress: Callable[[int, str], None] | None = None,
+) -> dict[str, Any]:
+    """Evaluate candidate clips with a locally hosted Ollama vision model.
+
+    No frame is sent to OpenRouter or another creative-planning provider. Configure
+    PLAYFRAME_POV_VISION_URL and PLAYFRAME_POV_VISION_MODEL to point to a trusted
+    local Ollama endpoint and an installed vision-capable model.
+    """
+    reporter = progress or (lambda _percent, _message: None)
+    endpoint = os.getenv("PLAYFRAME_POV_VISION_URL", "").strip()
+    model = os.getenv("PLAYFRAME_POV_VISION_MODEL", "").strip()
+    if not endpoint or not model:
+        for candidate in candidates:
+            candidate["pov_assessment"] = _unverified_assessment(
+                "not_configured",
+                "Local POV vision is not configured; global HUD/audio signals cannot prove that this POV is relevant.",
+            )
+        return {
+            "provider": "local_ollama",
+            "status": "not_configured",
+            "model": None,
+            "evaluated_count": 0,
+            "qualified_count": 0,
+            "rejected_count": 0,
+            "unverified_count": len(candidates),
+        }
+
+    try:
+        max_evaluations = int(os.getenv("PLAYFRAME_POV_MAX_CANDIDATES", str(DEFAULT_MAX_EVALUATIONS)))
+    except ValueError:
+        max_evaluations = DEFAULT_MAX_EVALUATIONS
+    max_evaluations = max(1, min(max_evaluations, 30))
+    try:
+        timeout = int(os.getenv("PLAYFRAME_POV_VISION_TIMEOUT_SECONDS", str(DEFAULT_TIMEOUT_SECONDS)))
+    except ValueError:
+        timeout = DEFAULT_TIMEOUT_SECONDS
+    timeout = max(10, min(timeout, 240))
+
+    ranked = sorted(
+        candidates,
+        key=lambda item: (
+            -_bounded_number(item.get("confidence"), 0.0, 1.0, 0.0),
+            float(item.get("start_seconds", 0.0)),
+        ),
+    )
+    to_evaluate = {str(item.get("candidate_id")) for item in ranked[:max_evaluations]}
+    evaluated = qualified = rejected = unverified = 0
+
+    for index, candidate in enumerate(candidates, start=1):
+        candidate_id = str(candidate.get("candidate_id", ""))
+        if candidate_id not in to_evaluate:
+            candidate["pov_assessment"] = _unverified_assessment(
+                "not_evaluated",
+                "Candidate was outside the configured local-vision evaluation limit; it remains unverified.",
+            )
+            unverified += 1
+            continue
+
+        images = _candidate_frame_payload(candidate, frames, interval_seconds)
+        if not images:
+            candidate["pov_assessment"] = _unverified_assessment(
+                "no_frames",
+                "No usable sampled frames were available for this candidate.",
+            )
+            unverified += 1
+            continue
+
+        try:
+            response = requests.post(
+                endpoint,
+                json={
+                    "model": model,
+                    "prompt": _vision_prompt(candidate),
+                    "images": images,
+                    "stream": False,
+                    "format": "json",
+                    "options": {"temperature": 0.1, "num_predict": 256},
+                },
+                timeout=timeout,
+            )
+            response.raise_for_status()
+            body = response.json()
+            raw_text = body.get("response", "") if isinstance(body, dict) else ""
+            decoded = json.loads(raw_text) if isinstance(raw_text, str) else {}
+            if not isinstance(decoded, dict):
+                raise ValueError("Vision model response was not a JSON object")
+            assessment = normalize_pov_assessment(decoded)
+            candidate["pov_assessment"] = assessment
+            evaluated += 1
+            if assessment["verdict"] == "qualified":
+                qualified += 1
+            elif assessment["verdict"] == "reject":
+                rejected += 1
+            else:
+                unverified += 1
+        except (requests.RequestException, ValueError, TypeError, KeyError) as exc:
+            candidate["pov_assessment"] = _unverified_assessment(
+                "failed",
+                f"Local POV vision could not evaluate this candidate ({type(exc).__name__}); it remains unverified.",
+            )
+            unverified += 1
+
+        reporter(
+            88 + int(7 * (index / max(len(candidates), 1))),
+            f"Evaluating player POV ({index}/{len(candidates)} candidates)",
+        )
+
+    return {
+        "provider": "local_ollama",
+        "status": "complete" if unverified == 0 else ("partial" if evaluated else "unavailable"),
+        "model": model,
+        "evaluated_count": evaluated,
+        "qualified_count": qualified,
+        "rejected_count": rejected,
+        "unverified_count": unverified,
+    }
