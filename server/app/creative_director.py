@@ -170,6 +170,10 @@ def build_evidence_payload(analysis_report: dict[str, Any], *, require_pov: bool
                 "classification": str(pov.get("classification", "unclear"))[:32],
                 "verdict": pov_verdict[:24],
                 "score": pov.get("score"),
+                "score_breakdown": {
+                    key: pov.get("score_breakdown", {}).get(key)
+                    for key in ("player_action", "enemy_interaction", "visible_outcome", "gameplay_context", "continuity")
+                } if isinstance(pov.get("score_breakdown"), dict) else {},
                 "confidence": pov.get("confidence"),
                 "rationale": str(pov.get("rationale", ""))[:240],
                 "visible_evidence": [

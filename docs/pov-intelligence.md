@@ -29,7 +29,17 @@ The original recording remains on the worker. Only compact candidate metadata is
 | unrelated_global_event | HUD/audio suggests an event, but the captured POV is unrelated | Rejected when confidence is at least 0.65 |
 | unclear | The sampled frames do not provide enough evidence | Needs review |
 
-A vision-model score is not treated as a calibrated probability. Rejection is conservative: low-confidence classifications remain in needs_review or unverified.
+The POV score uses a deterministic weighted aggregate of five vision-assessed components:
+
+| Component | Weight |
+|---|---:|
+| Player-controlled hero action | 35% |
+| Enemy interaction and engagement | 25% |
+| Visible combat outcome | 20% |
+| Meaningful gameplay context | 15% |
+| Continuity across the clip | 5% |
+
+The model returns component scores from 0 to 100; the worker calculates the weighted aggregate rather than trusting a model-generated total. A vision-model score is not treated as a calibrated probability. Rejection is conservative: low-confidence classifications remain in needs_review or unverified.
 
 ## Planning policy
 

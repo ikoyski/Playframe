@@ -36,7 +36,7 @@ def _bounded_number(value: Any, minimum: float, maximum: float, default: float) 
 
 
 def normalize_pov_assessment(payload: dict[str, Any]) -> dict[str, Any]:
-    """Normalize a vision-model response into a conservative POV decision."""
+    """Normalize a vision-model response and calculate a deterministic weighted POV score."""
     classification = str(payload.get("classification", "unclear")).strip().lower()
     if classification not in CLASSIFICATIONS:
         classification = "unclear"
@@ -50,9 +50,27 @@ def normalize_pov_assessment(payload: dict[str, Any]) -> dict[str, Any]:
         "unrelated_global_event": 0,
         "unclear": 35,
     }
-    score = int(round(_bounded_number(
-        payload.get("pov_score"), 0.0, 100.0, float(default_scores[classification])
-    )))
+    weights = {
+        "player_action": 0.35,
+        "enemy_interaction": 0.25,
+        "visible_outcome": 0.20,
+        "gameplay_context": 0.15,
+        "continuity": 0.05,
+    }
+    raw_breakdown = payload.get("score_breakdown")
+    score_breakdown: dict[str, int] = {}
+    if isinstance(raw_breakdown, dict) and all(key in raw_breakdown for key in weights):
+        score_breakdown = {
+            key: int(round(_bounded_number(raw_breakdown.get(key), 0.0, 100.0, 0.0)))
+            for key in weights
+        }
+        score = int(round(sum(score_breakdown[key] * weight for key, weight in weights.items())))
+    else:
+        # Keep compatibility with local models that return only the aggregate score.
+        score = int(round(_bounded_number(
+            payload.get("pov_score"), 0.0, 100.0, float(default_scores[classification])
+        )))
+
     rationale = str(payload.get("rationale", "")).strip()[:280]
     evidence = payload.get("visible_evidence", [])
     if not isinstance(evidence, list):
@@ -66,6 +84,8 @@ def normalize_pov_assessment(payload: dict[str, Any]) -> dict[str, Any]:
     if classification in REJECT_CLASSIFICATIONS and confidence >= 0.65:
         verdict = "reject"
         score = min(score, 20)
+        if score_breakdown:
+            score_breakdown = {key: min(value, 20) for key, value in score_breakdown.items()}
     elif classification in QUALIFIED_CLASSIFICATIONS and confidence >= 0.65 and score >= 65:
         verdict = "qualified"
     else:
@@ -76,11 +96,11 @@ def normalize_pov_assessment(payload: dict[str, Any]) -> dict[str, Any]:
         "classification": classification,
         "verdict": verdict,
         "score": score,
+        "score_breakdown": score_breakdown,
         "confidence": round(confidence, 3),
         "rationale": rationale or "The vision model did not provide a usable explanation.",
         "visible_evidence": evidence,
     }
-
 
 def _unverified_assessment(status: str, rationale: str) -> dict[str, Any]:
     return {
@@ -157,9 +177,11 @@ def _vision_prompt(candidate: dict[str, Any]) -> str:
         "inactive_traversal (ordinary walking, rotation, farming, or inactivity without meaningful engagement), "
         "unrelated_global_event (global UI suggests an event but the visible POV is unrelated), "
         "or unclear (images do not provide enough evidence). "
-        "Return a POV score from 0 to 100, confidence from 0 to 1, a concise factual rationale, and up to five "
+        "Score these five dimensions from 0 to 100: player_action, enemy_interaction, visible_outcome, gameplay_context, continuity. " +
+        "The deterministic aggregate weights are player_action 35%, enemy_interaction 25%, visible_outcome 20%, gameplay_context 15%, continuity 5%. " +
+        "Return the five values in score_breakdown, plus confidence from 0 to 1, a concise factual rationale, and up to five " +
         "short observations of visible evidence. Be conservative: uncertain participation is not direct combat. "
-        'Return only JSON with keys "classification", "pov_score", "confidence", "rationale", "visible_evidence".'
+        'Return only JSON with keys "classification", "score_breakdown", "confidence", "rationale", "visible_evidence".'
     )
 
 

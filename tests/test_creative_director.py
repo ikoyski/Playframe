@@ -88,6 +88,10 @@ def pov_qualified_report():
             "score": 90,
             "confidence": 0.9,
             "rationale": "The player's hero visibly participates in combat.",
+            "score_breakdown": {
+                "player_action": 90, "enemy_interaction": 85, "visible_outcome": 80,
+                "gameplay_context": 75, "continuity": 80,
+            },
             "visible_evidence": ["Player hero attacks an enemy hero"],
         }
     return report
@@ -194,6 +198,10 @@ class CreativeDirectorValidationTests(unittest.TestCase):
             "score": 91,
             "confidence": 0.9,
             "rationale": "The POV hero visibly engages an enemy.",
+            "score_breakdown": {
+                "player_action": 90, "enemy_interaction": 85, "visible_outcome": 80,
+                "gameplay_context": 75, "continuity": 80,
+            },
             "visible_evidence": ["Hero uses an ability against an enemy"],
         }
 
@@ -203,6 +211,10 @@ class CreativeDirectorValidationTests(unittest.TestCase):
         self.assertEqual([item["candidate_id"] for item in assisted["candidates"]], ["H002", "H003"])
         self.assertEqual([item["candidate_id"] for item in autonomous["candidates"]], ["H002"])
         self.assertEqual(autonomous["candidates"][0]["pov_assessment"]["verdict"], "qualified")
+        self.assertEqual(
+            autonomous["candidates"][0]["pov_assessment"]["score_breakdown"]["player_action"],
+            90,
+        )
 
     def test_autonomous_evidence_requires_at_least_one_pov_qualified_candidate(self):
         with self.assertRaisesRegex(CreativeDirectorError, "No POV-qualified candidates"):

@@ -52,6 +52,25 @@ class PovEvaluatorTests(unittest.TestCase):
         self.assertEqual(result["verdict"], "qualified")
         self.assertEqual(result["score"], 91)
 
+    def test_pov_score_uses_deterministic_weighted_components(self):
+        result = normalize_pov_assessment({
+            "classification": "direct_combat",
+            "confidence": 0.9,
+            "score_breakdown": {
+                "player_action": 100,
+                "enemy_interaction": 80,
+                "visible_outcome": 60,
+                "gameplay_context": 40,
+                "continuity": 20,
+            },
+            "rationale": "The controlled hero is visibly engaged in combat.",
+        })
+
+        self.assertEqual(result["score"], 74)
+        self.assertEqual(result["verdict"], "qualified")
+        self.assertEqual(result["score_breakdown"]["player_action"], 100)
+        self.assertEqual(result["score_breakdown"]["continuity"], 20)
+
     def test_low_confidence_classification_requires_review(self):
         result = normalize_pov_assessment({
             "classification": "direct_combat",
