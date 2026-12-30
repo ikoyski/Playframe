@@ -67,6 +67,7 @@ Use recordings containing both a global event and unrelated POV footage, plus re
 
 - A Savage/Maniac banner while the hero is walking elsewhere should be classified as unrelated_global_event or inactive_traversal and rejected when the model is confident.
 - A visible player-hero engagement should be classified as direct_combat.
+- An ally fighting at the edge of the scene while the camera-following player hero is only walking must not qualify as direct_combat.
 - A visible, meaningful pursuit, escape, ambush setup or objective engagement may be relevant_setup.
 - Ambiguous frames should remain needs_review, not be force-approved.
 - In autonomous mode, only qualified candidates may reach creative planning.

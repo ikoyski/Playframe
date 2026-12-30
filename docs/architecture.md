@@ -89,7 +89,7 @@ See [publishing setup](publishing.md) for the required Google OAuth configuratio
 ## Resource policy
 
 - One active render per laptop by default.
-- No local LLM is required. Do not start, stop, unload or reconfigure the user's existing Ollama service.
+- Playframe does not deploy or manage a local LLM service. When POV assessment is enabled, the worker calls an already-running local Ollama vision model; if it is not configured or unavailable, candidates remain unverified and autonomous planning cannot use them. Do not start, stop, unload or reconfigure the user's existing Ollama service.
 - OpenRouter creative-plan requests contain candidate metadata and short OCR labels only, not entire raw recordings, frames, images or audio. The control plane validates every proposed clip against the saved candidate window and target runtime before persistence.
 - Source-cut previews are rendered on the laptop from its local staged copy, then uploaded as low-resolution proxies. Preview files are served only through the authenticated dashboard; raw footage is never proxied or exposed by the control plane.
 - Preview uploads require the worker bearer token, a live worker lease, the current plan version and an MP4 payload no larger than 16 MiB.
