@@ -17,6 +17,9 @@ The worker runs on the Ryzen laptop, initiates outbound requests to the Playfram
 - Reads sampled UI text once with Tesseract, then applies the selected modular game profile's event vocabulary and creative context.
 - Auto-identifies MLBB, CODM, World War Z or Left 4 Dead 2 only when explicit game branding/title signatures are visible; otherwise it uses Generic unless Studio's default game profile is explicitly set for new recordings.
 - Measures one-second audio activity windows and combines independent signals into timestamped highlight candidates.
+- Runs a local Ollama vision check on up to five sampled frames per candidate, judging the main gameplay POV separately from global kill banners, kill-feed text, minimap activity and announcer audio.
+- Records a POV classification, verdict, score, confidence, rationale and visible evidence for each candidate. Unclear or unevaluated candidates remain unverified rather than being treated as good footage.
+- Keeps sampled frames on the worker and sends them only to the configured local vision endpoint; OpenRouter receives compact candidate metadata, never frames or source media.
 - Saves the structured candidate timeline in the control-plane SQLite database.
 - Polls for preview requests for its own staged jobs after analysis.
 - Revalidates the job-scoped scratch path and source file size, then uses FFmpeg to create a 4–18-second review proxy with its longest edge capped at 640 pixels, preserving portrait or landscape orientation.
@@ -78,4 +81,29 @@ The music source folder is read-only. The worker scans supported audio files and
 
 Set `PLAYFRAME_MIN_FREE_BYTES` to adjust the default 512 MiB scratch reserve when needed. The final-render queue is controlled separately by `PLAYFRAME_RENDERING_ENABLED` on the server and remains disabled by default.
 
-Keep the existing Ollama service unchanged. This worker does not load local AI models or connect to Ollama. GPU passthrough and NVENC encoding are not used by the analysis milestone.
+### POV vision configuration
+
+POV assessment is performed by a vision-capable model running in the existing local Ollama service. The worker container connects outbound to that service; no GPU device passthrough into the worker container is required because inference runs in Ollama.
+
+Add these variables to the worker's private runtime environment and pass them through the existing Compose service:
+
+```yaml
+environment:
+  PLAYFRAME_POV_VISION_URL: ${PLAYFRAME_POV_VISION_URL:-}
+  PLAYFRAME_POV_VISION_MODEL: ${PLAYFRAME_POV_VISION_MODEL:-}
+  PLAYFRAME_POV_MAX_CANDIDATES: ${PLAYFRAME_POV_MAX_CANDIDATES:-12}
+  PLAYFRAME_POV_VISION_TIMEOUT_SECONDS: ${PLAYFRAME_POV_VISION_TIMEOUT_SECONDS:-60}
+```
+
+For a worker container that can resolve the Ollama host as host.docker.internal, an example private .env configuration is:
+
+```dotenv
+PLAYFRAME_POV_VISION_URL=http://host.docker.internal:11434/api/generate
+PLAYFRAME_POV_VISION_MODEL=minicpm-v4.6
+PLAYFRAME_POV_MAX_CANDIDATES=12
+PLAYFRAME_POV_VISION_TIMEOUT_SECONDS=60
+```
+
+Use the exact installed Ollama model tag and an endpoint reachable from inside the worker container. On plain Linux Docker Engine, the existing Compose service may need `extra_hosts: ["host.docker.internal:host-gateway"]`; verify connectivity from the worker container rather than assuming the hostname resolves. Do not publish Ollama's port to the internet. If the endpoint or model is unavailable, analysis completes with unverified POV assessments. Assisted mode can still send candidates to human source review, but autonomous planning will not use unverified candidates.
+
+Keep the existing Ollama service and model configuration unchanged; Playframe only calls the configured local generate API. GPU passthrough and NVENC encoding are not required for POV analysis.

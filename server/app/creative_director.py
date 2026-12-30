@@ -116,7 +116,7 @@ def _finite_number(value: Any, field: str) -> float:
     return number
 
 
-def build_evidence_payload(analysis_report: dict[str, Any]) -> dict[str, Any]:
+def build_evidence_payload(analysis_report: dict[str, Any], *, require_pov: bool = False) -> dict[str, Any]:
     """Minimize provider input: send candidate evidence, never media or raw OCR text."""
     candidates = analysis_report.get("candidates")
     if not isinstance(candidates, list) or not candidates:
@@ -128,6 +128,11 @@ def build_evidence_payload(analysis_report: dict[str, Any]) -> dict[str, Any]:
             continue
         candidate_id = candidate.get("candidate_id")
         if not isinstance(candidate_id, str) or not candidate_id:
+            continue
+        pov = candidate.get("pov_assessment")
+        pov = pov if isinstance(pov, dict) else {}
+        pov_verdict = str(pov.get("verdict", "unverified"))
+        if pov_verdict == "reject" or (require_pov and pov_verdict != "qualified"):
             continue
         ocr_events = []
         for event in candidate.get("ocr_events", [])[:6]:
@@ -160,9 +165,25 @@ def build_evidence_payload(analysis_report: dict[str, Any]) -> dict[str, Any]:
             "ocr_events": ocr_events,
             "audio_peaks": audio_peaks,
             "scene_changes": scene_changes[:8] if isinstance(scene_changes, list) else [],
+            "pov_assessment": {
+                "status": str(pov.get("status", "unverified"))[:24],
+                "classification": str(pov.get("classification", "unclear"))[:32],
+                "verdict": pov_verdict[:24],
+                "score": pov.get("score"),
+                "confidence": pov.get("confidence"),
+                "rationale": str(pov.get("rationale", ""))[:240],
+                "visible_evidence": [
+                    str(item)[:100] for item in pov.get("visible_evidence", [])[:4]
+                ] if isinstance(pov.get("visible_evidence"), list) else [],
+            },
         })
 
     if not compact_candidates:
+        if require_pov:
+            raise CreativeDirectorError(
+                "No POV-qualified candidates are available for autonomous planning. "
+                "Configure the local vision model or review the recording in assisted mode."
+            )
         raise CreativeDirectorError("The analysis report contains no usable highlight candidates")
 
     media = analysis_report.get("media") if isinstance(analysis_report.get("media"), dict) else {}
@@ -219,6 +240,7 @@ def validate_edit_plan(
     target_duration_seconds: int = 60,
     minimum_clip_count: int = 1,
     maximum_clip_count: int = MAX_PLAN_CLIPS,
+    require_pov: bool = False,
 ) -> dict[str, Any]:
     """Reject model output that references unknown candidates or invents source timecodes."""
     if not isinstance(raw_plan, dict):
@@ -227,11 +249,15 @@ def validate_edit_plan(
         raise CreativeDirectorError("Target edit duration must be 45 or 60 seconds")
 
     source_candidates = analysis_report.get("candidates", [])
-    candidate_by_id = {
-        item.get("candidate_id"): item
-        for item in source_candidates
-        if isinstance(item, dict) and isinstance(item.get("candidate_id"), str)
-    }
+    candidate_by_id: dict[str, dict[str, Any]] = {}
+    for item in source_candidates:
+        if not isinstance(item, dict) or not isinstance(item.get("candidate_id"), str):
+            continue
+        pov = item.get("pov_assessment")
+        verdict = str(pov.get("verdict", "unverified")) if isinstance(pov, dict) else "unverified"
+        if verdict == "reject" or (require_pov and verdict != "qualified"):
+            continue
+        candidate_by_id[item["candidate_id"]] = item
 
     clips = raw_plan.get("clips")
     if not isinstance(clips, list):
@@ -519,7 +545,8 @@ def generate_edit_plan(
     if not api_key:
         raise CreativeDirectorError("OpenRouter API key is not configured")
 
-    evidence = build_evidence_payload(analysis_report)
+    autonomous_mode = settings.get("production_mode") == "autonomous"
+    evidence = build_evidence_payload(analysis_report, require_pov=autonomous_mode)
     target_platforms = settings.get("output_profiles", ["tiktok", "youtube_shorts"])
     if not isinstance(target_platforms, list):
         target_platforms = []
@@ -537,7 +564,6 @@ def generate_edit_plan(
     response_schema["properties"]["clips"]["minItems"] = minimum_clip_count
     response_schema["properties"]["clips"]["maxItems"] = maximum_clip_count
 
-    autonomous_mode = settings.get("production_mode") == "autonomous"
     workflow_instructions = (
         "This run uses fully autonomous production. Do not describe the plan as a human-editor draft, "
         "do not state that human review or human approval is required, and do not claim that machine approval "
@@ -560,6 +586,8 @@ def generate_edit_plan(
         f"Use hashtag direction such as {profile_hashtags}, adapting only when the evidence supports it. "
         "Create a concise, coherent edit plan using only the supplied candidate evidence. "
         "Do not invent gameplay actions, outcomes, dialogue, named characters, weapons, abilities, or visual details that are not present in the evidence. "
+        "POV relevance is mandatory: never choose a candidate marked reject or infer player participation from global HUD/audio announcements. " 
+        "In autonomous mode, only candidates with a POV verdict of qualified are eligible. In assisted mode, prefer qualified candidates and clearly flag any needs_review or unverified candidate for human source review. " 
         "OCR labels can be wrong and confidence scores are heuristic; express uncertainty in rationale when appropriate. "
         f"Select between {minimum_clip_count} and {maximum_clip_count} distinct candidates. Never return an empty clips array or more clips than requested. "
         "Prioritize corroborated profile events, then supporting audio/scene evidence and narrative flow. Avoid repetitive events and weak filler. "
@@ -709,6 +737,7 @@ def generate_edit_plan(
                 target_duration_seconds,
                 minimum_clip_count,
                 maximum_clip_count,
+                autonomous_mode,
             )
             break
         except CreativeDirectorError as exc:

@@ -78,6 +78,21 @@ def sample_report():
     }
 
 
+def pov_qualified_report():
+    report = sample_report()
+    for candidate in report["candidates"]:
+        candidate["pov_assessment"] = {
+            "status": "evaluated",
+            "classification": "direct_combat",
+            "verdict": "qualified",
+            "score": 90,
+            "confidence": 0.9,
+            "rationale": "The player's hero visibly participates in combat.",
+            "visible_evidence": ["Player hero attacks an enemy hero"],
+        }
+    return report
+
+
 def sample_raw_plan():
     return {
         "plan_title": "Clutch to the Finish",
@@ -160,6 +175,50 @@ class CreativeDirectorValidationTests(unittest.TestCase):
         self.assertNotIn("PRIVATE RAW OCR STRING", encoded)
         self.assertNotIn("video_bytes", encoded)
         self.assertEqual(evidence["candidate_count"], 3)
+
+    def test_provider_evidence_excludes_pov_rejections_and_can_require_qualification(self):
+        report = sample_report()
+        report["candidates"][0]["pov_assessment"] = {
+            "status": "evaluated",
+            "classification": "unrelated_global_event",
+            "verdict": "reject",
+            "score": 5,
+            "confidence": 0.94,
+            "rationale": "A global kill announcement appears while the POV hero walks elsewhere.",
+            "visible_evidence": ["Hero is traversing an empty lane"],
+        }
+        report["candidates"][1]["pov_assessment"] = {
+            "status": "evaluated",
+            "classification": "direct_combat",
+            "verdict": "qualified",
+            "score": 91,
+            "confidence": 0.9,
+            "rationale": "The POV hero visibly engages an enemy.",
+            "visible_evidence": ["Hero uses an ability against an enemy"],
+        }
+
+        assisted = build_evidence_payload(report)
+        autonomous = build_evidence_payload(report, require_pov=True)
+
+        self.assertEqual([item["candidate_id"] for item in assisted["candidates"]], ["H002", "H003"])
+        self.assertEqual([item["candidate_id"] for item in autonomous["candidates"]], ["H002"])
+        self.assertEqual(autonomous["candidates"][0]["pov_assessment"]["verdict"], "qualified")
+
+    def test_autonomous_evidence_requires_at_least_one_pov_qualified_candidate(self):
+        with self.assertRaisesRegex(CreativeDirectorError, "No POV-qualified candidates"):
+            build_evidence_payload(sample_report(), require_pov=True)
+
+    def test_plan_validation_rejects_pov_rejected_candidates(self):
+        report = pov_qualified_report()
+        report["candidates"][0]["pov_assessment"]["verdict"] = "reject"
+        with self.assertRaisesRegex(CreativeDirectorError, "unknown candidate"):
+            validate_edit_plan(
+                sample_raw_plan(),
+                report,
+                ["tiktok"],
+                "1080x1920",
+                require_pov=True,
+            )
 
     def test_plan_is_grounded_and_uses_persisted_delivery_settings(self):
         plan = validate_edit_plan(
@@ -257,7 +316,7 @@ class CreativeDirectorValidationTests(unittest.TestCase):
         result = generate_edit_plan(
             api_key="test-secret",
             model="openrouter/auto",
-            analysis_report=sample_report(),
+            analysis_report=pov_qualified_report(),
             settings={
                 "production_mode": "autonomous",
                 "output_profiles": ["tiktok"],
@@ -448,7 +507,7 @@ class CreativeDirectorValidationTests(unittest.TestCase):
         result = generate_edit_plan(
             api_key="test-secret",
             model="deepseek/example-model",
-            analysis_report=sample_report(),
+            analysis_report=pov_qualified_report(),
             settings={"output_profiles": ["tiktok"], "production_mode": "autonomous"},
             opener=fake_opener,
         )
@@ -485,7 +544,7 @@ class CreativeDirectorValidationTests(unittest.TestCase):
         result = generate_edit_plan(
             api_key="test-secret",
             model="deepseek/deepseek-v4.1-flash-1214",
-            analysis_report=sample_report(),
+            analysis_report=pov_qualified_report(),
             settings={"output_profiles": ["tiktok"], "production_mode": "autonomous"},
             opener=fake_opener,
         )
@@ -518,7 +577,7 @@ class CreativeDirectorValidationTests(unittest.TestCase):
             generate_edit_plan(
                 api_key="test-secret",
                 model="deepseek/deepseek-v4.1-flash-1214",
-                analysis_report=sample_report(),
+                analysis_report=pov_qualified_report(),
                 settings={"output_profiles": ["tiktok"], "production_mode": "autonomous"},
                 opener=fake_opener,
             )
