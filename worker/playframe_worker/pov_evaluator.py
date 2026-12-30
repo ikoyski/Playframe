@@ -145,7 +145,11 @@ def _vision_prompt(candidate: dict[str, Any]) -> str:
         "A global Savage/Maniac/kill announcement can happen elsewhere on the map while this POV is just walking. "
         "If the visible hero is merely traversing, farming, or standing while a global announcement appears, "
         "classify it as unrelated_global_event or inactive_traversal, not as a highlight. "
-        "Do not infer off-screen kills or actions. Distinguish the player's own visible engagement from activity "
+        "Identify the camera-following/player-controlled hero in the main scene before judging participation. In MLBB this is usually the hero centered by the camera, but do not assume if the images are ambiguous. " +
+                "Only credit an attack, ability, damage exchange, pursuit or escape to the player when the same controlled hero is visibly involved. " +
+                "An allied hero fighting elsewhere or at the edge of the scene does not make this a player highlight. " +
+                "If you cannot reliably identify the controlled hero, choose relevant_observation or unclear rather than direct_combat. " +
+                "Do not infer off-screen kills or actions. Distinguish the player's own visible engagement from activity "
         "performed by other heroes. "
         "Use exactly one classification: direct_combat (the POV hero visibly participates in combat), "
         "relevant_setup (meaningful visible ambush setup, pursuit, escape, or objective engagement), "
