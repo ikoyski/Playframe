@@ -118,11 +118,17 @@ class AutonomousWorkflowTests(unittest.TestCase):
             "candidate_count": 3,
             "candidates": [
                 {"candidate_id": "H001", "start_seconds": 0, "end_seconds": 20,
-                 "peak_seconds": 9, "confidence": 0.95, "evidence_types": ["mlbb_ocr"]},
+                 "peak_seconds": 9, "confidence": 0.95, "evidence_types": ["mlbb_ocr"],
+                 "pov_assessment": {"status": "evaluated", "classification": "direct_combat",
+                    "verdict": "qualified", "score": 91, "confidence": 0.92}},
                 {"candidate_id": "H002", "start_seconds": 30, "end_seconds": 50,
-                 "peak_seconds": 39, "confidence": 0.91, "evidence_types": ["audio_peak"]},
+                 "peak_seconds": 39, "confidence": 0.91, "evidence_types": ["audio_peak"],
+                 "pov_assessment": {"status": "evaluated", "classification": "relevant_setup",
+                    "verdict": "qualified", "score": 82, "confidence": 0.88}},
                 {"candidate_id": "H003", "start_seconds": 60, "end_seconds": 80,
-                 "peak_seconds": 69, "confidence": 0.90, "evidence_types": ["scene_change"]},
+                 "peak_seconds": 69, "confidence": 0.90, "evidence_types": ["scene_change"],
+                 "pov_assessment": {"status": "evaluated", "classification": "direct_combat",
+                    "verdict": "qualified", "score": 87, "confidence": 0.90}},
             ],
         }
         main.update_job_progress(self.job_id, main.JobProgressUpdate(
@@ -211,6 +217,51 @@ class AutonomousWorkflowTests(unittest.TestCase):
             job = db.execute("SELECT * FROM jobs WHERE id=?", (self.job_id,)).fetchone()
         self.assertEqual(job["creative_plan_approval"], "pending")
         self.assertEqual(job["autonomous_status"], "rendering")
+
+    def test_autonomous_workflow_rejects_unqualified_clip_even_if_director_returns_it(self):
+        with main.connect_db() as db:
+            job = db.execute("SELECT analysis_json FROM jobs WHERE id=?", (self.job_id,)).fetchone()
+            report = json.loads(job["analysis_json"])
+            report["candidates"][0]["pov_assessment"]["verdict"] = "unverified"
+            report["candidates"][0]["pov_assessment"]["score"] = 20
+            db.execute(
+                "UPDATE jobs SET analysis_json=? WHERE id=?",
+                (json.dumps(report), self.job_id),
+            )
+            db.commit()
+
+        with patch.object(main, "generate_edit_plan", side_effect=generated_plan):
+            result = main.advance_autonomous_workflow(main.AutonomousAdvanceRequest(
+                worker_id=self.worker_id
+            ))
+
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("POV-qualified", result["error"])
+        self.assertIn("H001", result["error"])
+
+    def test_machine_approved_render_rechecks_pov_evidence(self):
+        with patch.object(main, "generate_edit_plan", side_effect=generated_plan):
+            result = main.advance_autonomous_workflow(main.AutonomousAdvanceRequest(
+                worker_id=self.worker_id
+            ))
+        self.assertEqual(result["status"], "approved_waiting_render")
+
+        with main.connect_db() as db:
+            job = db.execute("SELECT analysis_json FROM jobs WHERE id=?", (self.job_id,)).fetchone()
+            report = json.loads(job["analysis_json"])
+            report["candidates"][0]["pov_assessment"]["verdict"] = "unverified"
+            report["candidates"][0]["pov_assessment"]["score"] = 20
+            db.execute(
+                "UPDATE jobs SET analysis_json=? WHERE id=?",
+                (json.dumps(report), self.job_id),
+            )
+            db.commit()
+
+        main.RENDERING_ENABLED = True
+        with self.assertRaises(HTTPException) as blocked:
+            main.request_job_render(self.job_id)
+        self.assertEqual(blocked.exception.status_code, 409)
+        self.assertIn("POV-qualified", blocked.exception.detail)
 
     def test_dashboard_failure_count_includes_autonomous_plan_failures(self):
         with main.connect_db() as db:

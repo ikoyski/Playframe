@@ -2364,6 +2364,15 @@ def advance_autonomous_workflow(payload: AutonomousAdvanceRequest) -> dict[str, 
                     analysis_report=analysis_report,
                     settings=settings,
                 )
+                unqualified = _unqualified_pov_candidate_ids(
+                    plan_record.get("plan", {}) if isinstance(plan_record, dict) else {},
+                    analysis_report,
+                )
+                if unqualified:
+                    raise CreativeDirectorError(
+                        "Autonomous production requires verified POV-qualified footage for every selected clip; "
+                        "unqualified candidate(s): " + ", ".join(unqualified[:8])
+                    )
                 music_selection, music_error = _autonomous_music_selection(
                     db, job_id, plan_record["plan"], settings
                 )
@@ -2396,6 +2405,7 @@ def advance_autonomous_workflow(payload: AutonomousAdvanceRequest) -> dict[str, 
                         "candidate_timecodes_grounded": True,
                         "runtime_policy_validated": True,
                         "evidence_quality_validated": True,
+                        "pov_qualification_validated": True,
                         "music_rights_eligible": not music_selection.get("enabled") or bool(music_selection.get("segments")),
                         "human_review_bypassed": True,
                     },
@@ -2498,6 +2508,51 @@ def advance_autonomous_workflow(payload: AutonomousAdvanceRequest) -> dict[str, 
                 job_id=job_id,
             )
         return {"status": "failed", "job_id": job_id, "error": detail[:500]}
+
+
+def _unqualified_pov_candidate_ids(
+    plan: dict[str, Any],
+    analysis: dict[str, Any],
+) -> list[str]:
+    """Return every planned cut without a verified, high-confidence POV qualification."""
+    clips = plan.get("clips")
+    candidates = analysis.get("candidates")
+    if not isinstance(clips, list) or not isinstance(candidates, list):
+        return ["<invalid-plan-or-analysis>"]
+
+    candidate_by_id = {
+        item.get("candidate_id"): item
+        for item in candidates
+        if isinstance(item, dict) and isinstance(item.get("candidate_id"), str)
+    }
+    unqualified: list[str] = []
+    for clip in clips:
+        if not isinstance(clip, dict):
+            unqualified.append("<invalid-clip>")
+            continue
+        candidate_id = str(clip.get("candidate_id") or "<missing-candidate-id>")
+        candidate = candidate_by_id.get(candidate_id)
+        pov = candidate.get("pov_assessment") if isinstance(candidate, dict) else None
+        if not isinstance(pov, dict):
+            unqualified.append(candidate_id)
+            continue
+        try:
+            score = float(pov.get("score"))
+            confidence = float(pov.get("confidence"))
+        except (TypeError, ValueError):
+            unqualified.append(candidate_id)
+            continue
+        if (
+            pov.get("status") != "evaluated"
+            or pov.get("verdict") != "qualified"
+            or pov.get("classification") not in {"direct_combat", "relevant_setup"}
+            or not math.isfinite(score)
+            or score < 65
+            or not math.isfinite(confidence)
+            or confidence < 0.65
+        ):
+            unqualified.append(candidate_id)
+    return unqualified
 
 
 def creative_plan_matches_runtime_policy(plan: dict[str, Any], settings: dict[str, Any]) -> bool:
@@ -3067,6 +3122,16 @@ def validate_approved_render_plan(
             if not set(candidate_ids).issubset(ready_ids):
                 raise HTTPException(status_code=409, detail="Every human-approved cut must have a ready source preview")
     else:
+        unqualified = _unqualified_pov_candidate_ids(plan, analysis)
+        if unqualified:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "Machine-approved rendering requires current POV-qualified evidence for every selected clip; "
+                    "unqualified candidate(s): " + ", ".join(unqualified[:8])
+                    + ". Re-run footage analysis and generate a new autonomous plan."
+                ),
+            )
         music = plan.get("music_selection", {})
         settings = read_settings(db)
         if settings.get("music_enabled", True):
