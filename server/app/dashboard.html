@@ -149,7 +149,7 @@
     .candidate-score{color:var(--green)}
     .candidate-card h3{margin:9px 0 4px;font-size:12px;font-weight:750}
     .candidate-source{color:var(--dim);font:9px var(--mono);overflow-wrap:anywhere}
-    .candidate-meta{margin-top:8px;color:var(--muted);font:9px var(--mono);line-height:1.6}.pov-result{display:block;margin-top:7px;padding-top:6px;border-top:1px solid var(--line-soft);font:9px var(--mono);line-height:1.55}.pov-result.qualified{color:var(--green)}.pov-result.rejected{color:var(--red)}.pov-result.unverified{color:var(--orange)}.pov-rationale{display:block;margin-top:3px;color:var(--muted);white-space:normal}.pov-breakdown{display:block;margin-top:4px;color:var(--muted);font:8px var(--mono);white-space:normal}
+    .candidate-meta{margin-top:8px;color:var(--muted);font:9px var(--mono);line-height:1.6}.pov-result{display:block;margin-top:7px;padding-top:6px;border-top:1px solid var(--line-soft);font:9px var(--mono);line-height:1.55}.pov-result.qualified{color:var(--green)}.pov-result.rejected{color:var(--red)}.pov-result.unverified{color:var(--orange)}.pov-rationale{display:block;margin-top:3px;color:var(--muted);white-space:normal}.pov-breakdown{display:block;margin-top:4px;color:var(--muted);font:8px var(--mono);white-space:normal}.ocr-result{display:block;margin-top:6px;padding-top:6px;border-top:1px solid var(--line-soft);color:var(--muted);font:8px var(--mono);line-height:1.55;white-space:normal;overflow-wrap:anywhere}.ocr-result strong{color:var(--dim);letter-spacing:.08em}
     .candidate-empty{grid-column:1/-1;padding:24px;text-align:center;color:var(--muted);font-size:11px}
     .creative-panel{margin-top:18px}
     .creative-plan-list{display:grid;gap:12px;padding:16px}
@@ -850,6 +850,11 @@
         const breakdownMarkup = breakdown.length
           ? '<span class="pov-breakdown">' + esc(breakdown.join(" · ")) + '</span>'
           : "";
+        const ocr = candidate.ocr_intelligence || {};
+        const ocrText = String(ocr.text || "").trim();
+        const ocrMarkup = ocrText
+          ? '<span class="ocr-result"><strong>GLM-OCR</strong> · ' + esc(ocrText.slice(0, 360)) + '</span>'
+          : "";
         return '<article class="candidate-card">' +
           '<div class="candidate-top"><span>' + esc(candidate.candidate_id || "Candidate") + ' · ' + esc(formatTimecode(candidate.start_seconds)) + '–' + esc(formatTimecode(candidate.end_seconds)) + '</span><span class="candidate-score">' + score + '% signal</span></div>' +
           '<h3>' + esc(candidate.title || "Gameplay moment") + '</h3>' +
@@ -857,7 +862,7 @@
           '<div class="candidate-meta">Peak ' + esc(formatTimecode(candidate.peak_seconds)) + '<br>' + esc(evidence) +
           '<span class="pov-result ' + povClass + '">' + povLabel + ' · ' + povScore + '/100 · ' + esc(povDetail) +
           '<span class="pov-rationale">' + esc(pov.rationale || "Local POV vision assessment has not been completed.") + '</span>' +
-          breakdownMarkup + '</span></div>' +
+          breakdownMarkup + '</span>' + ocrMarkup + '</div>' +
           '</article>';
       }).join("");
     }
