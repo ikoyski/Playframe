@@ -12,7 +12,7 @@ from .selection_policy import (
     POLICY_ID as POV_OUTCOME_PRIORITY_POLICY,
     candidate_priority,
     candidate_sort_key,
-    outcome_priority_mode,
+    outcome_priority_mode as get_outcome_priority_mode,
 )
 
 
@@ -204,7 +204,7 @@ def build_evidence_payload(analysis_report: dict[str, Any], *, require_pov: bool
         })
 
     compact_candidates.sort(key=candidate_sort_key)
-    outcome_priority_mode = outcome_priority_mode([
+    outcome_priority_mode = get_outcome_priority_mode([
         {"pov_assessment": item.get("pov_assessment")} for item in compact_candidates
     ])
 
@@ -295,7 +295,7 @@ def validate_edit_plan(
             continue
         candidate_by_id[item["candidate_id"]] = item
 
-    outcome_priority_mode = outcome_priority_mode(list(candidate_by_id.values()))
+    outcome_priority_mode = get_outcome_priority_mode(list(candidate_by_id.values()))
 
     clips = raw_plan.get("clips")
     if not isinstance(clips, list):
