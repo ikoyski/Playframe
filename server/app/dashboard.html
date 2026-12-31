@@ -785,6 +785,9 @@
       }
       $("jobs").innerHTML = jobs.map(job => {
         const status = String(job.status || "queued").toLowerCase();
+        const autonomousStatus = String(job.autonomous_status || "").toLowerCase();
+        const pipelineFailed = status === "failed" || autonomousStatus === "failed";
+        const displayedStatus = pipelineFailed && status !== "failed" ? "failed" : status;
         const report = job.analysis_report || {};
         const candidateTotal = Number(report.candidate_count || (report.candidates || []).length || 0);
         const activityClass = ["staging","analyzing"].includes(status)
@@ -794,12 +797,23 @@
           ? "staging " + Math.round(Number(job.progress) || 0) + "%"
           : status === "staged" ? "staged · verified"
           : status === "analyzing" ? "analysis " + Math.round(Number(job.progress) || 0) + "%"
+          : status === "analyzed" && autonomousStatus === "failed" ? "planning failed"
           : status === "analyzed" ? "analyzed · " + candidateTotal + " candidates"
           : status;
+        const failureDetail = status === "failed"
+          ? String(job.message || "Processing failed")
+          : autonomousStatus === "failed" ? String(job.autonomous_error || "Autonomous planning failed") : "";
+        const reprocessButton = pipelineFailed
+          ? '<button class="archive-button" type="button" data-reprocess-job="' + esc(job.id) +
+            '" title="Queue a fresh processing attempt from the original recording">Reprocess ↻</button>'
+          : "";
         const source = String(job.source_path || "");
         const parts = source.split(/[\\/]/);
         const fileName = parts.pop() || source;
-        return '<tr><td><span class="source-name" title="' + esc(source) + '">' + esc(fileName) + '</span><span class="source-sub">' + esc(source) + '</span></td><td><span class="game-tag">' + esc(prettyGame(job.game_profile)) + '</span></td><td><span class="status-tag ' + esc(status) + activityClass + '">' + esc(statusLabel) + '</span></td><td>' + esc(formatDate(job.created_at)) + '</td></tr>';
+        return '<tr><td><span class="source-name" title="' + esc(source) + '">' + esc(fileName) + '</span><span class="source-sub">' + esc(source) + '</span>' +
+          (failureDetail ? '<span class="source-sub">' + esc(failureDetail) + '</span>' : '') + reprocessButton +
+          '</td><td><span class="game-tag">' + esc(prettyGame(job.game_profile)) + '</span></td><td><span class="status-tag ' +
+          esc(displayedStatus) + activityClass + '">' + esc(statusLabel) + '</span></td><td>' + esc(formatDate(job.created_at)) + '</td></tr>';
       }).join("");
     }
 
@@ -1570,6 +1584,41 @@
         if (status) status.textContent = error.message || "Plan generation failed";
         button.disabled = false;
         button.textContent = originalLabel;
+      }
+    });
+
+    $("jobs").addEventListener("click", async event => {
+      const button = event.target.closest("button[data-reprocess-job]");
+      if (!button || button.disabled) return;
+      const jobId = button.getAttribute("data-reprocess-job");
+      const sourceName = button.closest("tr")?.querySelector(".source-name")?.textContent || "this recording";
+      if (!window.confirm(
+        "Create a new processing attempt for " + sourceName +
+        "? The previous attempt and completed exports will be preserved. The worker will verify the original raw file before staging."
+      )) return;
+      button.disabled = true;
+      button.textContent = "Queueing…";
+      try {
+        const response = await fetch("/api/jobs/" + encodeURIComponent(jobId) + "/reprocess", {
+          method:"POST", headers:{"Content-Type":"application/json"}
+        });
+        const data = await response.json();
+        if (response.status === 401) { window.location.replace("/login"); return; }
+        if (!response.ok) throw new Error(data.detail || "Unable to reprocess recording");
+        await refresh();
+      } catch (error) {
+        button.disabled = false;
+        button.textContent = "Retry reprocess";
+        const row = button.closest("tr");
+        if (row) {
+          let detail = row.querySelector(".reprocess-error");
+          if (!detail) {
+            detail = document.createElement("span");
+            detail.className = "source-sub reprocess-error";
+            button.insertAdjacentElement("afterend", detail);
+          }
+          detail.textContent = error.message || "Reprocess request failed";
+        }
       }
     });
 
