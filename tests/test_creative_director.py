@@ -692,9 +692,10 @@ class CreativeDirectorEndpointTests(unittest.TestCase):
 
 
 
-    def mlbb_kill_report(self):
+    def outcome_priority_report(self, game_profile="generic"):
         report = pov_qualified_report()
-        report["selection_policy"] = "mlbb_pov_kills"
+        report["game_profile_resolved"] = game_profile
+        report["selection_policy"] = "pov_outcome_priority"
         attributions = [
             ("player_kill", "confirmed_player_kill"),
             ("player_assist", "confirmed_player_assist"),
@@ -710,38 +711,70 @@ class CreativeDirectorEndpointTests(unittest.TestCase):
             })
         return report
 
-    def test_mlbb_planner_prefers_confirmed_player_kills_over_assists(self):
-        evidence = build_evidence_payload(self.mlbb_kill_report())
+    def test_all_game_profiles_prioritize_player_kills_then_assists(self):
+        for profile in ("mlbb", "codm", "world_war_z", "left_4_dead_2", "generic"):
+            with self.subTest(profile=profile):
+                evidence = build_evidence_payload(self.outcome_priority_report(profile))
+                self.assertEqual(evidence["selection_policy"], "pov_outcome_priority")
+                self.assertEqual(evidence["outcome_priority_mode"], "player_kills_first")
+                self.assertEqual(
+                    [item["candidate_id"] for item in evidence["candidates"]],
+                    ["H001", "H002", "H003"],
+                )
+                self.assertEqual(
+                    [item["selection_priority"] for item in evidence["candidates"]],
+                    ["player_kill", "player_assist", "pov_highlight"],
+                )
 
-        self.assertEqual(evidence["selection_policy"], "mlbb_pov_kills")
-        self.assertEqual(evidence["kill_selection_mode"], "player_kills")
-        self.assertEqual([item["candidate_id"] for item in evidence["candidates"]], ["H001"])
-        pov = evidence["candidates"][0]["pov_assessment"]
-        self.assertEqual(pov["kill_verdict"], "confirmed_player_kill")
-
-    def test_mlbb_planner_uses_confirmed_assists_only_when_no_player_kills_exist(self):
-        report = self.mlbb_kill_report()
-        for candidate in report["candidates"]:
-            candidate["pov_assessment"]["kill_attribution"] = "player_assist"
-            candidate["pov_assessment"]["kill_verdict"] = "confirmed_player_assist"
+    def test_assists_are_next_priority_when_no_player_kill_is_confirmed(self):
+        report = self.outcome_priority_report("world_war_z")
+        report["candidates"][0]["pov_assessment"]["kill_verdict"] = "excluded"
+        report["candidates"][0]["pov_assessment"]["kill_attribution"] = "player_combat_no_kill"
 
         evidence = build_evidence_payload(report)
 
-        self.assertEqual(evidence["kill_selection_mode"], "player_assists")
-        self.assertEqual([item["candidate_id"] for item in evidence["candidates"]], ["H001", "H002", "H003"])
+        self.assertEqual(evidence["outcome_priority_mode"], "player_assists_first")
+        self.assertEqual(
+            [item["selection_priority"] for item in evidence["candidates"]],
+            ["player_assist", "pov_highlight", "pov_highlight"],
+        )
+        self.assertEqual([item["candidate_id"] for item in evidence["candidates"]], ["H002", "H001", "H003"])
 
-    def test_mlbb_planner_does_not_pad_with_teammate_or_uncertain_kills(self):
-        report = self.mlbb_kill_report()
+    def test_other_qualified_highlights_remain_available_without_confirmed_eliminations(self):
+        report = self.outcome_priority_report("left_4_dead_2")
         for candidate in report["candidates"]:
             candidate["pov_assessment"]["kill_verdict"] = "excluded"
+            candidate["pov_assessment"]["kill_attribution"] = "player_combat_no_kill"
 
-        with self.assertRaisesRegex(CreativeDirectorError, "no confidently confirmed POV-hero kills or assists"):
-            build_evidence_payload(report)
+        evidence = build_evidence_payload(report)
 
-    def test_mlbb_kill_plan_can_be_shorter_than_target_runtime(self):
-        report = self.mlbb_kill_report()
+        self.assertEqual(evidence["outcome_priority_mode"], "qualified_pov_highlights")
+        self.assertEqual(len(evidence["candidates"]), 3)
+        self.assertTrue(all(item["selection_priority"] == "pov_highlight" for item in evidence["candidates"]))
+
+    def test_plan_cannot_skip_player_kills_for_lower_priority_clips(self):
+        report = self.outcome_priority_report("codm")
         raw = sample_raw_plan()
-        raw["clips"] = [raw["clips"][0]]
+        raw["clips"] = raw["clips"][1:]
+        raw["clips"][0]["order"] = 1
+        raw["clips"][1]["order"] = 2
+
+        with self.assertRaises(CreativeDirectorError) as raised:
+            validate_edit_plan(
+                raw,
+                report,
+                ["tiktok"],
+                "1080x1920",
+                target_duration_seconds=45,
+                minimum_clip_count=2,
+                maximum_clip_count=2,
+            )
+
+        self.assertIn("skipped higher-priority POV outcome evidence", str(raised.exception))
+
+    def test_game_agnostic_priority_does_not_change_normal_runtime_requirement(self):
+        report = self.outcome_priority_report("codm")
+        raw = sample_raw_plan()
 
         plan = validate_edit_plan(
             raw,
@@ -749,31 +782,15 @@ class CreativeDirectorEndpointTests(unittest.TestCase):
             ["tiktok"],
             "1080x1920",
             target_duration_seconds=60,
-            minimum_clip_count=1,
-            maximum_clip_count=1,
+            minimum_clip_count=3,
+            maximum_clip_count=3,
         )
 
-        self.assertEqual(plan["selection_policy"], "mlbb_pov_kills")
-        self.assertEqual(plan["kill_selection_mode"], "player_kills")
-        self.assertEqual(plan["total_edit_duration_seconds"], 18.0)
-        self.assertLess(plan["total_edit_duration_seconds"], 60 * 0.8)
+        self.assertEqual(plan["selection_policy"], "pov_outcome_priority")
+        self.assertEqual(plan["outcome_priority_mode"], "player_kills_first")
+        self.assertEqual(plan["total_edit_duration_seconds"], 48.0)
         self.assertTrue(main.creative_plan_matches_runtime_policy(plan, {"target_duration": "60"}))
 
-    def test_mlbb_plan_validation_rejects_teammate_kill_candidate(self):
-        report = self.mlbb_kill_report()
-        raw = sample_raw_plan()
-        raw["clips"] = [{**raw["clips"][1], "order": 1}]
-
-        with self.assertRaisesRegex(CreativeDirectorError, "unknown candidate"):
-            validate_edit_plan(
-                raw,
-                report,
-                ["tiktok"],
-                "1080x1920",
-                target_duration_seconds=60,
-                minimum_clip_count=1,
-                maximum_clip_count=1,
-            )
 
 if __name__ == "__main__":
     unittest.main()

@@ -90,7 +90,7 @@ def _normalize_kill_attribution(
         "kill_attribution": attribution,
         "kill_verdict": verdict,
         "kill_confidence": round(confidence, 3),
-        "kill_rationale": rationale or "The model did not provide enough evidence to attribute an enemy-hero kill.",
+        "kill_rationale": rationale or "The model did not provide enough evidence to attribute an enemy elimination to the recorded player.",
         "kill_evidence": evidence,
     }
 
@@ -235,43 +235,45 @@ def _vision_prompt(candidate: dict[str, Any]) -> str:
         float(candidate.get("end_seconds", 0.0)) - float(candidate.get("start_seconds", 0.0)),
     )
     return (
-        "You are a strict gameplay point-of-view (POV) footage reviewer. "
+        "You are a strict gameplay point-of-view (POV) footage reviewer for any game genre, including "
+        "competitive multiplayer, cooperative PvE, survival, shooters, action games and other gameplay. "
         "The attached images are chronological samples from one continuous candidate clip. "
         f"Candidate duration: {duration:.1f} seconds. "
         "Evaluate ONLY what is visibly happening in the main playable scene from the recorded player's camera. "
-        "Do not use the minimap, kill feed, scoreboard, announcer banner, global event text, or HUD notifications "
-        "as proof that the recorded player participated. Ignore those UI regions when judging the action. "
-        "A global Savage/Maniac/kill announcement can happen elsewhere on the map while this POV is just walking. "
-        "If the visible hero is merely traversing, farming, or standing while a global announcement appears, "
-        "classify it as unrelated_global_event or inactive_traversal, not as a highlight. "
-        "Identify the camera-following/player-controlled hero in the main scene before judging participation. In MLBB this is usually the hero centered by the camera, but do not assume if the images are ambiguous. " +
-                "Only credit an attack, ability, damage exchange, pursuit or escape to the player when the same controlled hero is visibly involved. " +
-                "An allied hero fighting elsewhere or at the edge of the scene does not make this a player highlight. " +
-                "If you cannot reliably identify the controlled hero, choose relevant_observation or unclear rather than direct_combat. " +
-                "Do not infer off-screen kills or actions. Distinguish the player's own visible engagement from activity "
-        "performed by other heroes. "
-        "Separately attribute enemy-HERO eliminations using the entire chronological sequence. Return exactly one "
-        "kill_attribution: player_kill (the camera-following hero's visible attack/ability leads to an enemy hero "
-        "being eliminated), player_assist (the POV hero visibly contributes to a kill but another ally is the "
-        "confirmed finisher), player_combat_no_kill (the POV hero fights but no enemy-hero elimination is shown), "
-        "teammate_kill (another ally secures the kill without the POV hero visibly contributing), "
-        "unrelated_global_kill (a global announcement/kill feed reports an event away from the POV), or unclear. "
-        "Do not count jungle monsters, minions, turrets or objectives as enemy-hero kills. A global banner, kill-feed "
-        "entry, scoreboard change or ally portrait is never sufficient by itself to call player_kill. A clearly "
-        "player-addressed notification may corroborate the sequence only when the same POV hero is visibly engaged "
-        "with the eliminated enemy. Require visible continuity between the POV hero's engagement and the outcome; "
-        "if sampled frames miss the decisive moment or attribution is uncertain, return unclear. "
+        "Identify the player-controlled character, hero, unit or viewpoint before judging participation. "
+        "Do not use the minimap, kill feed, scoreboard, announcer banner, global event text, team notification "
+        "or HUD-only result as proof that the recorded player participated. A global kill or objective announcement "
+        "can describe an event elsewhere while this POV is doing something unrelated. "
+        "Only credit an attack, ability, damage exchange, pursuit, rescue, objective action or enemy elimination "
+        "to the player when the same controlled character is visibly involved in the sampled sequence. "
+        "An ally or teammate fighting elsewhere does not make this a player highlight. "
+        "If the controlled character or its participation cannot be identified reliably, choose relevant_observation "
+        "or unclear rather than direct_combat. Do not infer off-screen actions or outcomes. "
+        "Separately attribute hostile-entity eliminations using the entire chronological sequence. Return exactly one "
+        "kill_attribution: player_kill (the controlled player visibly causes an enemy/hostile entity to be eliminated), "
+        "player_assist (the controlled player visibly contributes to an elimination but an ally or teammate is the "
+        "confirmed finisher), player_combat_no_kill (the player visibly fights or engages enemies but no enemy "
+        "elimination is shown), teammate_kill (another player/ally secures an elimination without visible contribution "
+        "from the recorded player), unrelated_global_kill (a global announcement/feed reports an elimination away "
+        "from the POV), or unclear. This applies to enemy heroes, opposing players, hostile NPCs, special enemies "
+        "and other combatants appropriate to the game; do not restrict it to hero-based games. "
+        "Do not count ordinary objective progress, resource gathering, environmental destruction, scenery, minions "
+        "or non-hostile objects as enemy eliminations. A global banner, kill-feed entry, scoreboard change or ally "
+        "portrait is never sufficient by itself to call player_kill. Require visible continuity between the controlled "
+        "player's engagement and the enemy's outcome. If the game mode has no visible kill/assist attribution, or "
+        "sampled frames miss the decisive interaction or outcome, return unclear rather than guessing. "
         "Return kill_confidence from 0 to 1, a concise kill_rationale, and up to four short kill_evidence observations. "
-        "Use exactly one classification: direct_combat (the POV hero visibly participates in combat), "
-        "relevant_setup (meaningful visible ambush setup, pursuit, escape, or objective engagement), "
-        "relevant_observation (a clearly relevant nearby fight/objective is visible but player participation is uncertain), "
-        "inactive_traversal (ordinary walking, rotation, farming, or inactivity without meaningful engagement), "
+        "Use exactly one classification: direct_combat (the controlled player visibly participates in combat), "
+        "relevant_setup (meaningful visible pursuit, escape, rescue, defense, objective engagement or setup), "
+        "relevant_observation (a clearly relevant nearby event is visible but player participation is uncertain), "
+        "inactive_traversal (ordinary movement, looting, farming, waiting or inactivity without meaningful engagement), "
         "unrelated_global_event (global UI suggests an event but the visible POV is unrelated), "
         "or unclear (images do not provide enough evidence). "
-        "Score these five dimensions from 0 to 100: player_action, enemy_interaction, visible_outcome, gameplay_context, continuity. " +
-        "The deterministic aggregate weights are player_action 35%, enemy_interaction 25%, visible_outcome 20%, gameplay_context 15%, continuity 5%. " +
-        "Return the five values in score_breakdown, plus confidence from 0 to 1, a concise factual rationale, and up to five " +
-        "short observations of visible evidence. Be conservative: uncertain participation is not direct combat. "
+        "Score these five dimensions from 0 to 100: player_action, enemy_interaction, visible_outcome, gameplay_context, continuity. "
+        "The deterministic aggregate weights are player_action 35%, enemy_interaction 25%, visible_outcome 20%, "
+        "gameplay_context 15%, continuity 5%. Return the five values in score_breakdown, plus confidence from 0 to 1, "
+        "a concise factual rationale, and up to five short observations of visible evidence. Be conservative: "
+        "uncertain participation is not direct combat and uncertain eliminations are not player kills. "
         'Return only JSON with keys "classification", "score_breakdown", "confidence", "rationale", '
         '"visible_evidence", "kill_attribution", "kill_confidence", "kill_rationale", "kill_evidence".'
     )

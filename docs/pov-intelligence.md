@@ -16,7 +16,7 @@ This milestone adds a local vision review to each detected candidate. The vision
 6. The worker merges the independent results into each candidate. OCR text never changes the POV verdict or qualifies a candidate.
 7. The dashboard shows original event-signal confidence, the POV assessment, kill attribution and the separate GLM-OCR text.
 
-For MLBB, MiniCPM also returns a separate enemy-hero kill attribution. A player kill is confirmed only when the general POV verdict is qualified, the model reports direct combat, kill confidence is at least 0.85, and the deterministic score breakdown meets the player-action, enemy-interaction and visible-outcome thresholds. A player assist uses its own, slightly broader component thresholds. A global banner or kill-feed entry alone can never confirm a player kill.
+For every game profile, MiniCPM also returns a separate player-elimination attribution. A player kill is confirmed only when the general POV verdict is qualified, the model reports direct combat, kill confidence is at least 0.85, and the deterministic score breakdown meets the player-action, enemy-interaction and visible-outcome thresholds. A player assist uses its own, slightly broader component thresholds. The attribution applies to opposing players and hostile NPCs, not only MOBA heroes. A global banner or kill-feed entry alone can never confirm a player kill.
 
 The original recording remains on the worker. Only compact candidate metadata is sent to OpenRouter for creative planning.
 
@@ -35,16 +35,18 @@ Kill attribution is separate from the general POV classification:
 
 | Kill attribution | Meaning | Kill-selection decision |
 |---|---|---|
-| player_kill | The controlled hero's visible engagement leads to an enemy-hero elimination | Confirmed only with strong POV, interaction, outcome and kill-confidence evidence |
-| player_assist | The controlled hero visibly contributes to a kill finished by an ally | Secondary fallback only when no player kill is confirmed |
-| player_combat_no_kill | The controlled hero fights, but no enemy-hero elimination is shown | Excluded from kill-only selection |
-| teammate_kill | An ally secures an elimination without visible POV-hero contribution | Excluded |
-| unrelated_global_kill | HUD/audio reports a kill unrelated to the recorded POV | Excluded |
+| player_kill | The controlled character visibly causes an opposing player or hostile entity to be eliminated | Highest selection priority; confirmed only with strong POV, interaction, outcome and confidence evidence |
+| player_assist | The controlled character visibly contributes to an elimination finished by a teammate | Second selection priority |
+| player_combat_no_kill | The controlled character fights or engages enemies, but no elimination is shown | Remains eligible as a supporting POV highlight |
+| teammate_kill | A teammate secures an elimination without visible contribution from the recorded player | Never credited as the recorded player's kill; only independently relevant POV action may remain eligible |
+| unrelated_global_kill | HUD/audio reports an elimination unrelated to the recorded POV | Rejected as unrelated global activity |
 | unclear | The sampled sequence cannot establish attribution | Needs review; never auto-selected as a kill |
 
-The model must establish continuity between the POV hero's visible engagement and the enemy-hero outcome. It must not count jungle monsters, minions, turrets or objectives as enemy-hero kills. The normalized kill_verdict is confirmed_player_kill, confirmed_player_assist, excluded or needs_review. A missing or weak model response is never treated as a confirmed kill.
+The model must establish continuity between the controlled player's visible engagement and the hostile entity's outcome. It must not count objective progress, resource gathering, environmental destruction or non-hostile objects as enemy eliminations. The normalized kill_verdict is confirmed_player_kill, confirmed_player_assist, excluded or needs_review. A missing or weak model response is never treated as a confirmed kill.
 
-When the resolved profile is MLBB, the planner applies the mlbb_pov_kills selection policy: it supplies confirmed player-kill candidates only when at least one exists; otherwise, it supplies confirmed assists as a fallback. Teammate kills, ordinary combat, global announcements and uncertain candidates are not used as filler. A kill-focused edit may be shorter than the configured 45- or 60-second target when the available confirmed footage is limited. The target is a maximum, not a minimum. Other game profiles retain the general POV-relevant selection policy.
+Every game profile uses the same `pov_outcome_priority` selection policy. The server-side policy is isolated in `server/app/selection_policy.py`, which owns the canonical tier definitions, stable ranking key and priority-mode summary. The Creative Director sends candidates in this order: confirmed POV-player kills first, confirmed POV-player assists second, then other qualified POV highlights. Within a tier, stronger POV scores and evidence rank first.
+
+The model is instructed to use higher-priority candidates before lower-priority ones, and deterministic plan validation rejects a plan that skips an available kill for an assist or skips an available assist for an ordinary highlight. The policy does not force a kill-only edit: supporting moments remain eligible after the higher-priority tiers have been considered, so the edit can still tell a coherent story and meet the configured runtime when confirmed eliminations are limited or absent. Autonomous validation continues to reject POV-unqualified or unrelated global-event candidates. Teammate-only kills and global announcements are never credited to the recorded player.
 
 The POV score uses a deterministic weighted aggregate of five vision-assessed components:
 
@@ -94,15 +96,15 @@ The worker sends images only to the configured local endpoint. Do not point eith
 - relevant_observation is intentionally not auto-qualified because the player's participation may be unclear.
 - Model quality varies. Review explanations and source previews, especially while calibrating the local model and thresholds.
 
-## Acceptance checks for MLBB
+## Cross-game acceptance checks
 
-Use recordings containing both a global event and unrelated POV footage, plus recordings where the player participates in action without a large announcer cue.
+Test each supported genre, including MLBB and CODM multiplayer footage plus World War Z and Left 4 Dead 2 PvE footage.
 
-- A Savage/Maniac banner while the hero is walking elsewhere should be classified as unrelated_global_event or inactive_traversal and rejected when the model is confident.
-- A Balmond POV using a skill against a jungle monster while allied Claude kills enemy Hanabi should be assessed as Balmond's local jungle combat; the separate global kill must not be attributed to Balmond.
-- A visible player-hero engagement should be classified as direct_combat.
-- An ally fighting at the edge of the scene while the camera-following player hero is only walking must not qualify as direct_combat.
-- A visible, meaningful pursuit, escape, ambush setup or objective engagement may be relevant_setup.
+- A global kill banner or teammate kill while the recorded player is elsewhere must not be attributed to the POV player.
+- A visible enemy/hostile-NPC elimination caused by the controlled player should receive the highest selection priority.
+- A visible assist where the controlled player contributes and a teammate finishes the enemy should receive the second priority.
+- Ordinary combat without a confirmed elimination, objectives, rescues, survival and other qualified moments remain eligible as supporting highlights.
+- If no player kill or assist is confirmed, the planner should still produce an edit from other qualified POV moments.
 - Ambiguous frames should remain needs_review, not be force-approved.
 - In autonomous mode, only qualified candidates may reach creative planning.
 - In assisted mode, the dashboard must explain why a candidate is qualified, rejected or unverified.

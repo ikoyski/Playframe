@@ -20,7 +20,7 @@ from .game_profiles.detector import (
 from .game_profiles.registry import get_game_profile
 from .multimodal_evaluator import evaluate_candidate_intelligence
 
-ANALYZER_VERSION = "0.5.0"
+ANALYZER_VERSION = "0.6.0"
 DEFAULT_SAMPLE_INTERVAL_SECONDS = 3.0
 MAX_SAMPLED_FRAMES = 360
 MAX_CANDIDATES = 30
@@ -462,7 +462,7 @@ def analyze_video(
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "game_profile_requested": requested_profile,
         "game_profile_resolved": resolved_profile,
-        "selection_policy": "mlbb_pov_kills" if resolved_profile == "mlbb" else "pov_relevant",
+        "selection_policy": "pov_outcome_priority",
         "game_profile_name": profile.display_name,
         "game_profile_context": {
             "display_name": profile.display_name,
