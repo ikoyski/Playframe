@@ -649,22 +649,18 @@ def generate_edit_plan(
     profile_priorities = "; ".join(profile_context["highlight_priorities"]) or "corroborated activity and clear match or mission outcomes"
     profile_hashtags = ", ".join("#" + item for item in profile_context["hashtag_guidance"]) or "general gaming hashtags"
     selection_guidance = (
-        "MLBB PLAYER-KILL MONTAGE POLICY: Every supplied candidate has a locally evaluated, high-confidence "
-        "POV kill attribution. Select only these supplied candidates. The preferred mode is "
-        f"{kill_selection_mode.replace('_', ' ')}. When player-kill candidates exist, assists have already been "
-        "excluded and you must not add them back. When no player kill is confirmed, the supplied candidates are "
-        "confirmed player assists only. Never select teammate-only kills, ordinary combat without an enemy-hero "
-        "elimination, jungle/minion/objective farming, unrelated global announcements or uncertain attribution. "
-        "The requested runtime is a CEILING, not a minimum: build the strongest coherent sequence from the "
-        "confirmed footage, even when the result is substantially shorter than the target. Never pad with "
-        "unrelated footage or invent missing kills. "
-        if kill_focus else ""
+        "GAME-AGNOSTIC POV OUTCOME PRIORITY: Apply this priority to every game profile, not only MOBAs. "
+        "The current evidence priority mode is " + outcome_priority_mode.replace("_", " ") + ". "
+        "First prefer confirmed eliminations visibly caused by the recorded player (player_kill). "
+        "Next prefer confirmed assists where the recorded player visibly contributed but another teammate finished "
+        "the elimination (player_assist). After those, use other qualified POV highlights such as objectives, "
+        "rescues, survival, defense, traversal under pressure, match finishes or other profile-specific moments "
+        "to build a coherent edit and meet the requested runtime. If no player kill or assist is confirmed, "
+        "use the strongest other qualified POV highlights. Never label a teammate-only elimination or an unrelated "
+        "global announcement as the recorded player's kill. Do not treat a HUD banner or kill feed as proof of "
+        "player participation. "
     )
     runtime_guidance = (
-        "The complete sequence may be shorter than the requested runtime when the confirmed player-kill footage "
-        "is insufficient. Treat the target as a maximum, not a minimum; do not pad with assists when confirmed "
-        "kills are supplied, and never add teammate or global kills to fill time. "
-        if kill_focus else
         "The complete sequence must total at least 80 percent of the requested runtime and must never exceed it. "
     )
     system_prompt = (
@@ -711,11 +707,8 @@ def generate_edit_plan(
             "Use only supplied candidate IDs and timestamp ranges.",
             f"Return between {minimum_clip_count} and {maximum_clip_count} distinct clips in the clips array.",
             "Use timestamps relative to the original recording.",
-            (
-                "Keep the complete sequence within the selected target runtime. A shorter sequence is valid when confirmed player-kill footage is limited; do not pad."
-                if kill_focus else
-                "Keep the complete sequence within the selected target runtime and at least 80 percent of that runtime."
-            ),
+            "Keep the complete sequence within the selected target runtime and at least 80 percent of that runtime. "
+            "Prioritize confirmed POV-player kills, then confirmed assists, then other qualified POV highlights.",
             "Keep every individual cut between 4 and 18 seconds; prefer tight 8 to 14 second selections around the evidence peak.",
             "Do not create a clip from scene-change evidence alone if it has no candidate.",
             "Do not state that an OCR label proves an event happened.",
