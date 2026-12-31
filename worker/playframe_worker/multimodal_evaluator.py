@@ -13,6 +13,7 @@ def evaluate_candidate_intelligence(
     frames: list[Path],
     interval_seconds: float,
     progress: Callable[[int, str], None] | None = None,
+    game_profile: str = "generic",
 ) -> dict[str, Any]:
     """Run focused GLM-OCR enrichment and MiniCPM POV analysis concurrently.
 
@@ -29,6 +30,7 @@ def evaluate_candidate_intelligence(
             frames,
             interval_seconds,
             progress,
+            game_profile,
         )
         ocr_future = executor.submit(
             evaluate_candidate_ocr,
