@@ -837,10 +837,10 @@
         const povDetail = String(pov.classification || "not evaluated").replaceAll("_", " ");
         const killVerdict = String(pov.kill_verdict || "needs_review");
         const killLabels = {
-          confirmed_player_kill: "PLAYER KILL CONFIRMED",
+          confirmed_player_kill: "PLAYER ELIMINATION CONFIRMED",
           confirmed_player_assist: "PLAYER ASSIST CONFIRMED",
-          excluded: "NOT A PLAYER KILL",
-          needs_review: "KILL ATTRIBUTION UNCONFIRMED"
+          excluded: "NOT A PLAYER ELIMINATION",
+          needs_review: "ATTRIBUTION UNCONFIRMED"
         };
         const killClass = killVerdict === "confirmed_player_kill" || killVerdict === "confirmed_player_assist"
           ? "confirmed" : killVerdict === "excluded" ? "excluded" : "review";
@@ -921,9 +921,7 @@
           && Number(plan.target_duration_seconds) === targetDuration
           && clips.length > 0
           && clipDurations.every(duration => Number.isFinite(duration) && duration >= 4 && duration <= 18)
-          && (plan.selection_policy === "mlbb_pov_kills"
-            ? plannedRuntime >= 4
-            : plannedRuntime >= targetDuration * 0.8)
+          && plannedRuntime >= targetDuration * 0.8
           && plannedRuntime <= targetDuration + 0.5;
         const candidatesAvailable = Array.isArray((job.analysis_report || {}).candidates)
           && job.analysis_report.candidates.length > 0;
