@@ -189,5 +189,95 @@ class PovEvaluatorTests(unittest.TestCase):
         self.assertEqual(candidates[2]["pov_assessment"]["verdict"], "unverified")
 
 
+
+    def test_player_kill_requires_high_confidence_direct_pov_and_visible_outcome(self):
+        result = normalize_pov_assessment({
+            "classification": "direct_combat",
+            "confidence": 0.94,
+            "score_breakdown": {
+                "player_action": 92,
+                "enemy_interaction": 88,
+                "visible_outcome": 91,
+                "gameplay_context": 80,
+                "continuity": 82,
+            },
+            "kill_attribution": "player_kill",
+            "kill_confidence": 0.96,
+            "kill_rationale": "The controlled hero attacks the enemy hero and the same target is visibly eliminated.",
+            "kill_evidence": ["The centered hero lands the final visible attack", "The enemy hero disappears after the exchange"],
+        })
+
+        self.assertEqual(result["verdict"], "qualified")
+        self.assertEqual(result["kill_attribution"], "player_kill")
+        self.assertEqual(result["kill_verdict"], "confirmed_player_kill")
+        self.assertGreaterEqual(result["kill_confidence"], 0.85)
+
+    def test_teammate_and_global_kills_never_become_player_kills(self):
+        common = {
+            "classification": "direct_combat",
+            "confidence": 0.94,
+            "score_breakdown": {
+                "player_action": 92,
+                "enemy_interaction": 88,
+                "visible_outcome": 91,
+                "gameplay_context": 80,
+                "continuity": 82,
+            },
+            "kill_confidence": 0.98,
+        }
+        teammate = normalize_pov_assessment({
+            **common,
+            "kill_attribution": "teammate_kill",
+            "kill_rationale": "An allied hero elsewhere secures the elimination.",
+        })
+        global_event = normalize_pov_assessment({
+            **common,
+            "classification": "unrelated_global_event",
+            "kill_attribution": "unrelated_global_kill",
+            "kill_rationale": "A global announcement appears while the POV is elsewhere.",
+        })
+
+        self.assertEqual(teammate["kill_verdict"], "excluded")
+        self.assertEqual(global_event["verdict"], "reject")
+        self.assertEqual(global_event["kill_verdict"], "excluded")
+
+    def test_player_kill_with_uncertain_or_weak_visual_outcome_needs_review(self):
+        result = normalize_pov_assessment({
+            "classification": "direct_combat",
+            "confidence": 0.93,
+            "score_breakdown": {
+                "player_action": 90,
+                "enemy_interaction": 88,
+                "visible_outcome": 35,
+                "gameplay_context": 78,
+                "continuity": 70,
+            },
+            "kill_attribution": "player_kill",
+            "kill_confidence": 0.91,
+            "kill_rationale": "The model cannot verify that the enemy hero was eliminated by the POV hero.",
+        })
+
+        self.assertEqual(result["verdict"], "qualified")
+        self.assertEqual(result["kill_verdict"], "needs_review")
+
+    def test_player_combat_without_enemy_hero_kill_is_excluded_from_kill_selection(self):
+        result = normalize_pov_assessment({
+            "classification": "direct_combat",
+            "confidence": 0.91,
+            "score_breakdown": {
+                "player_action": 90,
+                "enemy_interaction": 85,
+                "visible_outcome": 20,
+                "gameplay_context": 80,
+                "continuity": 80,
+            },
+            "kill_attribution": "player_combat_no_kill",
+            "kill_confidence": 0.96,
+            "kill_rationale": "The hero fights jungle monsters, but no enemy hero is eliminated.",
+        })
+
+        self.assertEqual(result["verdict"], "qualified")
+        self.assertEqual(result["kill_verdict"], "excluded")
+
 if __name__ == "__main__":
     unittest.main()
