@@ -8,6 +8,13 @@ from typing import Any, Callable
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from .selection_policy import (
+    POLICY_ID as POV_OUTCOME_PRIORITY_POLICY,
+    candidate_priority,
+    candidate_sort_key,
+    outcome_priority_mode,
+)
+
 
 OPENROUTER_CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
 PLAN_SCHEMA_VERSION = 2
@@ -15,7 +22,6 @@ MAX_PLAN_CLIPS = 6
 MIN_CLIP_SECONDS = 4.0
 MAX_CLIP_SECONDS = 18.0
 LOW_CONFIDENCE_AUDIO_ONLY_THRESHOLD = 0.55
-POV_OUTCOME_PRIORITY_POLICY = "pov_outcome_priority"
 CREATIVE_PLAN_COMPLETION_TOKENS = 12000
 CREATIVE_PLAN_RETRY_COMPLETION_TOKENS = 18000
 
@@ -117,27 +123,6 @@ def _finite_number(value: Any, field: str) -> float:
     return number
 
 
-def _candidate_selection_priority(candidate: dict[str, Any]) -> tuple[int, str]:
-    """Rank confirmed POV eliminations ahead of assists and other relevant gameplay."""
-    pov = candidate.get("pov_assessment")
-    if not isinstance(pov, dict) or pov.get("status") != "evaluated" or pov.get("verdict") != "qualified":
-        return 3, "needs_review"
-    if pov.get("kill_verdict") == "confirmed_player_kill":
-        return 0, "player_kill"
-    if pov.get("kill_verdict") == "confirmed_player_assist":
-        return 1, "player_assist"
-    return 2, "pov_highlight"
-
-
-def _outcome_priority_mode(candidates: list[dict[str, Any]]) -> str:
-    priorities = [_candidate_selection_priority(item)[1] for item in candidates if isinstance(item, dict)]
-    if "player_kill" in priorities:
-        return "player_kills_first"
-    if "player_assist" in priorities:
-        return "player_assists_first"
-    return "qualified_pov_highlights"
-
-
 def build_evidence_payload(analysis_report: dict[str, Any], *, require_pov: bool = False) -> dict[str, Any]:
     """Minimize provider input: send candidate evidence, never media or raw OCR text."""
     candidates = analysis_report.get("candidates")
@@ -182,7 +167,7 @@ def build_evidence_payload(analysis_report: dict[str, Any], *, require_pov: bool
         scene_changes = candidate.get("scene_changes", [])
         compact_candidates.append({
             "candidate_id": candidate_id,
-            "selection_priority": _candidate_selection_priority(candidate)[1],
+            "selection_priority": candidate_priority(candidate)[1],
             "title": str(candidate.get("title", "Gameplay moment"))[:100],
             "start_seconds": candidate.get("start_seconds"),
             "end_seconds": candidate.get("end_seconds"),
@@ -218,17 +203,8 @@ def build_evidence_payload(analysis_report: dict[str, Any], *, require_pov: bool
             },
         })
 
-    compact_candidates.sort(
-        key=lambda item: (
-            {"player_kill": 0, "player_assist": 1, "pov_highlight": 2, "needs_review": 3}.get(
-                item.get("selection_priority"), 3
-            ),
-            -float(item.get("pov_assessment", {}).get("score") or 0),
-            -float(item.get("confidence") or 0),
-            float(item.get("start_seconds") or 0),
-        )
-    )
-    outcome_priority_mode = _outcome_priority_mode([
+    compact_candidates.sort(key=candidate_sort_key)
+    outcome_priority_mode = outcome_priority_mode([
         {"pov_assessment": item.get("pov_assessment")} for item in compact_candidates
     ])
 
@@ -319,7 +295,7 @@ def validate_edit_plan(
             continue
         candidate_by_id[item["candidate_id"]] = item
 
-    outcome_priority_mode = _outcome_priority_mode(list(candidate_by_id.values()))
+    outcome_priority_mode = outcome_priority_mode(list(candidate_by_id.values()))
 
     clips = raw_plan.get("clips")
     if not isinstance(clips, list):
@@ -647,11 +623,14 @@ def generate_edit_plan(
     selection_guidance = (
         "GAME-AGNOSTIC POV OUTCOME PRIORITY: Apply this priority to every game profile, not only MOBAs. "
         "The current evidence priority mode is " + outcome_priority_mode.replace("_", " ") + ". "
-        "First prefer confirmed eliminations visibly caused by the recorded player (player_kill). "
-        "Next prefer confirmed assists where the recorded player visibly contributed but another teammate finished "
-        "the elimination (player_assist). After those, use other qualified POV highlights such as objectives, "
-        "rescues, survival, defense, traversal under pressure, match finishes or other profile-specific moments "
-        "to build a coherent edit and meet the requested runtime. If no player kill or assist is confirmed, "
+        "Selection order is mandatory: use available confirmed player_kill candidates before any "
+        "player_assist candidates, and use available confirmed player_assist candidates before ordinary POV highlights, "
+        "subject to the requested clip-count and runtime limits. Within each tier, prefer stronger POV scores and "
+        "evidence. Do not skip a higher-priority eligible candidate merely because a lower-priority candidate has a "
+        "louder HUD/audio cue or a more dramatic global announcement. After higher-priority moments, use other "
+        "qualified POV highlights such as objectives, rescues, survival, defense, traversal under pressure, match "
+        "finishes or other profile-specific moments to build a coherent edit and meet the requested runtime. If no "
+        "player kill or assist is confirmed, "
         "use the strongest other qualified POV highlights. Never label a teammate-only elimination or an unrelated "
         "global announcement as the recorded player's kill. Do not treat a HUD banner or kill feed as proof of "
         "player participation. "
