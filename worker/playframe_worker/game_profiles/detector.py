@@ -1,7 +1,19 @@
 from __future__ import annotations
 
+import base64
+import json
+import logging
+import os
 import re
+from pathlib import Path
 from typing import Any
+
+import requests
+
+logger = logging.getLogger(__name__)
+
+SUPPORTED_VISUAL_PROFILES = {"mlbb", "codm", "world_war_z", "left_4_dead_2"}
+
 
 from .base import GameProfile
 from .registry import GAME_PROFILES, get_game_profile, resolve_profile_id
@@ -11,8 +23,19 @@ def normalize_ocr_text(text: str) -> str:
     return re.sub(r"[^A-Z0-9]+", " ", str(text or "").upper()).strip()
 
 
+def _generic_detection(reason: str, *, method: str = "auto", **extra: Any) -> dict[str, Any]:
+    return {
+        "method": method,
+        "resolved_profile": "generic",
+        "confidence": 0.0,
+        "matched_signatures": [],
+        "reason": reason,
+        **extra,
+    }
+
+
 def detect_game_profile(ocr_samples: list[dict[str, Any]]) -> dict[str, Any]:
-    """Conservatively identify a title from explicit branding visible in sampled OCR."""
+    """Identify supported titles from branding or a corroborated set of game-specific HUD cues."""
     corpus = " ".join(
         normalize_ocr_text(str(sample.get("text", "")))
         for sample in ocr_samples
@@ -26,40 +49,185 @@ def detect_game_profile(ocr_samples: list[dict[str, Any]]) -> dict[str, Any]:
             label for label, pattern, _weight in profile.identification_patterns
             if re.search(pattern, corpus, flags=re.IGNORECASE)
         ]
-        if found:
-            score = max(
-                weight for label, _pattern, weight in profile.identification_patterns
-                if label in found
-            )
-            matches.append((score, profile.profile_id, found))
+        if not found:
+            continue
+        weights = {
+            label: weight
+            for label, _pattern, weight in profile.identification_patterns
+        }
+        strong = [label for label in found if weights.get(label, 0.0) >= 0.95]
+        if strong:
+            score = max(weights[label] for label in strong)
+        elif len(found) >= 2:
+            # Individual HUD phrases can be shared by other games; require multiple
+            # distinct signals before allowing OCR alone to select a profile.
+            score = min(0.94, sum(weights[label] for label in found) / len(found) + 0.04)
+        else:
+            continue
+        matches.append((score, profile.profile_id, found))
 
     if not matches:
-        return {
-            "method": "auto",
-            "resolved_profile": "generic",
-            "confidence": 0.0,
-            "matched_signatures": [],
-            "reason": "No unambiguous game title was visible in sampled OCR; generic analysis was selected.",
-        }
+        return _generic_detection(
+            "No supported game identity or corroborated game-specific HUD signatures were visible in sampled OCR."
+        )
 
     matches.sort(key=lambda item: (-item[0], item[1]))
+    if len(matches) > 1 and matches[0][0] - matches[1][0] < 0.08:
+        return _generic_detection(
+            "OCR evidence contained competing game-profile signatures; visual verification is required.",
+            matched_signatures=matches[0][2],
+            competing_profiles=[item[1] for item in matches[:3]],
+        )
+
     score, profile_id, found = matches[0]
     return {
         "method": "auto",
         "resolved_profile": profile_id,
         "confidence": round(score, 3),
         "matched_signatures": found,
-        "reason": "A supported game's explicit title or abbreviation was visible in sampled OCR.",
+        "reason": (
+            "A supported game's explicit title or abbreviation was visible in sampled OCR."
+            if score >= 0.95
+            else "Multiple game-specific HUD signatures agreed on the supported title."
+        ),
     }
+
+
+def detect_game_profile_from_frames(frames: list[Path]) -> dict[str, Any]:
+    """Use the configured local vision model as a conservative fallback for OCR detection."""
+    endpoint = os.getenv("PLAYFRAME_POV_VISION_URL", "").strip()
+    model = os.getenv("PLAYFRAME_POV_VISION_MODEL", "").strip()
+    if not endpoint or not model:
+        return _generic_detection(
+            "Local visual game detection is not configured; generic analysis was selected.",
+            method="visual_unavailable",
+        )
+    if not frames:
+        return _generic_detection(
+            "No sampled frames were available for visual game detection.",
+            method="visual_unavailable",
+        )
+
+    selected: list[Path] = []
+    frame_count = len(frames)
+    sample_count = min(5, frame_count)
+    indices = (
+        [0] if sample_count == 1
+        else sorted({round(index * (frame_count - 1) / (sample_count - 1)) for index in range(sample_count)})
+    )
+    images: list[str] = []
+    for index in indices:
+        try:
+            images.append(base64.b64encode(Path(frames[index]).read_bytes()).decode("ascii"))
+            selected.append(Path(frames[index]))
+        except OSError as exc:
+            logger.warning("Unable to read frame for visual game detection: %s", exc)
+    if not images:
+        return _generic_detection(
+            "Sampled frames could not be read for visual game detection.",
+            method="visual_unavailable",
+        )
+
+    prompt = (
+        "Identify the exact game shown across these chronological gameplay screenshots. "
+        "Allowed game_profile values are mlbb, codm, world_war_z, left_4_dead_2, or generic. "
+        "MLBB is Mobile Legends: Bang Bang, a top-down mobile MOBA with lanes, hero abilities and MOBA HUD. "
+        "CODM is Call of Duty: Mobile, a mobile first-person shooter with weapon view, crosshair and FPS HUD. "
+        "World War Z is a third-person cooperative zombie shooter with large swarms and mission HUD. "
+        "Left 4 Dead 2 is a first-person cooperative zombie shooter with its distinctive survivor and infected HUD. "
+        "Do not classify from genre alone: distinguish World War Z from Left 4 Dead 2 and do not confuse "
+        "other MOBAs or shooters with these supported titles. Use generic for every unsupported game or when "
+        "the screenshots do not provide clear game-specific visual identity. "
+        "Return confidence from 0 to 1 and at least two concise visual_evidence cues for a supported title. "
+        'Return only JSON with keys "game_profile", "confidence", and "visual_evidence".'
+    )
+    try:
+        try:
+            timeout = int(os.getenv("PLAYFRAME_GAME_DETECTION_TIMEOUT_SECONDS", "120"))
+        except ValueError:
+            timeout = 120
+        timeout = max(10, min(timeout, 180))
+        response = requests.post(
+            endpoint,
+            json={
+                "model": model,
+                "prompt": prompt,
+                "images": images,
+                "stream": False,
+                "format": "json",
+                "options": {"temperature": 0.1, "num_predict": 256, "num_ctx": 4096},
+            },
+            timeout=timeout,
+        )
+        response.raise_for_status()
+        body = response.json()
+        raw_text = body.get("response", "") if isinstance(body, dict) else ""
+        decoded = json.loads(raw_text) if isinstance(raw_text, str) else {}
+        if not isinstance(decoded, dict):
+            raise ValueError("Visual game detector did not return a JSON object")
+        profile_id = resolve_profile_id(str(decoded.get("game_profile", "")))
+        if profile_id not in SUPPORTED_VISUAL_PROFILES:
+            return _generic_detection(
+                "The local vision model did not confidently identify one of the four supported games.",
+                method="visual",
+                visual_confidence=round(max(0.0, min(1.0, float(decoded.get("confidence", 0.0)))), 3)
+                if isinstance(decoded.get("confidence"), (int, float)) else 0.0,
+            )
+        try:
+            confidence = float(decoded.get("confidence", 0.0))
+        except (TypeError, ValueError):
+            confidence = 0.0
+        evidence = decoded.get("visual_evidence", [])
+        if not isinstance(evidence, list):
+            evidence = []
+        evidence = [
+            str(item).strip()[:120]
+            for item in evidence
+            if isinstance(item, (str, int, float)) and str(item).strip()
+        ][:4]
+        if confidence < 0.90 or len(evidence) < 2:
+            return _generic_detection(
+                "Visual game classification did not meet the confidence and evidence requirements; generic analysis was selected.",
+                method="visual",
+                visual_confidence=round(max(0.0, min(1.0, confidence)), 3),
+                visual_evidence=evidence,
+            )
+        return {
+            "method": "visual",
+            "resolved_profile": profile_id,
+            "confidence": round(min(1.0, max(0.0, confidence)), 3),
+            "matched_signatures": [],
+            "visual_evidence": evidence,
+            "reason": "The local vision model identified the supported game from multiple visible HUD and gameplay cues.",
+        }
+    except (requests.RequestException, ValueError, TypeError, KeyError, OSError) as exc:
+        detail = str(exc).strip()[:200] or type(exc).__name__
+        logger.warning("Local visual game detection failed: %s: %s", type(exc).__name__, detail)
+        return _generic_detection(
+            f"Local visual game detection failed ({type(exc).__name__}: {detail}); generic analysis was selected.",
+            method="visual_unavailable",
+        )
 
 
 def resolve_game_profile(
     requested_profile: str | None,
     ocr_samples: list[dict[str, Any]],
+    *,
+    frames: list[Path] | None = None,
 ) -> tuple[GameProfile, dict[str, Any]]:
     requested = str(requested_profile or "auto").strip().lower()
     if resolve_profile_id(requested) == "auto":
         detection = detect_game_profile(ocr_samples)
+        if detection["resolved_profile"] == "generic" and frames:
+            visual_detection = detect_game_profile_from_frames(frames)
+            if visual_detection["resolved_profile"] != "generic":
+                detection = visual_detection
+            else:
+                detection = {
+                    **detection,
+                    "visual_fallback": visual_detection,
+                    "reason": visual_detection.get("reason", detection["reason"]),
+                }
         return get_game_profile(detection["resolved_profile"]), {
             **detection,
             "requested_profile": requested,
@@ -85,8 +253,6 @@ def resolve_game_profile(
         "matched_signatures": [],
         "reason": "The requested profile is not registered; generic analysis was selected.",
     }
-
-
 def extract_events_from_text(
     text: str,
     timestamp_seconds: float,
