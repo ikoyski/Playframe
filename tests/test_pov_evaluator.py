@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT / "worker"))
 from playframe_worker.pov_evaluator import (
     evaluate_candidate_pov,
     normalize_pov_assessment,
+    _vision_prompt,
 )
 
 
@@ -153,6 +154,57 @@ class PovEvaluatorTests(unittest.TestCase):
             self.assertIn("hostile npcs", payload["prompt"].lower())
             self.assertNotIn("mlbb", payload["prompt"].lower())
             self.assertTrue(progress)
+
+
+    def test_mlbb_support_assist_requires_visible_same_fight_contribution(self):
+        common = {
+            "classification": "relevant_setup",
+            "confidence": 0.96,
+            "score_breakdown": {
+                "player_action": 88,
+                "enemy_interaction": 82,
+                "visible_outcome": 76,
+                "gameplay_context": 90,
+                "continuity": 85,
+            },
+            "kill_attribution": "player_assist",
+            "kill_confidence": 0.96,
+            "hero_name": "Angela",
+            "hero_role": "support",
+            "hero_role_confidence": 0.97,
+        }
+        visible = normalize_pov_assessment({
+            **common,
+            "support_assist_on_screen": True,
+            "support_assist_evidence": [
+                "Angela is visible beside the allied hero during the fight",
+                "A shield is applied before the ally eliminates the enemy",
+            ],
+        }, game_profile="mlbb")
+        off_screen = normalize_pov_assessment({
+            **common,
+            "support_assist_on_screen": False,
+            "support_assist_evidence": ["Only a global kill banner is visible"],
+        }, game_profile="mlbb")
+        unclear = normalize_pov_assessment(common, game_profile="mlbb")
+
+        self.assertEqual(visible["verdict"], "qualified")
+        self.assertEqual(visible["hero_role"], "support")
+        self.assertEqual(visible["kill_verdict"], "confirmed_player_assist")
+        self.assertEqual(visible["support_assist_on_screen"], True)
+        self.assertEqual(off_screen["kill_verdict"], "excluded")
+        self.assertEqual(unclear["kill_verdict"], "needs_review")
+
+    def test_mlbb_prompt_explains_support_role_and_on_screen_assist_rule(self):
+        prompt = _vision_prompt({
+            "start_seconds": 0,
+            "end_seconds": 20,
+        }, game_profile="mlbb").lower()
+        self.assertIn("mobile legends", prompt)
+        self.assertIn("hero_role", prompt)
+        self.assertIn("support_assist_on_screen", prompt)
+        self.assertIn("healing", prompt)
+        self.assertIn("off-screen", prompt)
 
     def test_candidates_over_evaluation_limit_remain_unverified(self):
         candidates = [
