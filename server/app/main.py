@@ -2525,6 +2525,16 @@ def _unqualified_pov_candidate_ids(
         for item in candidates
         if isinstance(item, dict) and isinstance(item.get("candidate_id"), str)
     }
+    kill_focus = plan.get("selection_policy") == "mlbb_pov_kills"
+    kill_selection_mode = plan.get("kill_selection_mode")
+    has_confirmed_player_kills = any(
+        isinstance(item, dict)
+        and isinstance(item.get("pov_assessment"), dict)
+        and item["pov_assessment"].get("status") == "evaluated"
+        and item["pov_assessment"].get("verdict") == "qualified"
+        and item["pov_assessment"].get("kill_verdict") == "confirmed_player_kill"
+        for item in candidates
+    )
     unqualified: list[str] = []
     for clip in clips:
         if not isinstance(clip, dict):
@@ -2552,6 +2562,17 @@ def _unqualified_pov_candidate_ids(
             or confidence < 0.65
         ):
             unqualified.append(candidate_id)
+            continue
+        if kill_focus:
+            expected_kill_verdict = (
+                "confirmed_player_kill"
+                if has_confirmed_player_kills and kill_selection_mode == "player_kills"
+                else "confirmed_player_assist"
+                if not has_confirmed_player_kills and kill_selection_mode == "player_assists"
+                else ""
+            )
+            if not expected_kill_verdict or pov.get("kill_verdict") != expected_kill_verdict:
+                unqualified.append(candidate_id)
     return unqualified
 
 
@@ -2581,7 +2602,8 @@ def creative_plan_matches_runtime_policy(plan: dict[str, Any], settings: dict[st
         durations.append(duration)
 
     total = sum(durations)
-    return target * 0.8 <= total <= target + 0.5
+    minimum_total = 4.0 if plan.get("selection_policy") == "mlbb_pov_kills" else target * 0.8
+    return minimum_total <= total <= target + 0.5
 
 
 @app.post("/api/jobs/{job_id}/creative-plan/approval")

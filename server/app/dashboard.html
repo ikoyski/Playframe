@@ -149,7 +149,7 @@
     .candidate-score{color:var(--green)}
     .candidate-card h3{margin:9px 0 4px;font-size:12px;font-weight:750}
     .candidate-source{color:var(--dim);font:9px var(--mono);overflow-wrap:anywhere}
-    .candidate-meta{margin-top:8px;color:var(--muted);font:9px var(--mono);line-height:1.6}.pov-result{display:block;margin-top:7px;padding-top:6px;border-top:1px solid var(--line-soft);font:9px var(--mono);line-height:1.55}.pov-result.qualified{color:var(--green)}.pov-result.rejected{color:var(--red)}.pov-result.unverified{color:var(--orange)}.pov-rationale{display:block;margin-top:3px;color:var(--muted);white-space:normal}.pov-breakdown{display:block;margin-top:4px;color:var(--muted);font:8px var(--mono);white-space:normal}.ocr-result{display:block;margin-top:6px;padding-top:6px;border-top:1px solid var(--line-soft);color:var(--muted);font:8px var(--mono);line-height:1.55;white-space:normal;overflow-wrap:anywhere}.ocr-result strong{color:var(--dim);letter-spacing:.08em}
+    .candidate-meta{margin-top:8px;color:var(--muted);font:9px var(--mono);line-height:1.6}.pov-result{display:block;margin-top:7px;padding-top:6px;border-top:1px solid var(--line-soft);font:9px var(--mono);line-height:1.55}.pov-result.qualified{color:var(--green)}.pov-result.rejected{color:var(--red)}.pov-result.unverified{color:var(--orange)}.pov-rationale{display:block;margin-top:3px;color:var(--muted);white-space:normal}.pov-breakdown{display:block;margin-top:4px;color:var(--muted);font:8px var(--mono);white-space:normal}.kill-attribution{display:block;margin-top:5px;color:var(--muted);font:8px var(--mono);white-space:normal}.kill-attribution.confirmed{color:var(--green)}.kill-attribution.excluded{color:var(--red)}.kill-attribution.review{color:var(--orange)}.ocr-result{display:block;margin-top:6px;padding-top:6px;border-top:1px solid var(--line-soft);color:var(--muted);font:8px var(--mono);line-height:1.55;white-space:normal;overflow-wrap:anywhere}.ocr-result strong{color:var(--dim);letter-spacing:.08em}
     .candidate-empty{grid-column:1/-1;padding:24px;text-align:center;color:var(--muted);font-size:11px}
     .creative-panel{margin-top:18px}
     .creative-plan-list{display:grid;gap:12px;padding:16px}
@@ -835,6 +835,21 @@
         const povLabel = verdict === "qualified" ? "POV QUALIFIED" : verdict === "reject" ? "POV REJECTED" : "POV UNVERIFIED";
         const povScore = pov.score === null || pov.score === undefined || !Number.isFinite(Number(pov.score)) ? "—" : Math.round(Number(pov.score));
         const povDetail = String(pov.classification || "not evaluated").replaceAll("_", " ");
+        const killVerdict = String(pov.kill_verdict || "needs_review");
+        const killLabels = {
+          confirmed_player_kill: "PLAYER KILL CONFIRMED",
+          confirmed_player_assist: "PLAYER ASSIST CONFIRMED",
+          excluded: "NOT A PLAYER KILL",
+          needs_review: "KILL ATTRIBUTION UNCONFIRMED"
+        };
+        const killClass = killVerdict === "confirmed_player_kill" || killVerdict === "confirmed_player_assist"
+          ? "confirmed" : killVerdict === "excluded" ? "excluded" : "review";
+        const killConfidence = pov.kill_confidence !== null && pov.kill_confidence !== undefined
+          && Number.isFinite(Number(pov.kill_confidence))
+          ? " · " + Math.round(Number(pov.kill_confidence) * 100) + "% confidence" : "";
+        const killMarkup = '<span class="kill-attribution ' + killClass + '">' +
+          esc(killLabels[killVerdict] || "KILL ATTRIBUTION UNCONFIRMED") + esc(killConfidence) +
+          (pov.kill_rationale ? '<br>' + esc(pov.kill_rationale) : '') + '</span>';
         const componentLabels = {
           player_action: "Action",
           enemy_interaction: "Engagement",
@@ -862,7 +877,7 @@
           '<div class="candidate-meta">Peak ' + esc(formatTimecode(candidate.peak_seconds)) + '<br>' + esc(evidence) +
           '<span class="pov-result ' + povClass + '">' + povLabel + ' · ' + povScore + '/100 · ' + esc(povDetail) +
           '<span class="pov-rationale">' + esc(pov.rationale || "Local POV vision assessment has not been completed.") + '</span>' +
-          breakdownMarkup + '</span>' + ocrMarkup + '</div>' +
+          breakdownMarkup + '</span>' + killMarkup + ocrMarkup + '</div>' +
           '</article>';
       }).join("");
     }
@@ -906,7 +921,9 @@
           && Number(plan.target_duration_seconds) === targetDuration
           && clips.length > 0
           && clipDurations.every(duration => Number.isFinite(duration) && duration >= 4 && duration <= 18)
-          && plannedRuntime >= targetDuration * 0.8
+          && (plan.selection_policy === "mlbb_pov_kills"
+            ? plannedRuntime >= 4
+            : plannedRuntime >= targetDuration * 0.8)
           && plannedRuntime <= targetDuration + 0.5;
         const candidatesAvailable = Array.isArray((job.analysis_report || {}).candidates)
           && job.analysis_report.candidates.length > 0;

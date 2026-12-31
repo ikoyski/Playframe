@@ -19,6 +19,7 @@ The worker runs on the Ryzen laptop, initiates outbound requests to the Playfram
 - Measures one-second audio activity windows and combines independent signals into timestamped highlight candidates.
 - Runs local GLM-OCR and MiniCPM-V candidate analysis concurrently through the existing Ollama service: GLM-OCR reads the peak-near frame for each selected candidate, while MiniCPM-V checks up to five chronological frames and judges the main gameplay POV separately from global kill banners, kill-feed text, minimap activity and announcer audio.
 - Records GLM-OCR text evidence separately from the POV classification, verdict, score, confidence, rationale and visible evidence. OCR text never overrides a POV verdict; unclear or unevaluated candidates remain unverified rather than being treated as good footage.
+- For MLBB, separately attributes enemy-hero kills to the camera-following player hero. Only high-confidence, directly supported player kills qualify for the primary montage; confirmed assists are a fallback when no player kills are confirmed. Teammate/global kills, jungle farming and uncertain attribution are excluded rather than used to fill the target runtime.
 - Keeps sampled frames on the worker and sends them only to the configured local vision endpoint; OpenRouter receives compact candidate metadata, never frames or source media.
 - Saves the structured candidate timeline in the control-plane SQLite database.
 - Polls for preview requests for its own staged jobs after analysis.
