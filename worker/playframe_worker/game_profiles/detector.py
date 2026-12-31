@@ -154,7 +154,7 @@ def detect_game_profile_from_frames(frames: list[Path]) -> dict[str, Any]:
                 "images": images,
                 "stream": False,
                 "format": "json",
-                "options": {"temperature": 0.1, "num_predict": 256, "num_ctx": 4096},
+                "options": {"temperature": 0.1, "num_predict": 256, "num_ctx": 8192},
             },
             timeout=timeout,
         )
