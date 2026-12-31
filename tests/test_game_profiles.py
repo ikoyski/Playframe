@@ -166,6 +166,7 @@ class GameProfileTests(unittest.TestCase):
                     profile, detection = resolve_game_profile(
                         "auto", [{"text": "generic gameplay"}], frames=frames
                     )
+                    self.assertEqual(post.call_args.kwargs["json"]["options"]["num_ctx"], 8192)
         self.assertEqual(profile.profile_id, "codm")
         self.assertEqual(detection["method"], "visual")
         self.assertGreaterEqual(detection["confidence"], 0.90)
