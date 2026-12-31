@@ -844,7 +844,8 @@
         };
         const killClass = killVerdict === "confirmed_player_kill" || killVerdict === "confirmed_player_assist"
           ? "confirmed" : killVerdict === "excluded" ? "excluded" : "review";
-        const killConfidence = Number.isFinite(Number(pov.kill_confidence))
+        const killConfidence = pov.kill_confidence !== null && pov.kill_confidence !== undefined
+          && Number.isFinite(Number(pov.kill_confidence))
           ? " · " + Math.round(Number(pov.kill_confidence) * 100) + "% confidence" : "";
         const killMarkup = '<span class="kill-attribution ' + killClass + '">' +
           esc(killLabels[killVerdict] || "KILL ATTRIBUTION UNCONFIRMED") + esc(killConfidence) +
