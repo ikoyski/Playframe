@@ -778,6 +778,10 @@
     }
 
     function renderJobs(jobs) {
+      const activeStatuses = new Set(["queued","staging","staged","analyzing"]);
+      const activeSourceKeys = new Set(jobs
+        .filter(job => activeStatuses.has(String(job.status || "").toLowerCase()))
+        .map(job => JSON.stringify([job.source_path, job.source_size, job.source_mtime_ns])));
       $("job-count").textContent = jobs.length + " RECORDINGS";
       if (!jobs.length) {
         $("jobs").innerHTML = '<tr><td colspan="4"><div class="empty-state"><div class="empty-icon">↳</div><strong>Nothing in the queue yet</strong><p>When the laptop worker checks in, stable recordings found in the raw folder will appear here.</p></div></td></tr>';
@@ -803,10 +807,12 @@
         const failureDetail = status === "failed"
           ? String(job.message || "Processing failed")
           : autonomousStatus === "failed" ? String(job.autonomous_error || "Autonomous planning failed") : "";
-        const reprocessButton = pipelineFailed
+        const sourceKey = JSON.stringify([job.source_path, job.source_size, job.source_mtime_ns]);
+        const attemptAlreadyActive = pipelineFailed && activeSourceKeys.has(sourceKey);
+        const reprocessButton = pipelineFailed && !attemptAlreadyActive
           ? '<button class="archive-button" type="button" data-reprocess-job="' + esc(job.id) +
             '" title="Queue a fresh processing attempt from the original recording">Reprocess ↻</button>'
-          : "";
+          : attemptAlreadyActive ? '<span class="source-sub">A new attempt is queued or running</span>' : "";
         const source = String(job.source_path || "");
         const parts = source.split(/[\\/]/);
         const fileName = parts.pop() || source;
