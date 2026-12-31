@@ -8,6 +8,11 @@ PROFILE = GameProfile(
     identification_patterns=(
         ("CALL OF DUTY MOBILE", r"\bCALL\s+OF\s+DUTY\s*[:\-]?\s*MOBILE\b", 0.99),
         ("CODM", r"\bCODM\b", 0.97),
+        ("SCORESTREAK", r"\bSCORE\s*STREAKS?\b", 0.88),
+        ("OPERATOR SKILL", r"\bOPERATOR\s+SKILL\b", 0.88),
+        ("KILL CONFIRMED", r"\bKILL\s+CONFIRMED\b", 0.84),
+        ("LOADOUT", r"\bLOADOUT\b", 0.74),
+        ("ARMORY", r"\bARMORY\b", 0.72),
     ),
     event_patterns=(
         ("NUCLEAR", r"\bNUCLEAR\b", 0.99),
