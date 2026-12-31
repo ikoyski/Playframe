@@ -20,7 +20,7 @@ from .game_profiles.detector import (
 from .game_profiles.registry import get_game_profile
 from .multimodal_evaluator import evaluate_candidate_intelligence
 
-ANALYZER_VERSION = "0.4.0"
+ANALYZER_VERSION = "0.5.0"
 DEFAULT_SAMPLE_INTERVAL_SECONDS = 3.0
 MAX_SAMPLED_FRAMES = 360
 MAX_CANDIDATES = 30
