@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -9,6 +10,8 @@ from typing import Any, Callable
 
 import requests
 
+
+logger = logging.getLogger(__name__)
 
 CLASSIFICATIONS = {
     "direct_combat",
@@ -21,7 +24,8 @@ CLASSIFICATIONS = {
 REJECT_CLASSIFICATIONS = {"inactive_traversal", "unrelated_global_event"}
 QUALIFIED_CLASSIFICATIONS = {"direct_combat", "relevant_setup"}
 DEFAULT_MAX_EVALUATIONS = 12
-DEFAULT_TIMEOUT_SECONDS = 60
+DEFAULT_TIMEOUT_SECONDS = 120
+DEFAULT_MAX_OUTPUT_TOKENS = 1024
 FRAME_TARGET_OFFSETS = (2.0, -4.0, 0.0, 4.0, -2.0)
 KILL_ATTRIBUTIONS = {
     "player_kill",
@@ -324,6 +328,13 @@ def evaluate_candidate_pov(
     except ValueError:
         timeout = DEFAULT_TIMEOUT_SECONDS
     timeout = max(10, min(timeout, 240))
+    try:
+        max_output_tokens = int(os.getenv(
+            "PLAYFRAME_POV_VISION_MAX_TOKENS", str(DEFAULT_MAX_OUTPUT_TOKENS)
+        ))
+    except ValueError:
+        max_output_tokens = DEFAULT_MAX_OUTPUT_TOKENS
+    max_output_tokens = max(256, min(max_output_tokens, 4096))
 
     ranked = sorted(
         candidates,
@@ -366,7 +377,7 @@ def evaluate_candidate_pov(
                     "images": images,
                     "stream": False,
                     "format": "json",
-                    "options": {"temperature": 0.1, "num_predict": 384},
+                    "options": {"temperature": 0.1, "num_predict": max_output_tokens},
                 },
                 timeout=timeout,
             )
@@ -394,9 +405,26 @@ def evaluate_candidate_pov(
             else:
                 unverified += 1
         except (requests.RequestException, ValueError, TypeError, KeyError) as exc:
+            detail = str(exc).strip()
+            if isinstance(exc, requests.HTTPError) and exc.response is not None:
+                response_detail = exc.response.text.strip()
+                if response_detail:
+                    detail = f"HTTP {exc.response.status_code}: {response_detail[:240]}"
+                else:
+                    detail = f"HTTP {exc.response.status_code}"
+            elif isinstance(exc, json.JSONDecodeError):
+                detail = f"Invalid model JSON at line {exc.lineno}, column {exc.colno}: {exc.msg}"
+            detail = (detail or type(exc).__name__)[:240]
+            logger.warning(
+                "Local POV vision failed for candidate %s using model %s: %s: %s",
+                candidate_id,
+                model,
+                type(exc).__name__,
+                detail,
+            )
             candidate["pov_assessment"] = _unverified_assessment(
                 "failed",
-                f"Local POV vision could not evaluate this candidate ({type(exc).__name__}); it remains unverified.",
+                f"Local POV vision failed ({type(exc).__name__}: {detail}); it remains unverified.",
             )
             unverified += 1
             kill_unverified_count += 1
