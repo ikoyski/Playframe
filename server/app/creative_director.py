@@ -647,7 +647,10 @@ def generate_edit_plan(
     if target_duration_seconds not in {45, 60}:
         target_duration_seconds = 60
 
-    minimum_clip_count = min(3, evidence["candidate_count"])
+    minimum_clip_count = (
+        1 if evidence["selection_policy"] == MLBB_KILL_SELECTION_POLICY
+        else min(3, evidence["candidate_count"])
+    )
     maximum_clip_count = min(MAX_PLAN_CLIPS, evidence["candidate_count"])
     response_schema = json.loads(json.dumps(PLAN_JSON_SCHEMA))
     response_schema["properties"]["clips"]["minItems"] = minimum_clip_count
@@ -882,7 +885,8 @@ def generate_edit_plan(
     if response_payload is None or validated_plan is None:
         raise CreativeDirectorError("OpenRouter did not return a valid creative plan after the corrective attempt")
     if autonomous_mode:
-        prune_weak_audio_only_clips(validated_plan)
+        if not kill_focus:
+            prune_weak_audio_only_clips(validated_plan)
         validated_plan["approval_mode"] = "autonomous_machine"
         validated_plan["human_approval_required"] = False
         # Legacy approval_required now explicitly represents human approval.
