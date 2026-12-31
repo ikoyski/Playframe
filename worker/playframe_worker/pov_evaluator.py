@@ -90,7 +90,7 @@ def _normalize_kill_attribution(
         "kill_attribution": attribution,
         "kill_verdict": verdict,
         "kill_confidence": round(confidence, 3),
-        "kill_rationale": rationale or "The model did not provide enough evidence to attribute an enemy-hero kill.",
+        "kill_rationale": rationale or "The model did not provide enough evidence to attribute an enemy elimination to the recorded player.",
         "kill_evidence": evidence,
     }
 
