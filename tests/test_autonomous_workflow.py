@@ -306,5 +306,58 @@ class AutonomousWorkflowTests(unittest.TestCase):
         self.assertIsNone(job["creative_plan_machine_approved_at"])
 
 
+
+    def test_autonomous_mlbb_kill_policy_rejects_assists_when_player_kills_exist(self):
+        analysis = {
+            "game_profile_resolved": "mlbb",
+            "selection_policy": "mlbb_pov_kills",
+            "candidates": [
+                {
+                    "candidate_id": "H001",
+                    "pov_assessment": {
+                        "status": "evaluated", "verdict": "qualified",
+                        "classification": "direct_combat", "score": 90, "confidence": 0.9,
+                        "kill_verdict": "confirmed_player_kill",
+                    },
+                },
+                {
+                    "candidate_id": "H002",
+                    "pov_assessment": {
+                        "status": "evaluated", "verdict": "qualified",
+                        "classification": "direct_combat", "score": 90, "confidence": 0.9,
+                        "kill_verdict": "confirmed_player_assist",
+                    },
+                },
+            ],
+        }
+        plan = {
+            "selection_policy": "mlbb_pov_kills",
+            "kill_selection_mode": "player_kills",
+            "clips": [{"candidate_id": "H002"}],
+        }
+
+        self.assertEqual(main._unqualified_pov_candidate_ids(plan, analysis), ["H002"])
+
+    def test_autonomous_mlbb_kill_policy_accepts_confirmed_player_kill(self):
+        analysis = {
+            "game_profile_resolved": "mlbb",
+            "selection_policy": "mlbb_pov_kills",
+            "candidates": [{
+                "candidate_id": "H001",
+                "pov_assessment": {
+                    "status": "evaluated", "verdict": "qualified",
+                    "classification": "direct_combat", "score": 90, "confidence": 0.9,
+                    "kill_verdict": "confirmed_player_kill",
+                },
+            }],
+        }
+        plan = {
+            "selection_policy": "mlbb_pov_kills",
+            "kill_selection_mode": "player_kills",
+            "clips": [{"candidate_id": "H001"}],
+        }
+
+        self.assertEqual(main._unqualified_pov_candidate_ids(plan, analysis), [])
+
 if __name__ == "__main__":
     unittest.main()
