@@ -2582,7 +2582,7 @@ def creative_plan_matches_runtime_policy(plan: dict[str, Any], settings: dict[st
         durations.append(duration)
 
     total = sum(durations)
-    minimum_total = 4.0 if plan.get("selection_policy") == "mlbb_pov_kills" else target * 0.8
+    minimum_total = target * 0.8
     return minimum_total <= total <= target + 0.5
 
 
