@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import math
 import os
 import re
 from pathlib import Path
@@ -108,7 +109,6 @@ def detect_game_profile_from_frames(frames: list[Path]) -> dict[str, Any]:
             method="visual_unavailable",
         )
 
-    selected: list[Path] = []
     frame_count = len(frames)
     sample_count = min(5, frame_count)
     indices = (
@@ -119,7 +119,6 @@ def detect_game_profile_from_frames(frames: list[Path]) -> dict[str, Any]:
     for index in indices:
         try:
             images.append(base64.b64encode(Path(frames[index]).read_bytes()).decode("ascii"))
-            selected.append(Path(frames[index]))
         except OSError as exc:
             logger.warning("Unable to read frame for visual game detection: %s", exc)
     if not images:
@@ -165,18 +164,20 @@ def detect_game_profile_from_frames(frames: list[Path]) -> dict[str, Any]:
         decoded = json.loads(raw_text) if isinstance(raw_text, str) else {}
         if not isinstance(decoded, dict):
             raise ValueError("Visual game detector did not return a JSON object")
+        try:
+            confidence = float(decoded.get("confidence", 0.0))
+        except (TypeError, ValueError):
+            confidence = 0.0
+        if not math.isfinite(confidence):
+            confidence = 0.0
+        confidence = max(0.0, min(1.0, confidence))
         profile_id = resolve_profile_id(str(decoded.get("game_profile", "")))
         if profile_id not in SUPPORTED_VISUAL_PROFILES:
             return _generic_detection(
                 "The local vision model did not confidently identify one of the four supported games.",
                 method="visual",
-                visual_confidence=round(max(0.0, min(1.0, float(decoded.get("confidence", 0.0)))), 3)
-                if isinstance(decoded.get("confidence"), (int, float)) else 0.0,
+                visual_confidence=round(confidence, 3),
             )
-        try:
-            confidence = float(decoded.get("confidence", 0.0))
-        except (TypeError, ValueError):
-            confidence = 0.0
         evidence = decoded.get("visual_evidence", [])
         if not isinstance(evidence, list):
             evidence = []
@@ -189,13 +190,13 @@ def detect_game_profile_from_frames(frames: list[Path]) -> dict[str, Any]:
             return _generic_detection(
                 "Visual game classification did not meet the confidence and evidence requirements; generic analysis was selected.",
                 method="visual",
-                visual_confidence=round(max(0.0, min(1.0, confidence)), 3),
+                visual_confidence=round(confidence, 3),
                 visual_evidence=evidence,
             )
         return {
             "method": "visual",
             "resolved_profile": profile_id,
-            "confidence": round(min(1.0, max(0.0, confidence)), 3),
+            "confidence": round(confidence, 3),
             "matched_signatures": [],
             "visual_evidence": evidence,
             "reason": "The local vision model identified the supported game from multiple visible HUD and gameplay cues.",
