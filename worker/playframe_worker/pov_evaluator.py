@@ -23,6 +23,76 @@ QUALIFIED_CLASSIFICATIONS = {"direct_combat", "relevant_setup"}
 DEFAULT_MAX_EVALUATIONS = 12
 DEFAULT_TIMEOUT_SECONDS = 60
 FRAME_TARGET_OFFSETS = (2.0, -4.0, 0.0, 4.0, -2.0)
+KILL_ATTRIBUTIONS = {
+    "player_kill",
+    "player_assist",
+    "player_combat_no_kill",
+    "teammate_kill",
+    "unrelated_global_kill",
+    "unclear",
+}
+KILL_CONFIDENCE_THRESHOLD = 0.85
+
+
+def _normalize_kill_attribution(
+    payload: dict[str, Any],
+    classification: str,
+    pov_verdict: str,
+    score_breakdown: dict[str, int],
+) -> dict[str, Any]:
+    """Require strong POV, interaction and outcome evidence before confirming a player kill."""
+    attribution = str(payload.get("kill_attribution", "unclear")).strip().lower()
+    if attribution not in KILL_ATTRIBUTIONS:
+        attribution = "unclear"
+    confidence = _bounded_number(payload.get("kill_confidence"), 0.0, 1.0, 0.0)
+    rationale = str(payload.get("kill_rationale", "")).strip()[:240]
+    raw_evidence = payload.get("kill_evidence", [])
+    if not isinstance(raw_evidence, list):
+        raw_evidence = []
+    evidence = [
+        str(item).strip()[:120]
+        for item in raw_evidence
+        if isinstance(item, (str, int, float)) and str(item).strip()
+    ][:4]
+
+    player_action = score_breakdown.get("player_action", -1)
+    enemy_interaction = score_breakdown.get("enemy_interaction", -1)
+    visible_outcome = score_breakdown.get("visible_outcome", -1)
+    confirmed_base = (
+        confidence >= KILL_CONFIDENCE_THRESHOLD
+        and pov_verdict == "qualified"
+        and classification == "direct_combat"
+        and bool(score_breakdown)
+    )
+
+    if attribution == "player_kill":
+        confirmed = (
+            confirmed_base
+            and player_action >= 75
+            and enemy_interaction >= 65
+            and visible_outcome >= 70
+        )
+        verdict = "confirmed_player_kill" if confirmed else "needs_review"
+    elif attribution == "player_assist":
+        confirmed = (
+            confirmed_base
+            and player_action >= 65
+            and enemy_interaction >= 60
+            and visible_outcome >= 55
+        )
+        verdict = "confirmed_player_assist" if confirmed else "needs_review"
+    elif attribution in {"player_combat_no_kill", "teammate_kill", "unrelated_global_kill"}:
+        verdict = "excluded" if confidence >= 0.75 else "needs_review"
+    else:
+        verdict = "needs_review"
+
+    return {
+        "kill_attribution": attribution,
+        "kill_verdict": verdict,
+        "kill_confidence": round(confidence, 3),
+        "kill_rationale": rationale or "The model did not provide enough evidence to attribute an enemy-hero kill.",
+        "kill_evidence": evidence,
+    }
 
 
 def _bounded_number(value: Any, minimum: float, maximum: float, default: float) -> float:
@@ -91,6 +161,9 @@ def normalize_pov_assessment(payload: dict[str, Any]) -> dict[str, Any]:
     else:
         verdict = "needs_review"
 
+    kill_assessment = _normalize_kill_attribution(
+        payload, classification, verdict, score_breakdown
+    )
     return {
         "status": "evaluated",
         "classification": classification,
@@ -100,6 +173,7 @@ def normalize_pov_assessment(payload: dict[str, Any]) -> dict[str, Any]:
         "confidence": round(confidence, 3),
         "rationale": rationale or "The vision model did not provide a usable explanation.",
         "visible_evidence": evidence,
+        **kill_assessment,
     }
 
 def _unverified_assessment(status: str, rationale: str) -> dict[str, Any]:
@@ -111,6 +185,11 @@ def _unverified_assessment(status: str, rationale: str) -> dict[str, Any]:
         "confidence": None,
         "rationale": rationale[:280],
         "visible_evidence": [],
+        "kill_attribution": "unclear",
+        "kill_verdict": "needs_review",
+        "kill_confidence": None,
+        "kill_rationale": rationale[:240],
+        "kill_evidence": [],
     }
 
 
@@ -171,6 +250,18 @@ def _vision_prompt(candidate: dict[str, Any]) -> str:
                 "If you cannot reliably identify the controlled hero, choose relevant_observation or unclear rather than direct_combat. " +
                 "Do not infer off-screen kills or actions. Distinguish the player's own visible engagement from activity "
         "performed by other heroes. "
+        "Separately attribute enemy-HERO eliminations using the entire chronological sequence. Return exactly one "
+        "kill_attribution: player_kill (the camera-following hero's visible attack/ability leads to an enemy hero "
+        "being eliminated), player_assist (the POV hero visibly contributes to a kill but another ally is the "
+        "confirmed finisher), player_combat_no_kill (the POV hero fights but no enemy-hero elimination is shown), "
+        "teammate_kill (another ally secures the kill without the POV hero visibly contributing), "
+        "unrelated_global_kill (a global announcement/kill feed reports an event away from the POV), or unclear. "
+        "Do not count jungle monsters, minions, turrets or objectives as enemy-hero kills. A global banner, kill-feed "
+        "entry, scoreboard change or ally portrait is never sufficient by itself to call player_kill. A clearly "
+        "player-addressed notification may corroborate the sequence only when the same POV hero is visibly engaged "
+        "with the eliminated enemy. Require visible continuity between the POV hero's engagement and the outcome; "
+        "if sampled frames miss the decisive moment or attribution is uncertain, return unclear. "
+        "Return kill_confidence from 0 to 1, a concise kill_rationale, and up to four short kill_evidence observations. "
         "Use exactly one classification: direct_combat (the POV hero visibly participates in combat), "
         "relevant_setup (meaningful visible ambush setup, pursuit, escape, or objective engagement), "
         "relevant_observation (a clearly relevant nearby fight/objective is visible but player participation is uncertain), "
@@ -181,7 +272,8 @@ def _vision_prompt(candidate: dict[str, Any]) -> str:
         "The deterministic aggregate weights are player_action 35%, enemy_interaction 25%, visible_outcome 20%, gameplay_context 15%, continuity 5%. " +
         "Return the five values in score_breakdown, plus confidence from 0 to 1, a concise factual rationale, and up to five " +
         "short observations of visible evidence. Be conservative: uncertain participation is not direct combat. "
-        'Return only JSON with keys "classification", "score_breakdown", "confidence", "rationale", "visible_evidence".'
+        'Return only JSON with keys "classification", "score_breakdown", "confidence", "rationale", '
+        '"visible_evidence", "kill_attribution", "kill_confidence", "kill_rationale", "kill_evidence".'
     )
 
 
@@ -236,6 +328,7 @@ def evaluate_candidate_pov(
     )
     to_evaluate = {str(item.get("candidate_id")) for item in ranked[:max_evaluations]}
     evaluated = qualified = rejected = unverified = 0
+    player_kill_count = player_assist_count = kill_excluded_count = kill_unverified_count = 0
 
     for index, candidate in enumerate(candidates, start=1):
         candidate_id = str(candidate.get("candidate_id", ""))
@@ -278,6 +371,14 @@ def evaluate_candidate_pov(
             assessment = normalize_pov_assessment(decoded)
             candidate["pov_assessment"] = assessment
             evaluated += 1
+            if assessment["kill_verdict"] == "confirmed_player_kill":
+                player_kill_count += 1
+            elif assessment["kill_verdict"] == "confirmed_player_assist":
+                player_assist_count += 1
+            elif assessment["kill_verdict"] == "excluded":
+                kill_excluded_count += 1
+            else:
+                kill_unverified_count += 1
             if assessment["verdict"] == "qualified":
                 qualified += 1
             elif assessment["verdict"] == "reject":
@@ -304,4 +405,8 @@ def evaluate_candidate_pov(
         "qualified_count": qualified,
         "rejected_count": rejected,
         "unverified_count": unverified,
+        "player_kill_count": player_kill_count,
+        "player_assist_count": player_assist_count,
+        "kill_excluded_count": kill_excluded_count,
+        "kill_unverified_count": kill_unverified_count + (unverified - evaluated + evaluated - player_kill_count - player_assist_count - kill_excluded_count - kill_unverified_count),
     }
