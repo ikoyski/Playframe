@@ -15,6 +15,8 @@ MAX_PLAN_CLIPS = 6
 MIN_CLIP_SECONDS = 4.0
 MAX_CLIP_SECONDS = 18.0
 LOW_CONFIDENCE_AUDIO_ONLY_THRESHOLD = 0.55
+MLBB_KILL_SELECTION_POLICY = "mlbb_pov_kills"
+GENERAL_SELECTION_POLICY = "pov_relevant"
 CREATIVE_PLAN_COMPLETION_TOKENS = 12000
 CREATIVE_PLAN_RETRY_COMPLETION_TOKENS = 18000
 
@@ -116,12 +118,40 @@ def _finite_number(value: Any, field: str) -> float:
     return number
 
 
+def _mlbb_kill_candidate_ids(candidates: list[dict[str, Any]]) -> tuple[set[str], str]:
+    """Prefer confirmed player kills; use confirmed assists only when no kills are confirmed."""
+    kills: set[str] = set()
+    assists: set[str] = set()
+    for candidate in candidates:
+        if not isinstance(candidate, dict):
+            continue
+        candidate_id = candidate.get("candidate_id")
+        pov = candidate.get("pov_assessment")
+        if not isinstance(candidate_id, str) or not isinstance(pov, dict):
+            continue
+        if pov.get("status") != "evaluated" or pov.get("verdict") != "qualified":
+            continue
+        if pov.get("kill_verdict") == "confirmed_player_kill":
+            kills.add(candidate_id)
+        elif pov.get("kill_verdict") == "confirmed_player_assist":
+            assists.add(candidate_id)
+    if kills:
+        return kills, "player_kills"
+    return assists, "player_assists"
+
+
 def build_evidence_payload(analysis_report: dict[str, Any], *, require_pov: bool = False) -> dict[str, Any]:
     """Minimize provider input: send candidate evidence, never media or raw OCR text."""
     candidates = analysis_report.get("candidates")
     if not isinstance(candidates, list) or not candidates:
         raise CreativeDirectorError("The analysis report contains no highlight candidates")
 
+    profile_id = str(analysis_report.get("game_profile_resolved") or "generic").strip().lower()
+    selection_policy = str(
+        analysis_report.get("selection_policy")
+        or (MLBB_KILL_SELECTION_POLICY if profile_id == "mlbb" else GENERAL_SELECTION_POLICY)
+    )
+    kill_focus = selection_policy == MLBB_KILL_SELECTION_POLICY
     compact_candidates: list[dict[str, Any]] = []
     for candidate in candidates[:30]:
         if not isinstance(candidate, dict):
@@ -132,7 +162,11 @@ def build_evidence_payload(analysis_report: dict[str, Any], *, require_pov: bool
         pov = candidate.get("pov_assessment")
         pov = pov if isinstance(pov, dict) else {}
         pov_verdict = str(pov.get("verdict", "unverified"))
-        if pov_verdict == "reject" or (require_pov and pov_verdict != "qualified"):
+        if (
+            pov_verdict == "reject"
+            or (require_pov and pov_verdict != "qualified")
+            or (kill_focus and (pov.get("status") != "evaluated" or pov_verdict != "qualified"))
+        ):
             continue
         ocr_events = []
         for event in candidate.get("ocr_events", [])[:6]:
@@ -176,11 +210,31 @@ def build_evidence_payload(analysis_report: dict[str, Any], *, require_pov: bool
                 } if isinstance(pov.get("score_breakdown"), dict) else {},
                 "confidence": pov.get("confidence"),
                 "rationale": str(pov.get("rationale", ""))[:240],
+                "kill_attribution": str(pov.get("kill_attribution", "unclear"))[:32],
+                "kill_verdict": str(pov.get("kill_verdict", "needs_review"))[:32],
+                "kill_confidence": pov.get("kill_confidence"),
+                "kill_rationale": str(pov.get("kill_rationale", ""))[:240],
+                "kill_evidence": [
+                    str(item)[:100] for item in pov.get("kill_evidence", [])[:4]
+                ] if isinstance(pov.get("kill_evidence"), list) else [],
                 "visible_evidence": [
                     str(item)[:100] for item in pov.get("visible_evidence", [])[:4]
                 ] if isinstance(pov.get("visible_evidence"), list) else [],
             },
         })
+
+    kill_selection_mode = "not_applicable"
+    if kill_focus:
+        eligible_ids, kill_selection_mode = _mlbb_kill_candidate_ids(compact_candidates)
+        compact_candidates = [
+            item for item in compact_candidates if item.get("candidate_id") in eligible_ids
+        ]
+        if not compact_candidates:
+            raise CreativeDirectorError(
+                "MLBB kill-focused selection found no confidently confirmed POV-hero kills or assists. "
+                "No teammate-only kills, jungle farming, ordinary combat, global announcements or uncertain "
+                "attributions will be used as filler. Review the source or collect clearer kill footage."
+            )
 
     if not compact_candidates:
         if require_pov:
@@ -227,6 +281,8 @@ def build_evidence_payload(analysis_report: dict[str, Any], *, require_pov: bool
         }
     return {
         "game_profile": analysis_report.get("game_profile_resolved", "generic"),
+        "selection_policy": selection_policy,
+        "kill_selection_mode": kill_selection_mode,
         "game_profile_context": profile_context,
         "game_detection": detection_summary,
         "duration_seconds": media.get("duration_seconds"),
@@ -252,6 +308,12 @@ def validate_edit_plan(
     if target_duration_seconds not in {45, 60}:
         raise CreativeDirectorError("Target edit duration must be 45 or 60 seconds")
 
+    profile_id = str(analysis_report.get("game_profile_resolved") or "generic").strip().lower()
+    selection_policy = str(
+        analysis_report.get("selection_policy")
+        or (MLBB_KILL_SELECTION_POLICY if profile_id == "mlbb" else GENERAL_SELECTION_POLICY)
+    )
+    kill_focus = selection_policy == MLBB_KILL_SELECTION_POLICY
     source_candidates = analysis_report.get("candidates", [])
     candidate_by_id: dict[str, dict[str, Any]] = {}
     for item in source_candidates:
@@ -259,9 +321,25 @@ def validate_edit_plan(
             continue
         pov = item.get("pov_assessment")
         verdict = str(pov.get("verdict", "unverified")) if isinstance(pov, dict) else "unverified"
-        if verdict == "reject" or (require_pov and verdict != "qualified"):
+        if (
+            verdict == "reject"
+            or (require_pov and verdict != "qualified")
+            or (kill_focus and (not isinstance(pov, dict) or pov.get("status") != "evaluated" or verdict != "qualified"))
+        ):
             continue
         candidate_by_id[item["candidate_id"]] = item
+
+    kill_selection_mode = "not_applicable"
+    if kill_focus:
+        eligible_ids, kill_selection_mode = _mlbb_kill_candidate_ids(source_candidates)
+        candidate_by_id = {
+            candidate_id: item for candidate_id, item in candidate_by_id.items()
+            if candidate_id in eligible_ids
+        }
+        if not candidate_by_id:
+            raise CreativeDirectorError(
+                "MLBB plans require a confirmed POV-hero kill, or a confirmed player assist when no player kill is confirmed."
+            )
 
     clips = raw_plan.get("clips")
     if not isinstance(clips, list):
@@ -364,14 +442,21 @@ def validate_edit_plan(
         raise CreativeDirectorError("Select at least one publishing target in Production settings")
 
     total_duration = round(sum(item["duration_seconds"] for item in validated_clips), 2)
-    minimum_total = round(target_duration_seconds * 0.8, 2)
+    minimum_total = round(MIN_CLIP_SECONDS if kill_focus else target_duration_seconds * 0.8, 2)
     if total_duration < minimum_total or total_duration > target_duration_seconds + 0.5:
+        if kill_focus:
+            raise CreativeDirectorError(
+                f"Kill-focused runtime must be at least {minimum_total:g} seconds and must not exceed "
+                f"the {target_duration_seconds:g}-second target; short edits are allowed when confirmed kills are limited"
+            )
         raise CreativeDirectorError(
             f"Planned runtime must be between {minimum_total:g} and {target_duration_seconds:g} seconds"
         )
     return {
         "schema_version": PLAN_SCHEMA_VERSION,
         "target_duration_seconds": target_duration_seconds,
+        "selection_policy": selection_policy,
+        "kill_selection_mode": kill_selection_mode,
         "plan_title": _bounded_text(raw_plan.get("plan_title"), "plan_title", 100),
         "creative_direction": _bounded_text(raw_plan.get("creative_direction"), "creative_direction", 700),
         "target_platforms": platforms,
@@ -580,10 +665,33 @@ def generate_edit_plan(
         "Do not claim it has been rendered, approved, or published. "
     )
     profile_context = evidence["game_profile_context"]
+    selection_policy = evidence["selection_policy"]
+    kill_selection_mode = evidence["kill_selection_mode"]
+    kill_focus = selection_policy == MLBB_KILL_SELECTION_POLICY
     profile_priorities = "; ".join(profile_context["highlight_priorities"]) or "corroborated activity and clear match or mission outcomes"
     profile_hashtags = ", ".join("#" + item for item in profile_context["hashtag_guidance"]) or "general gaming hashtags"
+    selection_guidance = (
+        "MLBB PLAYER-KILL MONTAGE POLICY: Every supplied candidate has a locally evaluated, high-confidence "
+        "POV kill attribution. Select only these supplied candidates. The preferred mode is "
+        f"{kill_selection_mode.replace('_', ' ')}. When player-kill candidates exist, assists have already been "
+        "excluded and you must not add them back. When no player kill is confirmed, the supplied candidates are "
+        "confirmed player assists only. Never select teammate-only kills, ordinary combat without an enemy-hero "
+        "elimination, jungle/minion/objective farming, unrelated global announcements or uncertain attribution. "
+        "The requested runtime is a CEILING, not a minimum: build the strongest coherent sequence from the "
+        "confirmed footage, even when the result is substantially shorter than the target. Never pad with "
+        "unrelated footage or invent missing kills. "
+        if kill_focus else ""
+    )
+    runtime_guidance = (
+        "The complete sequence may be shorter than the requested runtime when the confirmed player-kill footage "
+        "is insufficient. Treat the target as a maximum, not a minimum; do not pad with assists when confirmed "
+        "kills are supplied, and never add teammate or global kills to fill time. "
+        if kill_focus else
+        "The complete sequence must total at least 80 percent of the requested runtime and must never exceed it. "
+    )
     system_prompt = (
         "You are Playframe, a gameplay short-form creative director. "
+        + selection_guidance
         f"The selected game profile is {profile_context['display_name']}. "
         f"Prioritize these profile-specific moments only when supported by supplied evidence: {profile_priorities}. "
         f"Caption guidance: {profile_context['caption_guidance']} "
@@ -596,7 +704,7 @@ def generate_edit_plan(
         f"Select between {minimum_clip_count} and {maximum_clip_count} distinct candidates. Never return an empty clips array or more clips than requested. "
         "Prioritize corroborated profile events, then supporting audio/scene evidence and narrative flow. Avoid repetitive events and weak filler. "
         "For each clip, choose a tight source range strictly inside that candidate's source window, centered on the evidence peak; "
-        "each clip must be 4 to 18 seconds. The complete sequence must total at least 80 percent of the requested runtime and must never exceed it. "
+        "each clip must be 4 to 18 seconds. " + runtime_guidance
         f"The requested total runtime is {target_duration_seconds} seconds. "
         "Prefer 8 to 14 second cuts, using longer holds only when the supplied window supports a sustained moment. "
         "Arrange selected clips in a compelling sequence, not necessarily source order. "
@@ -624,7 +732,11 @@ def generate_edit_plan(
             "Use only supplied candidate IDs and timestamp ranges.",
             f"Return between {minimum_clip_count} and {maximum_clip_count} distinct clips in the clips array.",
             "Use timestamps relative to the original recording.",
-            "Keep the complete sequence within the selected target runtime and at least 80 percent of that runtime.",
+            (
+                "Keep the complete sequence within the selected target runtime. A shorter sequence is valid when confirmed player-kill footage is limited; do not pad."
+                if kill_focus else
+                "Keep the complete sequence within the selected target runtime and at least 80 percent of that runtime."
+            ),
             "Keep every individual cut between 4 and 18 seconds; prefer tight 8 to 14 second selections around the evidence peak.",
             "Do not create a clip from scene-change evidence alone if it has no candidate.",
             "Do not state that an OCR label proves an event happened.",
