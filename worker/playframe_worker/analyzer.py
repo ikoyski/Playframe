@@ -462,6 +462,7 @@ def analyze_video(
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "game_profile_requested": requested_profile,
         "game_profile_resolved": resolved_profile,
+        "selection_policy": "mlbb_pov_kills" if resolved_profile == "mlbb" else "pov_relevant",
         "game_profile_name": profile.display_name,
         "game_profile_context": {
             "display_name": profile.display_name,
