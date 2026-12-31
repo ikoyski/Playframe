@@ -24,14 +24,23 @@ def evaluate_candidate_intelligence(
     pov_candidates = [dict(candidate) for candidate in candidates]
 
     with ThreadPoolExecutor(max_workers=2, thread_name_prefix="playframe-model") as executor:
-        pov_future = executor.submit(
-            evaluate_candidate_pov,
-            pov_candidates,
-            frames,
-            interval_seconds,
-            progress,
-            game_profile,
-        )
+        if game_profile == "generic":
+            pov_future = executor.submit(
+                evaluate_candidate_pov,
+                pov_candidates,
+                frames,
+                interval_seconds,
+                progress,
+            )
+        else:
+            pov_future = executor.submit(
+                evaluate_candidate_pov,
+                pov_candidates,
+                frames,
+                interval_seconds,
+                progress,
+                game_profile=game_profile,
+            )
         ocr_future = executor.submit(
             evaluate_candidate_ocr,
             ocr_candidates,
