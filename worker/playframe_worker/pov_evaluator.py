@@ -96,10 +96,22 @@ def _normalize_kill_attribution(
             and hero_role_confidence >= 0.85
         )
         if mlbb_support:
-            # An MLBB support assist only counts when the contribution and same fight
-            # are visible on the main playfield in the sampled player POV.
+            # Support healing, shielding, peel and control can be "relevant_setup";
+            # they still need strong action/interaction/outcome scores and visible proof.
+            support_base = (
+                confidence >= KILL_CONFIDENCE_THRESHOLD
+                and pov_verdict == "qualified"
+                and classification in {"direct_combat", "relevant_setup"}
+                and bool(score_breakdown)
+            )
             visible_support_contribution = payload.get("support_assist_on_screen") is True
-            confirmed = confirmed and visible_support_contribution
+            confirmed = (
+                support_base
+                and player_action >= 65
+                and enemy_interaction >= 60
+                and visible_outcome >= 55
+                and visible_support_contribution
+            )
             if payload.get("support_assist_on_screen") is False and confidence >= 0.75:
                 verdict = "excluded"
             else:
