@@ -146,7 +146,9 @@ class PovEvaluatorTests(unittest.TestCase):
             self.assertEqual(payload["model"], "test-vision-model")
             self.assertTrue(payload["images"])
             self.assertIn("Do not use the minimap", payload["prompt"])
-            self.assertIn("global savage", payload["prompt"].lower())
+            self.assertIn("any game genre", payload["prompt"].lower())
+            self.assertIn("hostile npcs", payload["prompt"].lower())
+            self.assertNotIn("mlbb", payload["prompt"].lower())
             self.assertTrue(progress)
 
     def test_candidates_over_evaluation_limit_remain_unverified(self):
@@ -203,8 +205,8 @@ class PovEvaluatorTests(unittest.TestCase):
             },
             "kill_attribution": "player_kill",
             "kill_confidence": 0.96,
-            "kill_rationale": "The controlled hero attacks the enemy hero and the same target is visibly eliminated.",
-            "kill_evidence": ["The centered hero lands the final visible attack", "The enemy hero disappears after the exchange"],
+            "kill_rationale": "The controlled player visibly attacks a hostile NPC and the same enemy is eliminated.",
+            "kill_evidence": ["The player-controlled character lands the final visible attack", "The hostile enemy disappears after the exchange"],
         })
 
         self.assertEqual(result["verdict"], "qualified")
