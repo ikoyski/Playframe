@@ -34,7 +34,6 @@ def _is_verified_mlbb_support(pov: dict[str, Any]) -> bool:
         and bool(str(pov.get("hero_name", "")).strip())
         and pov.get("hero_role") == "support"
         and _number(pov.get("hero_role_confidence")) >= 0.85
-        and pov.get("support_assist_on_screen") is True
     )
 
 
@@ -50,7 +49,11 @@ def candidate_priority(candidate: dict[str, Any]) -> tuple[int, str]:
 
     support_role = _is_verified_mlbb_support(pov)
     kill_verdict = pov.get("kill_verdict")
-    if support_role and kill_verdict == "confirmed_player_assist":
+    if (
+        support_role
+        and kill_verdict == "confirmed_player_assist"
+        and pov.get("support_assist_on_screen") is True
+    ):
         # The POV evaluator only confirms these for supports when the same fight
         # and the controlled hero's contribution are visible on-screen.
         return _PRIORITY["support_player_assist"], "support_player_assist"
