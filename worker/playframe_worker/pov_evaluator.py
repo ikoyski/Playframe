@@ -306,6 +306,10 @@ def evaluate_candidate_pov(
             "qualified_count": 0,
             "rejected_count": 0,
             "unverified_count": len(candidates),
+            "player_kill_count": 0,
+            "player_assist_count": 0,
+            "kill_excluded_count": 0,
+            "kill_unverified_count": len(candidates),
         }
 
     try:
@@ -338,6 +342,7 @@ def evaluate_candidate_pov(
                 "Candidate was outside the configured local-vision evaluation limit; it remains unverified.",
             )
             unverified += 1
+            kill_unverified_count += 1
             continue
 
         images = _candidate_frame_payload(candidate, frames, interval_seconds)
@@ -347,6 +352,7 @@ def evaluate_candidate_pov(
                 "No usable sampled frames were available for this candidate.",
             )
             unverified += 1
+            kill_unverified_count += 1
             continue
 
         try:
@@ -391,6 +397,7 @@ def evaluate_candidate_pov(
                 f"Local POV vision could not evaluate this candidate ({type(exc).__name__}); it remains unverified.",
             )
             unverified += 1
+            kill_unverified_count += 1
 
         reporter(
             88 + int(7 * (index / max(len(candidates), 1))),
@@ -408,5 +415,5 @@ def evaluate_candidate_pov(
         "player_kill_count": player_kill_count,
         "player_assist_count": player_assist_count,
         "kill_excluded_count": kill_excluded_count,
-        "kill_unverified_count": kill_unverified_count + (unverified - evaluated + evaluated - player_kill_count - player_assist_count - kill_excluded_count - kill_unverified_count),
+        "kill_unverified_count": kill_unverified_count,
     }
