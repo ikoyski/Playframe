@@ -374,6 +374,24 @@ def validate_edit_plan(
             "evidence_types": list(candidate.get("evidence_types", []))[:5],
         })
 
+    selected_ids = {item["candidate_id"] for item in validated_clips}
+    selected_priorities = [
+        candidate_priority(candidate_by_id[candidate_id])[0]
+        for candidate_id in selected_ids
+    ]
+    lowest_selected_priority = max(selected_priorities, default=3)
+    skipped_higher_priority = [
+        candidate_id
+        for candidate_id, candidate in candidate_by_id.items()
+        if candidate_id not in selected_ids
+        and candidate_priority(candidate)[0] < lowest_selected_priority
+    ]
+    if skipped_higher_priority:
+        raise CreativeDirectorError(
+            "Creative plan skipped higher-priority POV outcome evidence. "
+            "Select confirmed player kills before assists, and assists before other POV highlights."
+        )
+
     validated_clips.sort(key=lambda item: item["order"])
     if [item["order"] for item in validated_clips] != list(range(1, len(validated_clips) + 1)):
         raise CreativeDirectorError("Creative plan clip order must be continuous starting at 1")
