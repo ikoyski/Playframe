@@ -367,7 +367,7 @@ def _vision_prompt(candidate: dict[str, Any], game_profile: str = "generic") -> 
         'Return only JSON with keys "classification", "score_breakdown", "confidence", "rationale", '
         '"visible_evidence", "kill_attribution", "kill_confidence", "kill_rationale", "kill_evidence", '
         '"hero_name", "hero_role", "hero_role_confidence", "support_assist_on_screen", "support_assist_evidence". '
-        "For non-MLBB games use hero_name unknown, hero_role unknown, confidence 0 and null for support_assist_on_screen."
+        "When no hero-role assessment applies, use hero_name unknown, hero_role unknown, confidence 0 and null for support_assist_on_screen."
     )
 
 
