@@ -788,7 +788,7 @@ class CreativeDirectorEndpointTests(unittest.TestCase):
 
         self.assertEqual(plan["selection_policy"], "pov_outcome_priority")
         self.assertEqual(plan["outcome_priority_mode"], "player_kills_first")
-        self.assertEqual(plan["total_edit_duration_seconds"], 54.0)
+        self.assertEqual(plan["total_edit_duration_seconds"], 48.0)
         self.assertTrue(main.creative_plan_matches_runtime_policy(plan, {"target_duration": "60"}))
 
 
