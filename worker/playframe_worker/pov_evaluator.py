@@ -364,7 +364,7 @@ def evaluate_candidate_pov(
                     "images": images,
                     "stream": False,
                     "format": "json",
-                    "options": {"temperature": 0.1, "num_predict": 256},
+                    "options": {"temperature": 0.1, "num_predict": 384},
                 },
                 timeout=timeout,
             )
