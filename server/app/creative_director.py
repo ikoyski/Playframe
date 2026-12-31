@@ -183,7 +183,8 @@ def build_evidence_payload(analysis_report: dict[str, Any], *, require_pov: bool
         compact_candidates.append({
             "candidate_id": candidate_id,
             "selection_priority": _candidate_selection_priority(candidate)[1],
-            "title": str(candidate.get("title", "Gameplay moment"))[:100],            "start_seconds": candidate.get("start_seconds"),
+            "title": str(candidate.get("title", "Gameplay moment"))[:100],
+            "start_seconds": candidate.get("start_seconds"),
             "end_seconds": candidate.get("end_seconds"),
             "peak_seconds": candidate.get("peak_seconds"),
             "confidence": candidate.get("confidence"),
@@ -303,12 +304,7 @@ def validate_edit_plan(
     if target_duration_seconds not in {45, 60}:
         raise CreativeDirectorError("Target edit duration must be 45 or 60 seconds")
 
-    profile_id = str(analysis_report.get("game_profile_resolved") or "generic").strip().lower()
-    selection_policy = str(
-        analysis_report.get("selection_policy")
-        or (MLBB_KILL_SELECTION_POLICY if profile_id == "mlbb" else GENERAL_SELECTION_POLICY)
-    )
-    kill_focus = selection_policy == MLBB_KILL_SELECTION_POLICY
+    selection_policy = POV_OUTCOME_PRIORITY_POLICY
     source_candidates = analysis_report.get("candidates", [])
     candidate_by_id: dict[str, dict[str, Any]] = {}
     for item in source_candidates:
@@ -435,7 +431,7 @@ def validate_edit_plan(
         "schema_version": PLAN_SCHEMA_VERSION,
         "target_duration_seconds": target_duration_seconds,
         "selection_policy": selection_policy,
-        "kill_selection_mode": kill_selection_mode,
+        "outcome_priority_mode": outcome_priority_mode,
         "plan_title": _bounded_text(raw_plan.get("plan_title"), "plan_title", 100),
         "creative_direction": _bounded_text(raw_plan.get("creative_direction"), "creative_direction", 700),
         "target_platforms": platforms,
@@ -853,8 +849,7 @@ def generate_edit_plan(
     if response_payload is None or validated_plan is None:
         raise CreativeDirectorError("OpenRouter did not return a valid creative plan after the corrective attempt")
     if autonomous_mode:
-        if not kill_focus:
-            prune_weak_audio_only_clips(validated_plan)
+        prune_weak_audio_only_clips(validated_plan)
         validated_plan["approval_mode"] = "autonomous_machine"
         validated_plan["human_approval_required"] = False
         # Legacy approval_required now explicitly represents human approval.
