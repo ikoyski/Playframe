@@ -34,6 +34,7 @@ def _is_verified_mlbb_support(pov: dict[str, Any]) -> bool:
         and bool(str(pov.get("hero_name", "")).strip())
         and pov.get("hero_role") == "support"
         and _number(pov.get("hero_role_confidence")) >= 0.85
+        and pov.get("support_assist_on_screen") is True
     )
 
 
