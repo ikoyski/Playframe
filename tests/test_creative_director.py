@@ -26,6 +26,7 @@ def sample_report():
     return {
         "schema_version": 1,
         "game_profile_resolved": "mlbb",
+        "selection_policy": "pov_relevant",
         "media": {
             "duration_seconds": 600,
             "video": {"width": 1920, "height": 1080},
@@ -689,6 +690,90 @@ class CreativeDirectorEndpointTests(unittest.TestCase):
 
         self.assertEqual(raised.exception.status_code, 503)
 
+
+
+    def mlbb_kill_report(self):
+        report = pov_qualified_report()
+        report["selection_policy"] = "mlbb_pov_kills"
+        attributions = [
+            ("player_kill", "confirmed_player_kill"),
+            ("player_assist", "confirmed_player_assist"),
+            ("teammate_kill", "excluded"),
+        ]
+        for candidate, (attribution, verdict) in zip(report["candidates"], attributions):
+            candidate["pov_assessment"].update({
+                "kill_attribution": attribution,
+                "kill_verdict": verdict,
+                "kill_confidence": 0.96,
+                "kill_rationale": "Test evidence for " + attribution,
+                "kill_evidence": ["Candidate-local visual evidence"],
+            })
+        return report
+
+    def test_mlbb_planner_prefers_confirmed_player_kills_over_assists(self):
+        evidence = build_evidence_payload(self.mlbb_kill_report())
+
+        self.assertEqual(evidence["selection_policy"], "mlbb_pov_kills")
+        self.assertEqual(evidence["kill_selection_mode"], "player_kills")
+        self.assertEqual([item["candidate_id"] for item in evidence["candidates"]], ["H001"])
+        pov = evidence["candidates"][0]["pov_assessment"]
+        self.assertEqual(pov["kill_verdict"], "confirmed_player_kill")
+
+    def test_mlbb_planner_uses_confirmed_assists_only_when_no_player_kills_exist(self):
+        report = self.mlbb_kill_report()
+        for candidate in report["candidates"]:
+            candidate["pov_assessment"]["kill_attribution"] = "player_assist"
+            candidate["pov_assessment"]["kill_verdict"] = "confirmed_player_assist"
+
+        evidence = build_evidence_payload(report)
+
+        self.assertEqual(evidence["kill_selection_mode"], "player_assists")
+        self.assertEqual([item["candidate_id"] for item in evidence["candidates"]], ["H001", "H002", "H003"])
+
+    def test_mlbb_planner_does_not_pad_with_teammate_or_uncertain_kills(self):
+        report = self.mlbb_kill_report()
+        for candidate in report["candidates"]:
+            candidate["pov_assessment"]["kill_verdict"] = "excluded"
+
+        with self.assertRaisesRegex(CreativeDirectorError, "no confidently confirmed POV-hero kills or assists"):
+            build_evidence_payload(report)
+
+    def test_mlbb_kill_plan_can_be_shorter_than_target_runtime(self):
+        report = self.mlbb_kill_report()
+        raw = sample_raw_plan()
+        raw["clips"] = [raw["clips"][0]]
+
+        plan = validate_edit_plan(
+            raw,
+            report,
+            ["tiktok"],
+            "1080x1920",
+            target_duration_seconds=60,
+            minimum_clip_count=1,
+            maximum_clip_count=1,
+        )
+
+        self.assertEqual(plan["selection_policy"], "mlbb_pov_kills")
+        self.assertEqual(plan["kill_selection_mode"], "player_kills")
+        self.assertEqual(plan["total_edit_duration_seconds"], 18.0)
+        self.assertLess(plan["total_edit_duration_seconds"], 60 * 0.8)
+        self.assertTrue(main.creative_plan_matches_runtime_policy(plan, {"target_duration": "60"}))
+
+    def test_mlbb_plan_validation_rejects_teammate_kill_candidate(self):
+        report = self.mlbb_kill_report()
+        raw = sample_raw_plan()
+        raw["clips"] = [{**raw["clips"][1], "order": 1}]
+
+        with self.assertRaisesRegex(CreativeDirectorError, "unknown candidate"):
+            validate_edit_plan(
+                raw,
+                report,
+                ["tiktok"],
+                "1080x1920",
+                target_duration_seconds=60,
+                minimum_clip_count=1,
+                maximum_clip_count=1,
+            )
 
 if __name__ == "__main__":
     unittest.main()
