@@ -15,8 +15,7 @@ MAX_PLAN_CLIPS = 6
 MIN_CLIP_SECONDS = 4.0
 MAX_CLIP_SECONDS = 18.0
 LOW_CONFIDENCE_AUDIO_ONLY_THRESHOLD = 0.55
-MLBB_KILL_SELECTION_POLICY = "mlbb_pov_kills"
-GENERAL_SELECTION_POLICY = "pov_relevant"
+POV_OUTCOME_PRIORITY_POLICY = "pov_outcome_priority"
 CREATIVE_PLAN_COMPLETION_TOKENS = 12000
 CREATIVE_PLAN_RETRY_COMPLETION_TOKENS = 18000
 
@@ -118,26 +117,25 @@ def _finite_number(value: Any, field: str) -> float:
     return number
 
 
-def _mlbb_kill_candidate_ids(candidates: list[dict[str, Any]]) -> tuple[set[str], str]:
-    """Prefer confirmed player kills; use confirmed assists only when no kills are confirmed."""
-    kills: set[str] = set()
-    assists: set[str] = set()
-    for candidate in candidates:
-        if not isinstance(candidate, dict):
-            continue
-        candidate_id = candidate.get("candidate_id")
-        pov = candidate.get("pov_assessment")
-        if not isinstance(candidate_id, str) or not isinstance(pov, dict):
-            continue
-        if pov.get("status") != "evaluated" or pov.get("verdict") != "qualified":
-            continue
-        if pov.get("kill_verdict") == "confirmed_player_kill":
-            kills.add(candidate_id)
-        elif pov.get("kill_verdict") == "confirmed_player_assist":
-            assists.add(candidate_id)
-    if kills:
-        return kills, "player_kills"
-    return assists, "player_assists"
+def _candidate_selection_priority(candidate: dict[str, Any]) -> tuple[int, str]:
+    """Rank confirmed POV eliminations ahead of assists and other relevant gameplay."""
+    pov = candidate.get("pov_assessment")
+    if not isinstance(pov, dict) or pov.get("status") != "evaluated" or pov.get("verdict") != "qualified":
+        return 3, "needs_review"
+    if pov.get("kill_verdict") == "confirmed_player_kill":
+        return 0, "player_kill"
+    if pov.get("kill_verdict") == "confirmed_player_assist":
+        return 1, "player_assist"
+    return 2, "pov_highlight"
+
+
+def _outcome_priority_mode(candidates: list[dict[str, Any]]) -> str:
+    priorities = [_candidate_selection_priority(item)[1] for item in candidates if isinstance(item, dict)]
+    if "player_kill" in priorities:
+        return "player_kills_first"
+    if "player_assist" in priorities:
+        return "player_assists_first"
+    return "qualified_pov_highlights"
 
 
 def build_evidence_payload(analysis_report: dict[str, Any], *, require_pov: bool = False) -> dict[str, Any]:
@@ -146,12 +144,9 @@ def build_evidence_payload(analysis_report: dict[str, Any], *, require_pov: bool
     if not isinstance(candidates, list) or not candidates:
         raise CreativeDirectorError("The analysis report contains no highlight candidates")
 
-    profile_id = str(analysis_report.get("game_profile_resolved") or "generic").strip().lower()
-    selection_policy = str(
-        analysis_report.get("selection_policy")
-        or (MLBB_KILL_SELECTION_POLICY if profile_id == "mlbb" else GENERAL_SELECTION_POLICY)
-    )
-    kill_focus = selection_policy == MLBB_KILL_SELECTION_POLICY
+    # Outcome priority is shared by every game profile. Older MLBB-only reports
+    # are normalized to the same policy instead of retaining kill-only filtering.
+    selection_policy = POV_OUTCOME_PRIORITY_POLICY
     compact_candidates: list[dict[str, Any]] = []
     for candidate in candidates[:30]:
         if not isinstance(candidate, dict):
@@ -164,8 +159,7 @@ def build_evidence_payload(analysis_report: dict[str, Any], *, require_pov: bool
         pov_verdict = str(pov.get("verdict", "unverified"))
         if (
             pov_verdict == "reject"
-            or (require_pov and pov_verdict != "qualified")
-            or (kill_focus and (pov.get("status") != "evaluated" or pov_verdict != "qualified"))
+            or (require_pov and (pov.get("status") != "evaluated" or pov_verdict != "qualified"))
         ):
             continue
         ocr_events = []
@@ -188,8 +182,8 @@ def build_evidence_payload(analysis_report: dict[str, Any], *, require_pov: bool
         scene_changes = candidate.get("scene_changes", [])
         compact_candidates.append({
             "candidate_id": candidate_id,
-            "title": str(candidate.get("title", "Gameplay moment"))[:100],
-            "start_seconds": candidate.get("start_seconds"),
+            "selection_priority": _candidate_selection_priority(candidate)[1],
+            "title": str(candidate.get("title", "Gameplay moment"))[:100],            "start_seconds": candidate.get("start_seconds"),
             "end_seconds": candidate.get("end_seconds"),
             "peak_seconds": candidate.get("peak_seconds"),
             "confidence": candidate.get("confidence"),
@@ -223,18 +217,19 @@ def build_evidence_payload(analysis_report: dict[str, Any], *, require_pov: bool
             },
         })
 
-    kill_selection_mode = "not_applicable"
-    if kill_focus:
-        eligible_ids, kill_selection_mode = _mlbb_kill_candidate_ids(compact_candidates)
-        compact_candidates = [
-            item for item in compact_candidates if item.get("candidate_id") in eligible_ids
-        ]
-        if not compact_candidates:
-            raise CreativeDirectorError(
-                "MLBB kill-focused selection found no confidently confirmed POV-hero kills or assists. "
-                "No teammate-only kills, jungle farming, ordinary combat, global announcements or uncertain "
-                "attributions will be used as filler. Review the source or collect clearer kill footage."
-            )
+    compact_candidates.sort(
+        key=lambda item: (
+            {"player_kill": 0, "player_assist": 1, "pov_highlight": 2, "needs_review": 3}.get(
+                item.get("selection_priority"), 3
+            ),
+            -float(item.get("pov_assessment", {}).get("score") or 0),
+            -float(item.get("confidence") or 0),
+            float(item.get("start_seconds") or 0),
+        )
+    )
+    outcome_priority_mode = _outcome_priority_mode([
+        {"pov_assessment": item.get("pov_assessment")} for item in compact_candidates
+    ])
 
     if not compact_candidates:
         if require_pov:
@@ -282,7 +277,7 @@ def build_evidence_payload(analysis_report: dict[str, Any], *, require_pov: bool
     return {
         "game_profile": analysis_report.get("game_profile_resolved", "generic"),
         "selection_policy": selection_policy,
-        "kill_selection_mode": kill_selection_mode,
+        "outcome_priority_mode": outcome_priority_mode,
         "game_profile_context": profile_context,
         "game_detection": detection_summary,
         "duration_seconds": media.get("duration_seconds"),
@@ -323,23 +318,12 @@ def validate_edit_plan(
         verdict = str(pov.get("verdict", "unverified")) if isinstance(pov, dict) else "unverified"
         if (
             verdict == "reject"
-            or (require_pov and verdict != "qualified")
-            or (kill_focus and (not isinstance(pov, dict) or pov.get("status") != "evaluated" or verdict != "qualified"))
+            or (require_pov and (not isinstance(pov, dict) or pov.get("status") != "evaluated" or verdict != "qualified"))
         ):
             continue
         candidate_by_id[item["candidate_id"]] = item
 
-    kill_selection_mode = "not_applicable"
-    if kill_focus:
-        eligible_ids, kill_selection_mode = _mlbb_kill_candidate_ids(source_candidates)
-        candidate_by_id = {
-            candidate_id: item for candidate_id, item in candidate_by_id.items()
-            if candidate_id in eligible_ids
-        }
-        if not candidate_by_id:
-            raise CreativeDirectorError(
-                "MLBB plans require a confirmed POV-hero kill, or a confirmed player assist when no player kill is confirmed."
-            )
+    outcome_priority_mode = _outcome_priority_mode(list(candidate_by_id.values()))
 
     clips = raw_plan.get("clips")
     if not isinstance(clips, list):
@@ -442,13 +426,8 @@ def validate_edit_plan(
         raise CreativeDirectorError("Select at least one publishing target in Production settings")
 
     total_duration = round(sum(item["duration_seconds"] for item in validated_clips), 2)
-    minimum_total = round(MIN_CLIP_SECONDS if kill_focus else target_duration_seconds * 0.8, 2)
+    minimum_total = round(target_duration_seconds * 0.8, 2)
     if total_duration < minimum_total or total_duration > target_duration_seconds + 0.5:
-        if kill_focus:
-            raise CreativeDirectorError(
-                f"Kill-focused runtime must be at least {minimum_total:g} seconds and must not exceed "
-                f"the {target_duration_seconds:g}-second target; short edits are allowed when confirmed kills are limited"
-            )
         raise CreativeDirectorError(
             f"Planned runtime must be between {minimum_total:g} and {target_duration_seconds:g} seconds"
         )
@@ -647,10 +626,7 @@ def generate_edit_plan(
     if target_duration_seconds not in {45, 60}:
         target_duration_seconds = 60
 
-    minimum_clip_count = (
-        1 if evidence["selection_policy"] == MLBB_KILL_SELECTION_POLICY
-        else min(3, evidence["candidate_count"])
-    )
+    minimum_clip_count = min(3, evidence["candidate_count"])
     maximum_clip_count = min(MAX_PLAN_CLIPS, evidence["candidate_count"])
     response_schema = json.loads(json.dumps(PLAN_JSON_SCHEMA))
     response_schema["properties"]["clips"]["minItems"] = minimum_clip_count
@@ -669,8 +645,7 @@ def generate_edit_plan(
     )
     profile_context = evidence["game_profile_context"]
     selection_policy = evidence["selection_policy"]
-    kill_selection_mode = evidence["kill_selection_mode"]
-    kill_focus = selection_policy == MLBB_KILL_SELECTION_POLICY
+    outcome_priority_mode = evidence["outcome_priority_mode"]
     profile_priorities = "; ".join(profile_context["highlight_priorities"]) or "corroborated activity and clear match or mission outcomes"
     profile_hashtags = ", ".join("#" + item for item in profile_context["hashtag_guidance"]) or "general gaming hashtags"
     selection_guidance = (
