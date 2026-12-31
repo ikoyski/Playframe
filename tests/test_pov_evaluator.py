@@ -145,6 +145,7 @@ class PovEvaluatorTests(unittest.TestCase):
             payload = post.call_args.kwargs["json"]
             self.assertEqual(payload["model"], "test-vision-model")
             self.assertEqual(payload["options"]["num_predict"], 1024)
+            self.assertEqual(payload["options"]["num_ctx"], 8192)
             self.assertEqual(post.call_args.kwargs["timeout"], 120)
             self.assertTrue(payload["images"])
             self.assertIn("Do not use the minimap", payload["prompt"])
