@@ -8,6 +8,10 @@ PROFILE = GameProfile(
     identification_patterns=(
         ("WORLD WAR Z", r"\bWORLD\s+WAR\s*:?\s*Z\b", 0.99),
         ("WWZ", r"\bWWZ\b", 0.96),
+        ("SWARM INCOMING", r"\bSWARM\s+(?:IS\s+)?INCOMING\b", 0.88),
+        ("SPECIAL INFECTED", r"\bSPECIAL\s+INFECTED\b", 0.86),
+        ("AUTOTURRET", r"\bAUTO\s*TURRET\b", 0.84),
+        ("BREACH", r"\bBREACH\b", 0.72),
     ),
     event_patterns=(
         ("SWARM INCOMING", r"\bSWARM\s+(?:IS\s+)?(?:INCOMING|APPROACHING)\b", 0.96),

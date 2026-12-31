@@ -43,6 +43,11 @@ def _normalize_kill_attribution(
     classification: str,
     pov_verdict: str,
     score_breakdown: dict[str, int],
+    *,
+    game_profile: str = "generic",
+    hero_name: str = "",
+    hero_role: str = "unknown",
+    hero_role_confidence: float = 0.0,
 ) -> dict[str, Any]:
     """Require strong POV, interaction and outcome evidence before confirming a player kill."""
     attribution = str(payload.get("kill_attribution", "unclear")).strip().lower()
@@ -84,7 +89,35 @@ def _normalize_kill_attribution(
             and enemy_interaction >= 60
             and visible_outcome >= 55
         )
-        verdict = "confirmed_player_assist" if confirmed else "needs_review"
+        mlbb_support = (
+            game_profile == "mlbb"
+            and bool(hero_name)
+            and hero_role == "support"
+            and hero_role_confidence >= 0.85
+        )
+        if mlbb_support:
+            # Support healing, shielding, peel and control can be "relevant_setup";
+            # they still need strong action/interaction/outcome scores and visible proof.
+            support_base = (
+                confidence >= KILL_CONFIDENCE_THRESHOLD
+                and pov_verdict == "qualified"
+                and classification in {"direct_combat", "relevant_setup"}
+                and bool(score_breakdown)
+            )
+            visible_support_contribution = payload.get("support_assist_on_screen") is True
+            confirmed = (
+                support_base
+                and player_action >= 65
+                and enemy_interaction >= 60
+                and visible_outcome >= 55
+                and visible_support_contribution
+            )
+            if payload.get("support_assist_on_screen") is False and confidence >= 0.75:
+                verdict = "excluded"
+            else:
+                verdict = "confirmed_player_assist" if confirmed else "needs_review"
+        else:
+            verdict = "confirmed_player_assist" if confirmed else "needs_review"
     elif attribution in {"player_combat_no_kill", "teammate_kill", "unrelated_global_kill"}:
         verdict = "excluded" if confidence >= 0.75 else "needs_review"
     else:
@@ -109,7 +142,10 @@ def _bounded_number(value: Any, minimum: float, maximum: float, default: float) 
     return max(minimum, min(maximum, number))
 
 
-def normalize_pov_assessment(payload: dict[str, Any]) -> dict[str, Any]:
+def normalize_pov_assessment(
+    payload: dict[str, Any],
+    game_profile: str = "generic",
+) -> dict[str, Any]:
     """Normalize a vision-model response and calculate a deterministic weighted POV score."""
     classification = str(payload.get("classification", "unclear")).strip().lower()
     if classification not in CLASSIFICATIONS:
@@ -146,6 +182,27 @@ def normalize_pov_assessment(payload: dict[str, Any]) -> dict[str, Any]:
         )))
 
     rationale = str(payload.get("rationale", "")).strip()[:280]
+    hero_name = str(payload.get("hero_name", "")).strip()[:64]
+    hero_role = str(payload.get("hero_role", "unknown")).strip().lower()
+    if hero_role not in {"tank", "fighter", "assassin", "mage", "marksman", "support", "unknown"}:
+        hero_role = "unknown"
+    if game_profile != "mlbb":
+        hero_name = ""
+        hero_role = "unknown"
+    hero_role_confidence = _bounded_number(payload.get("hero_role_confidence"), 0.0, 1.0, 0.0)
+    if not hero_name or hero_role == "unknown":
+        hero_role_confidence = 0.0
+    support_assist_on_screen = payload.get("support_assist_on_screen")
+    if not isinstance(support_assist_on_screen, bool):
+        support_assist_on_screen = None
+    support_assist_evidence = payload.get("support_assist_evidence", [])
+    if not isinstance(support_assist_evidence, list):
+        support_assist_evidence = []
+    support_assist_evidence = [
+        str(item).strip()[:120]
+        for item in support_assist_evidence
+        if isinstance(item, (str, int, float)) and str(item).strip()
+    ][:4]
     evidence = payload.get("visible_evidence", [])
     if not isinstance(evidence, list):
         evidence = []
@@ -166,10 +223,23 @@ def normalize_pov_assessment(payload: dict[str, Any]) -> dict[str, Any]:
         verdict = "needs_review"
 
     kill_assessment = _normalize_kill_attribution(
-        payload, classification, verdict, score_breakdown
+        payload,
+        classification,
+        verdict,
+        score_breakdown,
+        game_profile=game_profile,
+        hero_name=hero_name,
+        hero_role=hero_role,
+        hero_role_confidence=hero_role_confidence,
     )
     return {
         "status": "evaluated",
+        "game_profile": game_profile,
+        "hero_name": hero_name or None,
+        "hero_role": hero_role,
+        "hero_role_confidence": round(hero_role_confidence, 3),
+        "support_assist_on_screen": support_assist_on_screen,
+        "support_assist_evidence": support_assist_evidence,
         "classification": classification,
         "verdict": verdict,
         "score": score,
@@ -233,17 +303,33 @@ def _candidate_frame_payload(
     return images
 
 
-def _vision_prompt(candidate: dict[str, Any]) -> str:
+def _vision_prompt(candidate: dict[str, Any], game_profile: str = "generic") -> str:
     duration = max(
         0.0,
         float(candidate.get("end_seconds", 0.0)) - float(candidate.get("start_seconds", 0.0)),
     )
+    game_context = ""
+    if game_profile == "mlbb":
+        game_context = (
+            "The detected game profile is Mobile Legends: Bang Bang (MLBB). Read this as a MOBA match. "
+            "Identify the recorded player's controlled hero from visible hero appearance, portrait or skill kit; "
+            "return hero_name only when reasonably identifiable, otherwise 'unknown'. Return hero_role as exactly "
+            "one of tank, fighter, assassin, mage, marksman, support or unknown, with confidence from 0 to 1. "
+            "Do not call a hero support merely because it stands near allies; use hero identity and visible kit. "
+            "For a support hero, a player_assist is valid only when that controlled support hero is visibly on the "
+            "main playfield in the same fight and a contribution such as damage, crowd control, healing, shielding "
+            "or peel is visible in the chronological samples and directly connected to the ally's elimination. "
+            "Set support_assist_on_screen true only when both the fight and support contribution are visible; set "
+            "it false when the kill/assist happens elsewhere or is only a minimap, kill-feed, scoreboard or banner "
+            "event; use null when evidence is unclear. Never infer an assist from a global announcement. "
+        )
     return (
         "You are a strict gameplay point-of-view (POV) footage reviewer for any game genre, including "
         "competitive multiplayer, cooperative PvE, survival, shooters, action games and other gameplay. "
         "The attached images are chronological samples from one continuous candidate clip. "
         f"Candidate duration: {duration:.1f} seconds. "
-        "Evaluate ONLY what is visibly happening in the main playable scene from the recorded player's camera. "
+        + game_context
+        + "Evaluate ONLY what is visibly happening in the main playable scene from the recorded player's camera. "
         "Identify the player-controlled character, hero, unit or viewpoint before judging participation. "
         "Do not use the minimap, kill feed, scoreboard, announcer banner, global event text, team notification "
         "or HUD-only result as proof that the recorded player participated. A global kill or objective announcement "
@@ -279,7 +365,9 @@ def _vision_prompt(candidate: dict[str, Any]) -> str:
         "a concise factual rationale, and up to five short observations of visible evidence. Be conservative: "
         "uncertain participation is not direct combat and uncertain eliminations are not player kills. "
         'Return only JSON with keys "classification", "score_breakdown", "confidence", "rationale", '
-        '"visible_evidence", "kill_attribution", "kill_confidence", "kill_rationale", "kill_evidence".'
+        '"visible_evidence", "kill_attribution", "kill_confidence", "kill_rationale", "kill_evidence", '
+        '"hero_name", "hero_role", "hero_role_confidence", "support_assist_on_screen", "support_assist_evidence". '
+        "When no hero-role assessment applies, use hero_name unknown, hero_role unknown, confidence 0 and null for support_assist_on_screen."
     )
 
 
@@ -288,6 +376,7 @@ def evaluate_candidate_pov(
     frames: list[Path],
     interval_seconds: float,
     progress: Callable[[int, str], None] | None = None,
+    game_profile: str = "generic",
 ) -> dict[str, Any]:
     """Evaluate candidate clips with a locally hosted Ollama vision model.
 
@@ -373,7 +462,7 @@ def evaluate_candidate_pov(
                 endpoint,
                 json={
                     "model": model,
-                    "prompt": _vision_prompt(candidate),
+                    "prompt": _vision_prompt(candidate, game_profile),
                     "images": images,
                     "stream": False,
                     "format": "json",
@@ -391,7 +480,7 @@ def evaluate_candidate_pov(
             decoded = json.loads(raw_text) if isinstance(raw_text, str) else {}
             if not isinstance(decoded, dict):
                 raise ValueError("Vision model response was not a JSON object")
-            assessment = normalize_pov_assessment(decoded)
+            assessment = normalize_pov_assessment(decoded, game_profile=game_profile)
             candidate["pov_assessment"] = assessment
             evaluated += 1
             if assessment["kill_verdict"] == "confirmed_player_kill":

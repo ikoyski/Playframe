@@ -1,6 +1,10 @@
+import json
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "worker"))
@@ -8,6 +12,7 @@ sys.path.insert(0, str(ROOT / "server"))
 
 from playframe_worker.game_profiles.detector import (
     detect_game_profile,
+    detect_game_profile_from_frames,
     extract_profile_events,
     resolve_game_profile,
 )
@@ -100,6 +105,72 @@ class GameProfileTests(unittest.TestCase):
         profile, detection = resolve_game_profile("made_up_game", [])
         self.assertEqual(profile.profile_id, "generic")
         self.assertEqual(detection["method"], "fallback")
+
+
+    def test_auto_detection_accepts_multiple_game_specific_hud_signatures(self):
+        cases = {
+            "mlbb": [{"text": "LORD RETRIBUTION BATTLE SPELL"}],
+            "codm": [{"text": "OPERATOR SKILL SCORESTREAK LOADOUT"}],
+            "world_war_z": [{"text": "SPECIAL INFECTED SWARM INCOMING AUTOTURRET"}],
+            "left_4_dead_2": [{"text": "SAFE ROOM INCAPACITATED WITCH CROWNED"}],
+        }
+        for expected, samples in cases.items():
+            with self.subTest(expected=expected):
+                self.assertEqual(detect_game_profile(samples)["resolved_profile"], expected)
+
+    def test_visual_detection_falls_back_to_generic_for_unsupported_or_uncertain_game(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            frame = Path(temporary) / "frame.jpg"
+            frame.write_bytes(b"frame")
+            with patch.dict(os.environ, {
+                "PLAYFRAME_POV_VISION_URL": "http://127.0.0.1:11434/api/generate",
+                "PLAYFRAME_POV_VISION_MODEL": "test-vision-model",
+            }):
+                with patch("playframe_worker.game_profiles.detector.requests.post") as post:
+                    class Response:
+                        def raise_for_status(self): return None
+                        def json(self):
+                            return {"response": json.dumps({
+                                "game_profile": "generic",
+                                "confidence": 0.99,
+                                "visual_evidence": ["unsupported game HUD"],
+                            })}
+                    post.return_value = Response()
+                    result = detect_game_profile_from_frames([frame])
+        self.assertEqual(result["resolved_profile"], "generic")
+
+    def test_visual_detection_fallback_identifies_supported_game_with_two_cues(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            frames = []
+            for index in range(3):
+                frame = Path(temporary) / f"frame-{index}.jpg"
+                frame.write_bytes(f"frame-{index}".encode("ascii"))
+                frames.append(frame)
+            with patch.dict(os.environ, {
+                "PLAYFRAME_POV_VISION_URL": "http://127.0.0.1:11434/api/generate",
+                "PLAYFRAME_POV_VISION_MODEL": "test-vision-model",
+            }):
+                with patch("playframe_worker.game_profiles.detector.requests.post") as post:
+                    class Response:
+                        def raise_for_status(self): return None
+                        def json(self):
+                            return {"response": json.dumps({
+                                "game_profile": "codm",
+                                "confidence": 0.97,
+                                "visual_evidence": [
+                                    "first-person weapon view and centered crosshair",
+                                    "CODM-style mobile shooter HUD and minimap",
+                                ],
+                            })}
+                    post.return_value = Response()
+                    profile, detection = resolve_game_profile(
+                        "auto", [{"text": "generic gameplay"}], frames=frames
+                    )
+                    self.assertEqual(post.call_args.kwargs["json"]["options"]["num_ctx"], 8192)
+        self.assertEqual(profile.profile_id, "codm")
+        self.assertEqual(detection["method"], "visual")
+        self.assertGreaterEqual(detection["confidence"], 0.90)
+        self.assertEqual(len(detection["visual_evidence"]), 2)
 
     def test_creative_evidence_contains_profile_specific_guidance(self):
         report = {

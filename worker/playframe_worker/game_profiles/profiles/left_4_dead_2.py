@@ -7,6 +7,10 @@ PROFILE = GameProfile(
     aliases=("left 4 dead 2", "left_4_dead_2", "l4d2"),
     identification_patterns=(
         ("LEFT 4 DEAD 2", r"\bLEFT\s+4\s+DEAD\s*2\b|\bL4D2\b", 0.99),
+        ("SAFE ROOM", r"\bSAFE\s+ROOM\b", 0.86),
+        ("INCAPACITATED", r"\bINCAPACITATED\b", 0.86),
+        ("WITCH CROWNED", r"\bWITCH\s+CROWNED\b", 0.88),
+        ("SURVIVOR RESCUED", r"\bSURVIVOR\s+RESCUED\b", 0.82),
     ),
     event_patterns=(
         ("TANK", r"\bTANK\b", 0.84),

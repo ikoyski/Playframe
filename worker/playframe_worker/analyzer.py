@@ -424,22 +424,28 @@ def analyze_video(
         )
 
         requested_profile = (game_profile or "auto").strip().lower()
-        profile, game_detection = resolve_game_profile(requested_profile, ocr_samples)
+        profile, game_detection = resolve_game_profile(
+            requested_profile, ocr_samples, frames=frames
+        )
         resolved_profile = profile.profile_id
         ocr_events = extract_profile_events(ocr_samples, profile)
         if game_detection.get("method") == "fallback":
             warnings.append(f"Unknown game profile '{requested_profile}'; using generic analysis")
-        elif game_detection.get("method") == "auto" and resolved_profile == "generic":
+        elif resolved_profile == "generic" and game_detection.get("method") in {
+            "auto", "visual", "visual_unavailable"
+        }:
             warnings.append(
-                "Game auto-detection was inconclusive; generic activity analysis was selected. "
-                "Choose a game profile explicitly when the title is known."
+                "OCR and local visual game detection could not confidently identify MLBB, CODM, "
+                "World War Z or Left 4 Dead 2; generic activity analysis was selected."
             )
     
         candidates = build_candidates(
             duration, ocr_events, scene_changes, audio_peaks, game_profile=resolved_profile
         )
     
-        pov_summary = evaluate_candidate_intelligence(candidates, frames, interval, progress=reporter)
+        pov_summary = evaluate_candidate_intelligence(
+            candidates, frames, interval, progress=reporter, game_profile=resolved_profile
+        )
     reporter(96, "Preparing structured highlight candidate timeline")
     if pov_summary.get("status") == "not_configured":
         warnings.append(

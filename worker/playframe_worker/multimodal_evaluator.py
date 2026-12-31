@@ -13,6 +13,7 @@ def evaluate_candidate_intelligence(
     frames: list[Path],
     interval_seconds: float,
     progress: Callable[[int, str], None] | None = None,
+    game_profile: str = "generic",
 ) -> dict[str, Any]:
     """Run focused GLM-OCR enrichment and MiniCPM POV analysis concurrently.
 
@@ -23,13 +24,23 @@ def evaluate_candidate_intelligence(
     pov_candidates = [dict(candidate) for candidate in candidates]
 
     with ThreadPoolExecutor(max_workers=2, thread_name_prefix="playframe-model") as executor:
-        pov_future = executor.submit(
-            evaluate_candidate_pov,
-            pov_candidates,
-            frames,
-            interval_seconds,
-            progress,
-        )
+        if game_profile == "generic":
+            pov_future = executor.submit(
+                evaluate_candidate_pov,
+                pov_candidates,
+                frames,
+                interval_seconds,
+                progress,
+            )
+        else:
+            pov_future = executor.submit(
+                evaluate_candidate_pov,
+                pov_candidates,
+                frames,
+                interval_seconds,
+                progress,
+                game_profile=game_profile,
+            )
         ocr_future = executor.submit(
             evaluate_candidate_ocr,
             ocr_candidates,
