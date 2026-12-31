@@ -752,6 +752,26 @@ class CreativeDirectorEndpointTests(unittest.TestCase):
         self.assertEqual(len(evidence["candidates"]), 3)
         self.assertTrue(all(item["selection_priority"] == "pov_highlight" for item in evidence["candidates"]))
 
+    def test_plan_cannot_skip_player_kills_for_lower_priority_clips(self):
+        report = self.outcome_priority_report("codm")
+        raw = sample_raw_plan()
+        raw["clips"] = raw["clips"][1:]
+        raw["clips"][0]["order"] = 1
+        raw["clips"][1]["order"] = 2
+
+        with self.assertRaises(CreativeDirectorError) as raised:
+            validate_edit_plan(
+                raw,
+                report,
+                ["tiktok"],
+                "1080x1920",
+                target_duration_seconds=45,
+                minimum_clip_count=2,
+                maximum_clip_count=2,
+            )
+
+        self.assertIn("skipped higher-priority POV outcome evidence", str(raised.exception))
+
     def test_game_agnostic_priority_does_not_change_normal_runtime_requirement(self):
         report = self.outcome_priority_report("codm")
         raw = sample_raw_plan()
