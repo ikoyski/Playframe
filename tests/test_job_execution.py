@@ -43,6 +43,41 @@ class JobExecutionTests(unittest.TestCase):
         main.DB_PATH = self.original_db_path
         self.temp_dir.cleanup()
 
+
+    def test_reprocess_creates_new_attempt_and_blocks_duplicate_active_attempt(self):
+        with main.connect_db() as db:
+            db.execute(
+                "UPDATE jobs SET status='failed', progress=100, message='Original attempt failed' WHERE id=?",
+                (self.job_id,),
+            )
+
+        result = main.reprocess_job(self.job_id)
+        new_job = result["job"]
+        self.assertTrue(result["created"])
+        self.assertNotEqual(new_job["id"], self.job_id)
+        self.assertEqual(new_job["status"], "queued")
+        self.assertEqual(new_job["source_path"], "session-01/gameplay.mp4")
+        self.assertEqual(new_job["game_profile"], "auto")
+
+        with self.assertRaises(HTTPException) as raised:
+            main.reprocess_job(self.job_id)
+        self.assertEqual(raised.exception.status_code, 409)
+        self.assertIn("active processing attempt", raised.exception.detail)
+
+        with main.connect_db() as db:
+            rows = db.execute(
+                "SELECT id, status FROM jobs ORDER BY created_at"
+            ).fetchall()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["id"], self.job_id)
+        self.assertEqual(rows[1]["id"], new_job["id"])
+
+    def test_reprocess_is_rejected_while_original_recording_is_active(self):
+        with self.assertRaises(HTTPException) as raised:
+            main.reprocess_job(self.job_id)
+        self.assertEqual(raised.exception.status_code, 409)
+        self.assertIn("active processing attempt", raised.exception.detail)
+
     def test_initialize_database_migrates_existing_jobs_table(self):
         legacy_path = Path(self.temp_dir.name) / "legacy.db"
         columns = (
