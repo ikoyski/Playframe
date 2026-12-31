@@ -1760,6 +1760,20 @@ def reprocess_job(job_id: str) -> dict[str, Any]:
         source = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
         if not source:
             raise HTTPException(status_code=404, detail="Source recording not found")
+        active_attempt = db.execute(
+            """
+            SELECT id FROM jobs
+             WHERE source_path=? AND source_size=? AND source_mtime_ns=?
+               AND status IN ('queued','staging','staged','analyzing')
+             LIMIT 1
+            """,
+            (source["source_path"], source["source_size"], source["source_mtime_ns"]),
+        ).fetchone()
+        if active_attempt:
+            raise HTTPException(
+                status_code=409,
+                detail="This recording already has an active processing attempt",
+            )
         new_job_id = uuid.uuid4().hex[:24]
         run_nonce = uuid.uuid4().hex
         fingerprint = hashlib.sha256(
