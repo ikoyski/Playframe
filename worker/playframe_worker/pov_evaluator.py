@@ -377,7 +377,11 @@ def evaluate_candidate_pov(
                     "images": images,
                     "stream": False,
                     "format": "json",
-                    "options": {"temperature": 0.1, "num_predict": max_output_tokens},
+                    "options": {
+                        "temperature": 0.1,
+                        "num_predict": max_output_tokens,
+                        "num_ctx": 8192,
+                    },
                 },
                 timeout=timeout,
             )
