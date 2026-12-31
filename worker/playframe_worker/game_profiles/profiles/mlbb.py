@@ -8,6 +8,10 @@ PROFILE = GameProfile(
     identification_patterns=(
         ("MOBILE LEGENDS", r"\bMOBILE\s+LEGENDS(?:\s*[:\-]?\s*BANG\s+BANG)?\b", 0.99),
         ("MLBB", r"\bMLBB\b", 0.98),
+        ("LORD", r"\bLORD\b", 0.72),
+        ("TURTLE", r"\bTURTLE\b", 0.72),
+        ("RETRIBUTION", r"\bRETRIBUTION\b", 0.80),
+        ("BATTLE SPELL", r"\bBATTLE\s+SPELL\b", 0.76),
     ),
     event_patterns=(
         ("SAVAGE", r"\bSAVAGE\b", 0.99),
