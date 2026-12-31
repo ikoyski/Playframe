@@ -180,6 +180,14 @@ def build_evidence_payload(analysis_report: dict[str, Any], *, require_pov: bool
             "audio_peaks": audio_peaks,
             "scene_changes": scene_changes[:8] if isinstance(scene_changes, list) else [],
             "pov_assessment": {
+                "game_profile": str(pov.get("game_profile", analysis_report.get("game_profile_resolved", "generic")))[:32],
+                "hero_name": str(pov.get("hero_name", ""))[:64],
+                "hero_role": str(pov.get("hero_role", "unknown"))[:24],
+                "hero_role_confidence": pov.get("hero_role_confidence"),
+                "support_assist_on_screen": pov.get("support_assist_on_screen"),
+                "support_assist_evidence": [
+                    str(item)[:100] for item in pov.get("support_assist_evidence", [])[:4]
+                ] if isinstance(pov.get("support_assist_evidence"), list) else [],
                 "status": str(pov.get("status", "unverified"))[:24],
                 "classification": str(pov.get("classification", "unclear"))[:32],
                 "verdict": pov_verdict[:24],
@@ -383,9 +391,14 @@ def validate_edit_plan(
         candidate_priority(candidate)[0] for candidate in candidate_by_id.values()
     )[:len(validated_clips)]
     if selected_priorities != expected_priorities:
+        priority_message = (
+            "For verified MLBB support heroes, select visible player assists first, then player kills, "
+            "then other qualified POV highlights."
+            if outcome_priority_mode == "mlbb_support_assists_first"
+            else "Select the strongest available player kills first, then assists, then other POV highlights."
+        )
         raise CreativeDirectorError(
-            "Creative plan skipped higher-priority POV outcome evidence. "
-            "Select the strongest available player kills first, then assists, then other POV highlights."
+            "Creative plan skipped higher-priority POV outcome evidence. " + priority_message
         )
 
     validated_clips.sort(key=lambda item: item["order"])
@@ -634,21 +647,32 @@ def generate_edit_plan(
     outcome_priority_mode = evidence["outcome_priority_mode"]
     profile_priorities = "; ".join(profile_context["highlight_priorities"]) or "corroborated activity and clear match or mission outcomes"
     profile_hashtags = ", ".join("#" + item for item in profile_context["hashtag_guidance"]) or "general gaming hashtags"
-    selection_guidance = (
-        "GAME-AGNOSTIC POV OUTCOME PRIORITY: Apply this priority to every game profile, not only MOBAs. "
-        "The current evidence priority mode is " + outcome_priority_mode.replace("_", " ") + ". "
-        "Selection order is mandatory: use available confirmed player_kill candidates before any "
-        "player_assist candidates, and use available confirmed player_assist candidates before ordinary POV highlights, "
-        "subject to the requested clip-count and runtime limits. Within each tier, prefer stronger POV scores and "
-        "evidence. Do not skip a higher-priority eligible candidate merely because a lower-priority candidate has a "
-        "louder HUD/audio cue or a more dramatic global announcement. After higher-priority moments, use other "
-        "qualified POV highlights such as objectives, rescues, survival, defense, traversal under pressure, match "
-        "finishes or other profile-specific moments to build a coherent edit and meet the requested runtime. If no "
-        "player kill or assist is confirmed, "
-        "use the strongest other qualified POV highlights. Never label a teammate-only elimination or an unrelated "
-        "global announcement as the recorded player's kill. Do not treat a HUD banner or kill feed as proof of "
-        "player participation. "
-    )
+    if outcome_priority_mode == "mlbb_support_assists_first":
+        selection_guidance = (
+            "MLBB SUPPORT-HERO EXCEPTION: The current evidence includes a confirmed assist from a hero identified "
+            "with high confidence as a support. Select eligible on-screen support player_assist candidates first, "
+            "then confirmed player_kill candidates, then ordinary qualified POV highlights. A support assist is "
+            "eligible only because the local POV evaluator verified the controlled support hero's visible contribution "
+            "in the same on-screen fight; never promote an off-screen kill-feed, minimap, scoreboard or global event. "
+            "Within each tier prefer stronger POV scores and evidence. Do not skip a higher-priority candidate for a "
+            "louder HUD/audio cue. Never label teammate-only or unrelated global eliminations as the recorded player's "
+            "kill or assist. "
+        )
+    else:
+        selection_guidance = (
+            "GAME-AGNOSTIC POV OUTCOME PRIORITY: Apply this priority to every game profile, not only MOBAs. "
+            "The current evidence priority mode is " + outcome_priority_mode.replace("_", " ") + ". "
+            "Selection order is mandatory: use available confirmed player_kill candidates before any "
+            "player_assist candidates, and use available confirmed player_assist candidates before ordinary POV highlights, "
+            "subject to the requested clip-count and runtime limits. Within each tier, prefer stronger POV scores and "
+            "evidence. Do not skip a higher-priority eligible candidate merely because a lower-priority candidate has a "
+            "louder HUD/audio cue or a more dramatic global announcement. After higher-priority moments, use other "
+            "qualified POV highlights such as objectives, rescues, survival, defense, traversal under pressure, match "
+            "finishes or other profile-specific moments to build a coherent edit and meet the requested runtime. If no "
+            "player kill or assist is confirmed, use the strongest other qualified POV highlights. Never label a "
+            "teammate-only elimination or an unrelated global announcement as the recorded player's kill. Do not treat "
+            "a HUD banner or kill feed as proof of player participation. "
+        )
     runtime_guidance = (
         "The complete sequence must total at least 80 percent of the requested runtime and must never exceed it. "
     )
