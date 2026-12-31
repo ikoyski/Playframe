@@ -307,57 +307,60 @@ class AutonomousWorkflowTests(unittest.TestCase):
 
 
 
-    def test_autonomous_mlbb_kill_policy_rejects_assists_when_player_kills_exist(self):
-        analysis = {
-            "game_profile_resolved": "mlbb",
-            "selection_policy": "mlbb_pov_kills",
-            "candidates": [
-                {
-                    "candidate_id": "H001",
-                    "pov_assessment": {
-                        "status": "evaluated", "verdict": "qualified",
-                        "classification": "direct_combat", "score": 90, "confidence": 0.9,
-                        "kill_verdict": "confirmed_player_kill",
-                    },
-                },
-                {
-                    "candidate_id": "H002",
-                    "pov_assessment": {
-                        "status": "evaluated", "verdict": "qualified",
-                        "classification": "direct_combat", "score": 90, "confidence": 0.9,
-                        "kill_verdict": "confirmed_player_assist",
-                    },
-                },
-            ],
-        }
-        plan = {
-            "selection_policy": "mlbb_pov_kills",
-            "kill_selection_mode": "player_kills",
-            "clips": [{"candidate_id": "H002"}],
-        }
+    def test_autonomous_all_game_profiles_allow_qualified_player_assists(self):
+        for profile in ("mlbb", "codm", "world_war_z", "left_4_dead_2", "generic"):
+            with self.subTest(profile=profile):
+                analysis = {
+                    "game_profile_resolved": profile,
+                    "selection_policy": "pov_outcome_priority",
+                    "candidates": [
+                        {
+                            "candidate_id": "H001",
+                            "pov_assessment": {
+                                "status": "evaluated", "verdict": "qualified",
+                                "classification": "direct_combat", "score": 90, "confidence": 0.9,
+                                "kill_verdict": "confirmed_player_kill",
+                            },
+                        },
+                        {
+                            "candidate_id": "H002",
+                            "pov_assessment": {
+                                "status": "evaluated", "verdict": "qualified",
+                                "classification": "direct_combat", "score": 90, "confidence": 0.9,
+                                "kill_verdict": "confirmed_player_assist",
+                            },
+                        },
+                    ],
+                }
+                plan = {
+                    "selection_policy": "pov_outcome_priority",
+                    "outcome_priority_mode": "player_kills_first",
+                    "clips": [{"candidate_id": "H002"}],
+                }
 
-        self.assertEqual(main._unqualified_pov_candidate_ids(plan, analysis), ["H002"])
+                self.assertEqual(main._unqualified_pov_candidate_ids(plan, analysis), [])
 
-    def test_autonomous_mlbb_kill_policy_accepts_confirmed_player_kill(self):
+    def test_autonomous_still_rejects_unrelated_global_event_candidates(self):
         analysis = {
-            "game_profile_resolved": "mlbb",
-            "selection_policy": "mlbb_pov_kills",
+            "game_profile_resolved": "world_war_z",
+            "selection_policy": "pov_outcome_priority",
             "candidates": [{
                 "candidate_id": "H001",
                 "pov_assessment": {
-                    "status": "evaluated", "verdict": "qualified",
-                    "classification": "direct_combat", "score": 90, "confidence": 0.9,
-                    "kill_verdict": "confirmed_player_kill",
+                    "status": "evaluated", "verdict": "reject",
+                    "classification": "unrelated_global_event", "score": 10, "confidence": 0.96,
+                    "kill_verdict": "excluded",
                 },
             }],
         }
         plan = {
-            "selection_policy": "mlbb_pov_kills",
-            "kill_selection_mode": "player_kills",
+            "selection_policy": "pov_outcome_priority",
+            "outcome_priority_mode": "qualified_pov_highlights",
             "clips": [{"candidate_id": "H001"}],
         }
 
-        self.assertEqual(main._unqualified_pov_candidate_ids(plan, analysis), [])
+        self.assertEqual(main._unqualified_pov_candidate_ids(plan, analysis), ["H001"])
+
 
 if __name__ == "__main__":
     unittest.main()
