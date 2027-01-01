@@ -2018,7 +2018,7 @@ def reprocess_job(job_id: str) -> dict[str, Any]:
             """
             SELECT id FROM jobs
              WHERE source_path=? AND source_size=? AND source_mtime_ns=?
-               AND status IN ('queued','staging','staged','analyzing')
+               AND status IN ('queued','staging','staged','analyzing','deleting')
              LIMIT 1
             """,
             (source["source_path"], source["source_size"], source["source_mtime_ns"]),
