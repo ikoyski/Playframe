@@ -1884,10 +1884,19 @@ def delete_failed_job(job_id: str) -> dict[str, Any]:
         job = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
         if not job:
             raise HTTPException(status_code=404, detail="Job not found")
+        failed_render = db.execute(
+            "SELECT id FROM render_requests WHERE job_id=? AND status='failed' LIMIT 1",
+            (job_id,),
+        ).fetchone()
         if job["status"] != "deleting" and not (
-            job["status"] == "failed" or job["autonomous_status"] == "failed"
+            job["status"] == "failed"
+            or job["autonomous_status"] == "failed"
+            or failed_render
         ):
-            raise HTTPException(status_code=409, detail="Only failed jobs can be deleted")
+            raise HTTPException(
+                status_code=409,
+                detail="Only jobs with failed processing, autonomous planning, or rendering can be deleted",
+            )
 
         active_statuses = ("queued", "staging", "staged", "analyzing", "deleting")
         placeholders = ",".join("?" for _ in active_statuses)
