@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable
 
@@ -14,41 +13,47 @@ def evaluate_candidate_intelligence(
     interval_seconds: float,
     progress: Callable[[int, str], None] | None = None,
     game_profile: str = "generic",
+    *,
+    stage3_vision_provider: str = "local",
+    vision_request: Callable[[str, str, list[str]], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Run focused GLM-OCR enrichment and MiniCPM POV analysis concurrently.
+    """Run local OCR enrichment, then the selected POV vision provider.
 
-    Each evaluator receives its own candidate dictionaries. Results are merged only
-    after both tasks finish, so the models never race while mutating shared candidates.
+    The model stages are deliberately sequential so OCR and Qwen3-VL do not compete
+    for the laptop's 4 GB VRAM. OpenRouter requests are made through the server proxy.
     """
     ocr_candidates = [dict(candidate) for candidate in candidates]
     pov_candidates = [dict(candidate) for candidate in candidates]
 
-    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="playframe-model") as executor:
-        if game_profile == "generic":
-            pov_future = executor.submit(
-                evaluate_candidate_pov,
-                pov_candidates,
-                frames,
-                interval_seconds,
-                progress,
+    # GLM-OCR runs locally first and is allowed to release its model before POV vision.
+    ocr_summary = evaluate_candidate_ocr(
+        ocr_candidates, frames, interval_seconds
+    )
+
+    if stage3_vision_provider == "openrouter":
+        if vision_request is None:
+            def missing_cloud_request(_operation: str, _prompt: str, _images: list[str]) -> dict[str, Any]:
+                raise RuntimeError("OpenRouter Stage 3 vision proxy is unavailable")
+            pov_summary = evaluate_candidate_pov(
+                pov_candidates, frames, interval_seconds, progress,
+                game_profile=game_profile,
+                vision_request=missing_cloud_request,
             )
         else:
-            pov_future = executor.submit(
-                evaluate_candidate_pov,
-                pov_candidates,
-                frames,
-                interval_seconds,
-                progress,
+            pov_summary = evaluate_candidate_pov(
+                pov_candidates, frames, interval_seconds, progress,
                 game_profile=game_profile,
+                vision_request=vision_request,
             )
-        ocr_future = executor.submit(
-            evaluate_candidate_ocr,
-            ocr_candidates,
-            frames,
-            interval_seconds,
+    elif game_profile == "generic":
+        pov_summary = evaluate_candidate_pov(
+            pov_candidates, frames, interval_seconds, progress
         )
-        pov_summary = pov_future.result()
-        ocr_summary = ocr_future.result()
+    else:
+        pov_summary = evaluate_candidate_pov(
+            pov_candidates, frames, interval_seconds, progress,
+            game_profile=game_profile,
+        )
 
     ocr_by_id = {
         str(candidate.get("candidate_id", "")): candidate.get("ocr_intelligence", {})
@@ -81,4 +86,5 @@ def evaluate_candidate_intelligence(
         "pov_vision": pov_summary.get("model"),
         "ocr": ocr_summary.get("model"),
     }
+    pov_summary["stage3_vision_provider"] = stage3_vision_provider
     return pov_summary

@@ -26,6 +26,7 @@ class ProductionSettingsTests(unittest.TestCase):
             settings = main.read_settings(db)
         self.assertEqual(settings["production_mode"], "assisted")
         self.assertEqual(settings["default_game_profile"], "auto")
+        self.assertEqual(settings["stage3_vision_provider"], "local")
         self.assertTrue(settings["music_enabled"])
         self.assertEqual(settings["music_library_folder"], "/mnt/shared-pve/gameplay-channel/music")
         self.assertEqual(settings["music_selection_count"], 3)
@@ -126,6 +127,18 @@ class ProductionSettingsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             main.SettingsUpdate(music_selection_count=4)
 
+
+
+    def test_stage3_vision_provider_setting_persists_and_defaults_to_local(self):
+        result = main.update_settings(main.SettingsUpdate(stage3_vision_provider="openrouter"))
+        self.assertEqual(result["stage3_vision_provider"], "openrouter")
+
+        result = main.update_settings(main.SettingsUpdate(stage3_vision_provider="local"))
+        self.assertEqual(result["stage3_vision_provider"], "local")
+
+    def test_invalid_stage3_vision_provider_is_rejected(self):
+        with self.assertRaises(ValueError):
+            main.SettingsUpdate(stage3_vision_provider="another_provider")
 
 if __name__ == "__main__":
     unittest.main()

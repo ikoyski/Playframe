@@ -22,6 +22,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from .auth import AppAuthGate, SESSION_COOKIE_NAME, get_client_key, is_same_origin
 from .creative_director import CreativeDirectorError, PLAN_SCHEMA_VERSION, generate_edit_plan
+from .vision_provider import OpenRouterVisionError, evaluate_openrouter_vision
 from .publishing import (
     PublishingConfigurationError,
     PublishingProviderError,
@@ -49,6 +50,9 @@ OUTPUT_FOLDER = os.getenv(
     r"\\shared-pve.local\shared\gameplay-channel\output",
 )
 OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "openrouter/auto")
+OPENROUTER_VISION_MODEL = os.getenv("OPENROUTER_VISION_MODEL", "qwen/qwen3.7-flash")
+STAGE3_VISION_CACHE_TTL_DAYS = 30
+STAGE3_VISION_CACHE_MAX_ENTRIES = 2000
 JOB_LEASE_SECONDS = max(60, min(int(os.getenv("PLAYFRAME_JOB_LEASE_SECONDS", "900")), 3600))
 RENDER_LEASE_SECONDS = max(300, min(int(os.getenv("PLAYFRAME_RENDER_LEASE_SECONDS", "1800")), 3600))
 RENDERING_ENABLED = os.getenv("PLAYFRAME_RENDERING_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
@@ -58,6 +62,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "raw_folder": RAW_FOLDER,
     "output_folder": OUTPUT_FOLDER,
     "default_game_profile": "auto",
+    "stage3_vision_provider": "local",
     "target_duration": "60",
     "render_quality": "1080x1920",
     "max_parallel_jobs": 1,
@@ -86,6 +91,7 @@ WORKER_ONLY_ENDPOINTS = {
     ("POST", "/api/workers/heartbeat"),
     ("POST", "/api/jobs"),
     ("POST", "/api/jobs/claim"),
+    ("POST", "/api/worker/vision"),
     ("POST", "/api/previews/claim"),
     ("POST", "/api/renders/claim"),
     ("POST", "/api/music/catalog"),
@@ -261,6 +267,17 @@ def initialize_database() -> None:
                 key TEXT PRIMARY KEY,
                 value_json TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS stage3_vision_cache (
+                cache_key TEXT PRIMARY KEY,
+                result_json TEXT NOT NULL,
+                model TEXT NOT NULL,
+                usage_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_stage3_vision_cache_created
+                ON stage3_vision_cache(created_at);
 
             CREATE TABLE IF NOT EXISTS preview_requests (
                 id TEXT PRIMARY KEY,
@@ -522,6 +539,9 @@ def initialize_database() -> None:
         )
         # Repair empty legacy storage settings from the server's configured paths.
         # Keep any non-empty operator-supplied path unchanged.
+        cache_expiry = (datetime.now(timezone.utc) - timedelta(days=STAGE3_VISION_CACHE_TTL_DAYS)).isoformat()
+        db.execute("DELETE FROM stage3_vision_cache WHERE created_at < ?", (cache_expiry,))
+
         for setting_key, fallback_path in (
             ("raw_folder", RAW_FOLDER),
             ("output_folder", OUTPUT_FOLDER),
@@ -740,6 +760,14 @@ class JobClaimRequest(BaseModel):
     worker_id: str = Field(min_length=1, max_length=128)
 
 
+class WorkerVisionRequest(BaseModel):
+    job_id: str = Field(pattern=r"^[0-9a-f]{24}$")
+    worker_id: str = Field(min_length=1, max_length=128)
+    operation: Literal["game_detection", "pov_batch"]
+    prompt: str = Field(min_length=1, max_length=18000)
+    images: list[str] = Field(min_length=1, max_length=16)
+
+
 class JobProgressUpdate(BaseModel):
     worker_id: str = Field(min_length=1, max_length=128)
     status: Literal["staging", "staged", "analyzing", "analyzed", "failed"]
@@ -751,6 +779,7 @@ class JobProgressUpdate(BaseModel):
 
 
 class SettingsUpdate(BaseModel):
+    stage3_vision_provider: Literal["local", "openrouter"] | None = None
     raw_folder: str | None = None
     output_folder: str | None = None
     default_game_profile: Literal["auto", "mlbb", "codm", "world_war_z", "left_4_dead_2", "generic"] | None = None
@@ -1540,6 +1569,8 @@ def read_settings(db: sqlite3.Connection) -> dict[str, Any]:
     result = {row["key"]: json.loads(row["value_json"]) for row in rows}
     result["openrouter_configured"] = bool(os.getenv("OPENROUTER_API_KEY"))
     result["openrouter_model"] = OPENROUTER_MODEL
+    result["openrouter_vision_model"] = OPENROUTER_VISION_MODEL
+    result["openrouter_vision_configured"] = bool(os.getenv("OPENROUTER_API_KEY"))
     result["jarvis_webhook_configured"] = jarvis_webhook_configured()
     result["rendering_enabled"] = RENDERING_ENABLED
     account = db.execute(
@@ -3915,7 +3946,164 @@ def worker_heartbeat(payload: WorkerHeartbeat) -> dict[str, str]:
 
 @app.post("/api/jobs/claim", dependencies=[Depends(require_worker)])
 def claim_job(payload: JobClaimRequest) -> dict[str, Any]:
-    return {"job": claim_next_job(payload.worker_id)}
+    job = claim_next_job(payload.worker_id)
+    if job and job.get("status") == "analyzing":
+        with connect_db() as db:
+            settings = read_settings(db)
+        job["stage3_vision_provider"] = settings.get("stage3_vision_provider", "local")
+    return {"job": job}
+
+
+@app.post("/api/worker/vision", dependencies=[Depends(require_worker)])
+def worker_stage3_vision(payload: WorkerVisionRequest) -> dict[str, Any]:
+    api_key = os.getenv("OPENROUTER_API_KEY", "").strip()
+    if not api_key:
+        raise HTTPException(status_code=503, detail="OpenRouter API key is not configured for Stage 3 vision")
+
+    with connect_db() as db:
+        job = db.execute(
+            "SELECT status, claimed_by, lease_expires_at FROM jobs WHERE id=?",
+            (payload.job_id,),
+        ).fetchone()
+    now = utc_now()
+    if (
+        not job
+        or job["status"] != "analyzing"
+        or job["claimed_by"] != payload.worker_id
+        or not job["lease_expires_at"]
+        or job["lease_expires_at"] <= now
+    ):
+        raise HTTPException(status_code=409, detail="Worker does not hold an active analysis lease for this job")
+
+    maximum_images = 5 if payload.operation == "game_detection" else 12
+    if len(payload.images) > maximum_images:
+        raise HTTPException(
+            status_code=413,
+            detail=f"{payload.operation} accepts at most {maximum_images} sampled frames",
+        )
+
+    total_bytes = 0
+    for image in payload.images:
+        if len(image) > 2_000_000:
+            raise HTTPException(status_code=413, detail="A sampled vision frame exceeds the per-image size limit")
+        try:
+            raw = base64.b64decode(image, validate=True)
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=422, detail="A sampled vision frame is not valid base64") from exc
+        if raw[:2] != bytes((255, 216)):
+            raise HTTPException(status_code=422, detail="Stage 3 vision accepts JPEG frames only")
+        total_bytes += len(raw)
+    if total_bytes > 8 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="The sampled frame batch exceeds the 8 MiB limit")
+
+    cache_digest = hashlib.sha256()
+    for value in (payload.operation, OPENROUTER_VISION_MODEL, payload.prompt, *payload.images):
+        cache_digest.update(value.encode("utf-8"))
+        cache_digest.update(b"\0")
+    cache_key = cache_digest.hexdigest()
+    cache_expiry = (
+        datetime.now(timezone.utc) - timedelta(days=STAGE3_VISION_CACHE_TTL_DAYS)
+    ).isoformat()
+    with connect_db() as db:
+        cached = db.execute(
+            """
+            SELECT result_json, model, usage_json
+              FROM stage3_vision_cache
+             WHERE cache_key=? AND created_at>=?
+            """,
+            (cache_key, cache_expiry),
+        ).fetchone()
+    if cached:
+        try:
+            cached_result = json.loads(cached["result_json"])
+            cached_original_usage = json.loads(cached["usage_json"])
+        except (TypeError, json.JSONDecodeError):
+            cached_result = None
+            cached_original_usage = {}
+        if isinstance(cached_result, dict):
+            LOG.info(
+                "Stage 3 vision cache hit for job %s operation=%s model=%s",
+                payload.job_id,
+                payload.operation,
+                cached["model"],
+            )
+            return {
+                "result": cached_result,
+                "model": cached["model"],
+                "usage": {
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "total_tokens": 0,
+                    "prompt_tokens": 0,
+                    "completion_tokens": 0,
+                },
+                "cached": True,
+                "cached_original_usage": cached_original_usage,
+            }
+
+    try:
+        result = evaluate_openrouter_vision(
+            api_key=api_key,
+            model=OPENROUTER_VISION_MODEL,
+            prompt=payload.prompt,
+            images=payload.images,
+        )
+    except OpenRouterVisionError as exc:
+        LOG.warning(
+            "OpenRouter Stage 3 vision failed for job %s (%s): %s",
+            payload.job_id,
+            payload.operation,
+            str(exc)[:300],
+        )
+        raise HTTPException(status_code=502, detail=f"OpenRouter Stage 3 vision failed: {exc}") from exc
+
+    usage = result.get("usage") or {}
+    try:
+        serialized_result = json.dumps(result.get("result"), ensure_ascii=False, separators=(",", ":"))
+        serialized_usage = json.dumps(usage, ensure_ascii=False, separators=(",", ":"))
+        with connect_db() as db:
+            db.execute(
+                """
+                INSERT OR REPLACE INTO stage3_vision_cache(
+                    cache_key, result_json, model, usage_json, created_at
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    cache_key,
+                    serialized_result,
+                    str(result.get("model") or OPENROUTER_VISION_MODEL)[:160],
+                    serialized_usage,
+                    utc_now(),
+                ),
+            )
+            db.execute(
+                "DELETE FROM stage3_vision_cache WHERE created_at < ?",
+                (cache_expiry,),
+            )
+            db.execute(
+                """
+                DELETE FROM stage3_vision_cache
+                 WHERE cache_key IN (
+                     SELECT cache_key FROM stage3_vision_cache
+                      ORDER BY created_at DESC
+                      LIMIT -1 OFFSET ?
+                 )
+                """,
+                (STAGE3_VISION_CACHE_MAX_ENTRIES,),
+            )
+    except (TypeError, ValueError, sqlite3.Error):
+        LOG.warning("Could not persist Stage 3 vision cache entry for job %s", payload.job_id)
+
+    LOG.info(
+        "OpenRouter Stage 3 vision completed for job %s operation=%s images=%s model=%s input_tokens=%s output_tokens=%s cache_hit=false",
+        payload.job_id,
+        payload.operation,
+        len(payload.images),
+        result.get("model", OPENROUTER_VISION_MODEL),
+        usage.get("prompt_tokens", "unknown"),
+        usage.get("completion_tokens", "unknown"),
+    )
+    return {**result, "cached": False}
 
 
 @app.post("/api/jobs/{job_id}/progress", dependencies=[Depends(require_worker)])

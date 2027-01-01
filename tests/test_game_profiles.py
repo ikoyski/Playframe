@@ -107,6 +107,45 @@ class GameProfileTests(unittest.TestCase):
         self.assertEqual(detection["method"], "fallback")
 
 
+    def test_cloud_visual_detection_uses_server_vision_callback(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            frames = []
+            for index in range(3):
+                frame = Path(temporary) / f"frame-{index}.jpg"
+                frame.write_bytes(b"frame")
+                frames.append(frame)
+
+            calls = []
+
+            def vision_request(operation, prompt, images):
+                calls.append((operation, prompt, images))
+                return {
+                    "result": {
+                        "game_profile": "codm",
+                        "confidence": 0.97,
+                        "visual_evidence": [
+                            "First-person weapon view with centered crosshair",
+                            "Mobile FPS HUD and minimap layout",
+                        ],
+                    },
+                    "model": "qwen/qwen3.7-flash",
+                    "usage": {"prompt_tokens": 300, "completion_tokens": 40},
+                }
+
+            profile, detection = resolve_game_profile(
+                "auto",
+                [{"timestamp_seconds": 0, "text": "generic gameplay"}],
+                frames=frames,
+                vision_request=vision_request,
+            )
+
+        self.assertEqual(profile.profile_id, "codm")
+        self.assertEqual(detection["method"], "visual")
+        self.assertEqual(detection["vision_provider"], "openrouter")
+        self.assertEqual(detection["vision_model"], "qwen/qwen3.7-flash")
+        self.assertEqual(calls[0][0], "game_detection")
+        self.assertEqual(len(calls[0][2]), 3)
+
     def test_auto_detection_accepts_multiple_game_specific_hud_signatures(self):
         cases = {
             "mlbb": [{"text": "LORD RETRIBUTION BATTLE SPELL"}],

@@ -156,6 +156,72 @@ class PovEvaluatorTests(unittest.TestCase):
             self.assertTrue(progress)
 
 
+    def test_openrouter_uses_one_batched_request_for_four_candidates(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            frames = []
+            for index in range(80):
+                frame = Path(temporary) / f"frame-{index:05d}.jpg"
+                frame.write_bytes(f"jpeg-frame-{index}".encode("ascii"))
+                frames.append(frame)
+
+            candidates = [
+                {
+                    "candidate_id": f"H{index + 1:03d}",
+                    "title": "Gameplay moment",
+                    "confidence": 0.95 - (index * 0.01),
+                    "start_seconds": float(index * 15),
+                    "end_seconds": float(index * 15 + 12),
+                    "peak_seconds": float(index * 15 + 6),
+                }
+                for index in range(5)
+            ]
+            captured = {}
+
+            def vision_request(operation, prompt, images):
+                captured["operation"] = operation
+                captured["prompt"] = prompt
+                captured["images"] = images
+                return {
+                    "result": {
+                        "assessments": [
+                            {
+                                "candidate_id": candidate["candidate_id"],
+                                "assessment": {
+                                    "classification": "unrelated_global_event",
+                                    "pov_score": 10,
+                                    "confidence": 0.96,
+                                    "rationale": "A global event appears while the main POV is inactive.",
+                                    "visible_evidence": ["The player is walking away from the event"],
+                                },
+                            }
+                            for candidate in candidates[:4]
+                        ]
+                    },
+                    "model": "qwen/qwen3.7-flash",
+                    "usage": {"prompt_tokens": 1200, "completion_tokens": 300},
+                }
+
+            summary = evaluate_candidate_pov(
+                candidates,
+                frames,
+                1.0,
+                game_profile="generic",
+                vision_request=vision_request,
+            )
+
+        self.assertEqual(captured["operation"], "pov_batch")
+        self.assertEqual(len(captured["images"]), 12)
+        self.assertIn("H001", captured["prompt"])
+        self.assertIn("H004", captured["prompt"])
+        self.assertEqual(summary["provider"], "openrouter")
+        self.assertEqual(summary["model"], "qwen/qwen3.7-flash")
+        self.assertEqual(summary["request_count"], 1)
+        self.assertEqual(summary["evaluated_count"], 4)
+        self.assertEqual(summary["rejected_count"], 4)
+        self.assertEqual(summary["unverified_count"], 1)
+        self.assertEqual(candidates[0]["pov_assessment"]["verdict"], "reject")
+        self.assertEqual(candidates[4]["pov_assessment"]["status"], "not_evaluated")
+
     def test_mlbb_support_assist_requires_visible_same_fight_contribution(self):
         common = {
             "classification": "relevant_setup",

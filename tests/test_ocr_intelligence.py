@@ -100,14 +100,12 @@ class OCRIntelligenceTests(unittest.TestCase):
         self.assertEqual(candidates[0]["ocr_intelligence"]["status"], "evaluated")
         self.assertEqual(candidates[1]["ocr_intelligence"]["status"], "not_evaluated")
 
-    def test_glm_ocr_and_pov_are_run_concurrently_and_merged(self):
-        import threading
-
-        barrier = threading.Barrier(2)
+    def test_glm_ocr_and_pov_are_run_sequentially_and_merged(self):
+        order = []
         candidates = [dict(self.candidate)]
 
         def fake_pov(items, frames, interval, progress=None):
-            barrier.wait(timeout=2)
+            order.append("pov")
             items[0]["pov_assessment"] = {
                 "status": "evaluated",
                 "classification": "direct_combat",
@@ -117,10 +115,10 @@ class OCRIntelligenceTests(unittest.TestCase):
                 "rationale": "Visible action needs further review.",
                 "visible_evidence": [],
             }
-            return {"status": "complete", "model": "openbmb/minicpm-v4.7:1b"}
+            return {"status": "complete", "model": "qwen3-vl:4b"}
 
         def fake_ocr(items, frames, interval):
-            barrier.wait(timeout=2)
+            order.append("ocr")
             items[0]["ocr_intelligence"] = {
                 "status": "evaluated",
                 "model": "glm-ocr:q8_0",
@@ -134,6 +132,7 @@ class OCRIntelligenceTests(unittest.TestCase):
         ):
             summary = evaluate_candidate_intelligence(candidates, [], 3.0)
 
+        self.assertEqual(order, ["ocr", "pov"])
         self.assertEqual(summary["status"], "complete")
         self.assertEqual(candidates[0]["pov_assessment"]["classification"], "direct_combat")
         self.assertEqual(candidates[0]["ocr_intelligence"]["text"], "HAS SLAIN")

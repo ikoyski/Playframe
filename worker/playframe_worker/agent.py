@@ -318,6 +318,30 @@ class Worker:
             temporary.unlink(missing_ok=True)
             raise
 
+    def request_stage3_vision(
+        self,
+        job_id: str,
+        operation: str,
+        prompt: str,
+        images: list[str],
+    ) -> dict[str, Any]:
+        response = self.request(
+            "POST",
+            "/api/worker/vision",
+            timeout=180,
+            json={
+                "job_id": job_id,
+                "worker_id": self.worker_id,
+                "operation": operation,
+                "prompt": prompt,
+                "images": images,
+            },
+        )
+        result = response.json()
+        if not isinstance(result, dict) or not isinstance(result.get("result"), dict):
+            raise ValueError("Server returned an invalid Stage 3 vision response")
+        return result
+
     def analyze_staged_job(self, job: dict[str, Any]) -> None:
         job_id = str(job["id"])
         relative_text = str(job.get("staged_path", "")).replace("\\", "/")
@@ -357,10 +381,21 @@ class Worker:
                 job_id, max(1, min(99, percent)), message, status="analyzing"
             )
 
+        stage3_provider = str(job.get("stage3_vision_provider") or "local").strip().lower()
+        if stage3_provider not in {"local", "openrouter"}:
+            stage3_provider = "local"
+        vision_request = None
+        if stage3_provider == "openrouter":
+            vision_request = lambda operation, prompt, images: self.request_stage3_vision(
+                job_id, operation, prompt, images
+            )
+        LOG.info("Starting Stage 3 gameplay vision with provider=%s for job %s", stage3_provider, job_id)
         report = analyze_video(
             staged_path,
             game_profile=str(job.get("game_profile") or "auto"),
             progress=report_progress,
+            stage3_vision_provider=stage3_provider,
+            vision_request=vision_request,
         )
         candidate_count = int(report.get("candidate_count", 0))
         self.report_job_progress(

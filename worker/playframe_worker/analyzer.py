@@ -405,6 +405,9 @@ def analyze_video(
     media_path: Path,
     game_profile: str = "auto",
     progress: ProgressCallback | None = None,
+    *,
+    stage3_vision_provider: str = "local",
+    vision_request: Callable[[str, str, list[str]], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     reporter = progress or (lambda _percent, _message: None)
     media_path = Path(media_path).resolve(strict=True)
@@ -424,8 +427,15 @@ def analyze_video(
         )
 
         requested_profile = (game_profile or "auto").strip().lower()
+        selected_vision_provider = (
+            stage3_vision_provider if stage3_vision_provider in {"local", "openrouter"} else "local"
+        )
+        selected_vision_request = vision_request if selected_vision_provider == "openrouter" else None
         profile, game_detection = resolve_game_profile(
-            requested_profile, ocr_samples, frames=frames
+            requested_profile,
+            ocr_samples,
+            frames=frames,
+            vision_request=selected_vision_request,
         )
         resolved_profile = profile.profile_id
         ocr_events = extract_profile_events(ocr_samples, profile)
@@ -435,7 +445,7 @@ def analyze_video(
             "auto", "visual", "visual_unavailable"
         }:
             warnings.append(
-                "OCR and local visual game detection could not confidently identify MLBB, CODM, "
+                "OCR and the selected visual game detector could not confidently identify MLBB, CODM, "
                 "World War Z or Left 4 Dead 2; generic activity analysis was selected."
             )
     
@@ -444,16 +454,22 @@ def analyze_video(
         )
     
         pov_summary = evaluate_candidate_intelligence(
-            candidates, frames, interval, progress=reporter, game_profile=resolved_profile
+            candidates,
+            frames,
+            interval,
+            progress=reporter,
+            game_profile=resolved_profile,
+            stage3_vision_provider=selected_vision_provider,
+            vision_request=selected_vision_request,
         )
     reporter(96, "Preparing structured highlight candidate timeline")
     if pov_summary.get("status") == "not_configured":
         warnings.append(
-            "Local POV vision is not configured; candidates remain unverified and autonomous planning will exclude them."
+            "Stage 3 vision is not configured; candidates remain unverified and autonomous planning will exclude them."
         )
     elif pov_summary.get("status") == "unavailable":
         warnings.append(
-            "Local POV vision was unavailable; candidates remain unverified and autonomous planning will exclude them."
+            "Stage 3 vision was unavailable; candidates remain unverified and autonomous planning will exclude them."
         )
 
     ocr_intelligence = pov_summary.get("ocr_intelligence", {})
@@ -469,6 +485,7 @@ def analyze_video(
         "game_profile_requested": requested_profile,
         "game_profile_resolved": resolved_profile,
         "selection_policy": "pov_outcome_priority",
+        "stage3_vision_provider": selected_vision_provider,
         "game_profile_name": profile.display_name,
         "game_profile_context": {
             "display_name": profile.display_name,
@@ -498,7 +515,11 @@ def analyze_video(
         "notes": [
             "Candidates are heuristic suggestions, not automatically approved edits.",
             "OCR labels can be missed or misread; inspect source footage before rendering.",
-            "POV evaluation, when configured, sends selected sampled frames only to the configured local Ollama vision endpoint; frames are not sent to OpenRouter.",
+            (
+                "Stage 3 vision uses local Ollama; sampled frames remain on the worker."
+                if selected_vision_provider == "local"
+                else "Stage 3 Cloud vision sends only selected compressed JPEG frames from the worker to the Playframe server and then OpenRouter; the complete source recording is never uploaded."
+            ),
             "Global HUD and audio events are triggers, not proof that the recorded player participated.",
             "No raw source media is uploaded to an AI provider.",
         ],
