@@ -1,73 +1,77 @@
 # Stage 3 vision providers
 
-Stage 3 is the gameplay-analysis vision stage. Its provider is selected independently in Studio Settings. Stage 5 Creative Direction remains OpenRouter-only and continues to use the existing `OPENROUTER_MODEL` configuration.
+Stage 3 performs game-identification visual fallback and candidate POV evaluation. Its provider is selected independently in Studio Settings. Stage 5 Creative Direction remains OpenRouter-only.
 
 ## Provider choices
 
-| Setting | Execution | Model |
+| Studio setting | Execution | Model |
 |---|---|---|
-| Local (default) | Laptop worker calls its local Ollama service | `openbmb/minicpm-v4.7:1b` |
-| Cloud | Laptop worker sends selected JPEG frames to the authenticated server proxy; the server calls OpenRouter | `OPENROUTER_VISION_MODEL`, default `deepseek/deepseek-v4.1-flash-1214` |
+| Local | Worker calls the laptop's local Ollama endpoint | `openbmb/minicpm-v4.7:1b` by default |
+| Cloud | Worker sends selected JPEG frames to Studio's authenticated vision proxy; Studio calls OpenRouter | `OPENROUTER_VISION_MODEL`, default `deepseek/deepseek-v4.1-flash-1214` |
 
-The default Cloud model is selected for multi-provider availability: OpenRouter currently lists 43 providers for DeepSeek V4.1 Flash 1214 with automatic failover. The prior Qwen3.7 Flash default is currently listed with one provider, so it has no alternate provider to route to when that host returns a gateway error.
+The persisted setting is `stage3_vision_provider`, with values `local` or `openrouter`. New installations default to `local`. The live value is stored in the Studio database and can differ from the code default.
 
-The persisted setting is `stage3_vision_provider`, with values `local` or `openrouter`. Existing databases receive the default `local` setting during initialization.
+## Work that remains local in both modes
 
-## What remains on the worker
+The worker always:
+- Reads the staged MP4 from its own scratch directory and verifies its source SHA-256.
+- Uses FFmpeg/FFprobe for media inspection, sparse frame sampling and scene-change detection.
+- Measures local audio activity.
+- Runs Tesseract OCR over sampled frames.
+- Runs GLM-OCR enrichment locally before POV evaluation.
+- Generates candidate windows and extracts the selected compressed JPEGs.
 
-The worker remains responsible for source-local processing in both modes:
-
-- Reading the staged source from the laptop's scratch directory and verifying its SHA-256.
-- FFmpeg/FFprobe media inspection and representative frame sampling.
-- Tesseract discovery, local GLM-OCR enrichment, scene-change detection and audio activity.
-- Candidate generation and local extraction of the selected JPEG frames.
-
-The complete source recording is never uploaded for Stage 3 vision.
+The complete source recording is not uploaded for Stage 3 vision.
 
 ## Local mode
 
-Install the model on SAM-LAPTOP through the existing Ollama service:
+Install the model on the worker host through the existing Ollama service:
 
-```bash
+~~~bash
 ollama pull openbmb/minicpm-v4.7:1b
-```
+ollama pull glm-ocr:q8_0
+ollama list
+~~~
 
-Set `PLAYFRAME_POV_VISION_MODEL=openbmb/minicpm-v4.7:1b` in the private worker runtime environment. This setting overrides the code default. The current SAM-LAPTOP deployment uses this exact model tag.
+Configure the worker's private environment file:
 
-Keep `PLAYFRAME_POV_VISION_URL` pointed at the Ollama `/api/generate` endpoint reachable from the worker container. Do not expose Ollama publicly. The worker does not need GPU passthrough: Ollama runs on the laptop host.
+~~~dotenv
+PLAYFRAME_POV_VISION_URL=http://host.docker.internal:11434/api/generate
+PLAYFRAME_POV_VISION_MODEL=openbmb/minicpm-v4.7:1b
+PLAYFRAME_OCR_VISION_URL=http://host.docker.internal:11434/api/generate
+PLAYFRAME_OCR_VISION_MODEL=glm-ocr:q8_0
+~~~
 
-Local mode uses the existing deterministic POV normalizer and qualification policy. A missing model, endpoint failure or malformed result leaves the candidate unverified; it does not relax player-kill or assist evidence rules.
+The Compose file supplies these defaults and maps `host.docker.internal` to the Docker host gateway. On WSL2, the Ollama endpoint must be reachable from inside the worker container. Do not publish Ollama's port to the internet.
+
+Local POV evaluation defaults to 12 candidates and up to five chronological frames per candidate. The limit and request timeout are configurable through the worker environment. Candidates beyond the configured limit remain unverified; model failures do not silently qualify them.
 
 ## Cloud mode
 
-The worker calls the server's worker-authenticated `POST /api/worker/vision` endpoint while it holds the active job-analysis lease. The server verifies:
+When Cloud is selected, the worker sends a request to the authenticated server endpoint:
 
-- The request has a valid worker bearer token.
-- The job is currently in `analyzing` state and is leased to that worker.
-- The requested job identifier and operation are valid.
-- Every frame is base64-encoded JPEG, within the per-frame and total batch size limits.
+~~~http
+POST /api/worker/vision
+Authorization: Bearer <PLAYFRAME_WORKER_TOKEN>
+~~~
 
-The server uses its private `OPENROUTER_API_KEY` and `OPENROUTER_VISION_MODEL`. The API key is never sent to the laptop worker. Frames are passed to OpenRouter as in-memory data URLs; the server does not save them to the application volume or log image contents.
+The server checks the worker token, current job-analysis lease and request bounds. It validates JPEG encoding, image dimensions by encoded-size constraints, and the total payload limit. The server uses its private `OPENROUTER_API_KEY`; the key never reaches the worker.
 
-### Usage controls
+Cloud POV evaluation:
+- Evaluates at most four candidates by default; this can be configured from 1–4.
+- Sends up to three chronological frames per selected candidate in one batched request.
+- Leaves candidates outside the limit unverified.
+- May make an additional visual game-detection request with up to five frames if OCR identity is inconclusive.
+- Does not silently fall back to Local if OpenRouter fails.
 
-- OCR/game-profile signatures are checked before asking a vision model to identify the game.
-- A cloud game-detection request is made only when automatic OCR detection is inconclusive and visual fallback frames are available.
-- POV assessment selects at most four candidates, using up to three chronological JPEG frames per candidate.
-- The selected POV candidates are sent in one batched request, not one request per candidate.
-- Candidates outside the limit remain unverified and are not automatically promoted.
-- Token usage, model and actual provider request count are recorded in the analysis report; the server logs token counts without logging frames.
-- The server caches successful structured vision results by model, operation, prompt and exact sampled-frame content for 30 days, capped at 2,000 entries. The cache stores model output and usage metadata only; it never stores screenshots. An exact reprocess cache hit makes no additional OpenRouter call.
-- Provider failures do not silently fall back to Local. Unassessed candidates remain unverified.
+The server sends frames to OpenRouter as in-memory image data. It does not save the screenshots to its application volume or log their contents. The source MP4 remains on the worker.
 
-The current cloud path can use up to two requests for one recording: one optional visual game-detection request and one POV batch request. If OCR identifies the game, the detection request is skipped.
+Successful structured results are cached for 30 days, capped at 2,000 entries. The cache key includes model, operation, prompt and exact sampled-frame contents. The cache stores the structured response, model and usage metadata, not screenshots. An exact match on reprocessing can therefore reuse a previous result without another provider call.
 
-## GPU and model scheduling
+## Shared qualification rules
 
-The worker runs GLM-OCR enrichment first and Stage 3 POV vision second. The two model stages are sequential to avoid launching concurrent vision-model requests against the laptop's 4 GB RTX 2050.
+Local and Cloud pass model output through the same normalization and deterministic POV scoring/qualification logic. The classification thresholds, kill/assist attribution rules and autonomous evidence gate do not depend on provider selection. See [POV intelligence](pov-intelligence.md).
 
-Ollama manages model residency and may unload or offload layers depending on available VRAM, context and other resident models. Confirm behavior with `ollama ps` and the WSL-provided `/usr/lib/wsl/lib/nvidia-smi` utility during a real analysis run.
+## Stage 5 is separate
 
-## Stage 5 is unchanged
-
-Creative Direction continues to execute on the server using the configured OpenRouter model and existing validation. It receives candidate evidence and metadata only; gameplay frames are not passed to Stage 5. There is no Local Stage 5 option in this change.
+Stage 5 always runs on Studio through `OPENROUTER_MODEL`. It receives compact candidate evidence, profile context and POV assessment summaries, never frames, images, full recordings or audio. Selecting Local for Stage 3 does not make Stage 5 local and does not remove the server's OpenRouter requirement.
