@@ -1,49 +1,54 @@
 # Docker image publishing
 
-Playframe publishes two independent Linux/amd64 images to Docker Hub. The public marketing website is static content deployed directly to the homelab Pages directory and is not built as a Docker image.
+Playframe publishes two independent Linux/amd64 application images. The public website is static content deployed separately and is not built or published by the Docker workflow.
 
-| Component | Docker Hub image | Build context |
+| Component | Image | Build context |
 |---|---|---|
-| Studio control plane | `ikoyski/playframe-server` | `server/` |
-| Laptop worker | `ikoyski/playframe-worker` | `worker/` |
+| Studio server | `ikoyski/playframe-server` | `server/` |
+| Worker | `ikoyski/playframe-worker` | `worker/` |
 
-## GitHub Actions
+## GitHub Actions workflows
+
+### Playframe CI
+
+Workflow: `.github/workflows/ci.yml`
+
+Runs on pull requests and pushes to `main`. It:
+1. Installs server and worker Python requirements using Python 3.12.
+2. Compiles Python modules.
+3. Validates both Compose manifests against their tracked example environment files.
+4. Runs `python -m unittest discover -s tests -v`.
+
+### Build and publish Playframe images
 
 Workflow: `.github/workflows/docker-publish.yml`
 
-A push to `main` or a pull request targeting `main` triggers the image workflow only when files under `server/`, `worker/`, or the workflow itself change. It builds the server and worker images. Pull requests build without publishing; pushes to `main` publish both images. Manual workflow dispatch also builds and publishes both images.
+Triggers:
+- Push to `main` when files under `server/**`, `worker/**` or the workflow itself change.
+- Pull request targeting `main` when those paths change.
+- Manual workflow dispatch.
 
-Website-only changes do not trigger Docker image builds. Deploy the static website files to the Pages directory on prod-pve separately; Caddy serves those files directly.
+Pull requests build both images but do not publish. A push to `main` builds and publishes both images. Changes confined to the root README, `docs/` or `website/` do not trigger this image workflow. The path filters are directory-based: a documentation change inside `server/**` or `worker/**` (for example `worker/README.md`) does trigger both image build checks. Pull-request builds validate both images but do not publish them. Normal CI still runs for pull requests and pushes to main.
 
-Required repository secrets:
+The workflow targets `linux/amd64` and uses separate build contexts for the server and worker.
 
-- `DOCKER_USERNAME`: Docker Hub username.
-- `DOCKER_PASSWORD`: Docker Hub access token with write permission.
+Required GitHub repository secrets:
+- `DOCKER_USERNAME`
+- `DOCKER_PASSWORD` — Docker Hub access token with push permission.
 
-The default-branch tags are `latest`, `main`, and `sha-<short-commit>`. Images target `linux/amd64`, matching the current server and laptop worker.
+## Tags
 
-## Services and ports
+For a push to the default branch, Docker metadata publishes:
+- `latest`
+- `main`
+- `sha-<short-commit>`
 
-The deployment manifests are separate: `server/docker-compose.yaml` runs only:
+Pull-request builds use a PR tag for build validation and do not push the image. Manual workflow dispatch also builds and publishes the default-branch image tags.
 
-- `playframe-server`: authenticated Studio/API on `127.0.0.1:8100`.
+For repeatable deployment, prefer the commit-specific tag. The server and worker should normally be deployed from the same repository commit.
 
-The worker is deployed separately on the laptop using `worker/docker-compose.yaml`. Each service has its own `.env.example` and private, untracked `.env`. See [deployment configuration](deployment.md) for the exact commands and environment-file handling. The public website is served from the Pages directory by Caddy and has no Compose service or container port.
+## Publishing is not deployment
 
-## Deployment
+A successful image build confirms that the image can be built and, on a main push, published. It does not update a running container or certify the live service. Follow [Deployment](deployment.md) to pull and recreate the server and worker separately.
 
-Publishing a Docker image does not deploy or certify the Studio service.
-
-The current private homelab plan does not assign Playframe Studio to an LXC guest. The previous CT110 target was retired. Do not use the util-pve deployment commands below as evidence of current placement and do not move the service into CT102 `ai-pve` (which is assigned to Ollama, Open WebUI and n8n).
-
-When an operator explicitly selects a target, the deployment owner must first provision:
-
-- A dedicated project directory and private `.env` file.
-- Persistent application data and a tested backup/restore path for the SQLite database and associated files.
-- The intended loopback listener, guest-local Caddy route, TLS and firewall policy.
-- Worker reachability to the API and read/write mounts for shared output.
-- A rollback image tag/digest and a verified restore point.
-
-Then follow the selected target guest's deployment runbook and record the exact image digest and end-to-end checks in the private infrastructure repository. Do not copy internal hostnames, IP addresses, storage paths or credentials into this public repository.
-
-The laptop worker remains a separate deployment. Use a commit-specific tag when pinning the server/worker pair. Keep `PLAYFRAME_RENDERING_ENABLED=false` until the server-side approval and rendering gates have been accepted in the chosen deployment.
+The public website lives under `website/` and is deployed as static files to the Pages directory served by Caddy. Changes to it do not create a third Docker image or Compose service. See [Public website](public-site.md).

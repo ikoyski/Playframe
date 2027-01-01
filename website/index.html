@@ -347,11 +347,11 @@
       <div>
         <span class="section-index">05 / LOCAL-FIRST BY DESIGN</span>
         <h2>Your footage stays <em>yours.</em></h2>
-        <p class="privacy-copy">Playframe separates the control plane from the machine that handles your media. Original recordings stay on your own storage. The worker copies them to local scratch for analysis and rendering; the creative-planning service receives compact candidate metadata, not raw video or audio.</p>
+        <p class="privacy-copy">Playframe separates the control plane from the machine that handles your media. Original recordings remain in your configured source storage during normal processing. The worker performs media sampling, OCR and rendering locally; Stage 3 can use local Ollama or optionally send selected compressed JPEG frames through Studio to OpenRouter. Stage 5 creative planning receives compact candidate metadata, not raw video, frames or audio.</p>
         <ul class="privacy-list">
-          <li>Original recordings remain in read-only source storage.</li>
-          <li>Analysis and FFmpeg rendering run on your worker machine.</li>
-          <li>Creative planning receives structured evidence, not the source media.</li>
+          <li>Normal intake reads original recordings from read-only storage; an operator-confirmed failed-job Delete action can remove the exact source after identity verification.</li>
+          <li>Media sampling, OCR and FFmpeg rendering run on your worker; Cloud Stage 3 sends only selected JPEG frames to OpenRouter through Studio.</li>
+          <li>Stage 5 creative planning receives structured candidate evidence, not source video, frames or audio.</li>
           <li>Verified exports are stored separately from the raw recordings.</li>
         </ul>
       </div>
@@ -372,7 +372,7 @@
         <div>
           <p>One shared analyzer applies modular profiles for Mobile Legends: Bang Bang, Call of Duty: Mobile, World War Z and Left 4 Dead 2. Each profile adds title-specific OCR event phrases, highlight priorities and creative guidance for captions and hashtags. Other titles use the Generic profile without invented game mechanics.</p>
           <div class="platform-tags"><span>MOBILE LEGENDS: BANG BANG</span><span>CALL OF DUTY: MOBILE</span><span>WORLD WAR Z</span><span>LEFT 4 DEAD 2</span><span>GENERIC GAMEPLAY</span></div>
-          <p class="roadmap-note"><strong>Identification stays evidence-led.</strong> Auto-detection currently relies on visible title branding or an unambiguous abbreviation in sampled OCR. When the title is not visible, Studio can set a default profile for new recordings; otherwise Playframe falls back to Generic. OCR events are heuristic evidence, not guaranteed recognition of every gameplay mechanic.</p>
+          <p class="roadmap-note"><strong>Identification stays evidence-led.</strong> Auto-detection checks sampled OCR for explicit branding and corroborated game-specific HUD cues, then uses the selected Stage 3 visual provider as a fallback when OCR is inconclusive. Visual identification requires high confidence and multiple evidence cues; unsupported or uncertain games fall back to Generic. Studio can also set a default profile for new recordings. OCR events and visual classifications are evidence, not guarantees that every gameplay mechanic or highlight will be found.</p>
         </div>
       </div>
     </section>

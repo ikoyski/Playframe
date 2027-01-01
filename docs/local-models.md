@@ -1,74 +1,79 @@
-# Laptop inference models
+# Local inference models
 
-This document describes the local inference path available to the Playframe worker on SAM-LAPTOP. Ollama runs on the laptop's WSL2 host; the Docker worker calls it over HTTP and does not require GPU device passthrough.
+This guide describes the local inference path for the Playframe worker. Ollama runs on the worker host (currently a Windows laptop using WSL2); the Docker worker reaches it over HTTP through `host.docker.internal`. The worker container does not need direct GPU-device passthrough.
 
-## Stage 3 provider choices
+## Models and responsibilities
 
-Stage 3 Gameplay Vision & POV Evaluation is independently selectable in Studio Settings:
-
-| Provider | Model | Where inference runs | Frame privacy |
+| Model | Stage | Responsibility | Runs where |
 |---|---|---|---|
-| Local (default) | `openbmb/minicpm-v4.7:1b` | SAM-LAPTOP Ollama | Frames stay on the laptop |
-| Cloud | `deepseek/deepseek-v4.1-flash-1214` by default | OpenRouter, called by UTIL-PVE server | Only selected JPEG frames are sent to the server and OpenRouter |
+| `glm-ocr:q8_0` | OCR enrichment | Reads one peak-near frame from selected candidates already discovered by Tesseract/audio | Local Ollama |
+| `openbmb/minicpm-v4.7:1b` | Stage 3 | POV classification, evidence scoring, kill/assist attribution and visual game-identification fallback | Local Ollama when Stage 3 is Local |
+| Configured OpenRouter vision model | Stage 3 Cloud | Same POV task through the server proxy when Cloud is selected | OpenRouter, called by Studio server |
+| Configured `OPENROUTER_MODEL` | Stage 5 | Creative edit plan from compact candidate metadata | OpenRouter, called by Studio server |
 
-The Local model tag is the target for the new provider option. It must be installed and configured before selecting Local:
+GLM-OCR and POV vision run sequentially: GLM-OCR enrichment first, Stage 3 POV vision second. They are not launched concurrently. This reduces memory pressure on a laptop GPU with limited VRAM.
 
-```bash
+## Install and inspect the local models
+
+Run on the laptop host, not inside the worker container:
+
+~~~bash
 ollama pull openbmb/minicpm-v4.7:1b
-```
+ollama pull glm-ocr:q8_0
 
-Set this in the private worker runtime environment:
+ollama list
+ollama ps
+~~~
 
-```dotenv
+The model names are tags. Use the exact installed tag in the worker's private `worker/.env`.
+
+To inspect NVIDIA placement in WSL2, use the WSL-provided utility if installed:
+
+~~~bash
+/usr/lib/wsl/lib/nvidia-smi
+~~~
+
+Ollama controls model loading and layer placement. A model may be partially offloaded or unloaded depending on available VRAM, context size and other resident processes. A prior `ollama ps` result is not a guarantee of placement on the next run; inspect during real analysis.
+
+## Worker configuration
+
+The Compose service passes these variables to the worker:
+
+~~~dotenv
 PLAYFRAME_POV_VISION_URL=http://host.docker.internal:11434/api/generate
 PLAYFRAME_POV_VISION_MODEL=openbmb/minicpm-v4.7:1b
-```
+PLAYFRAME_POV_MAX_CANDIDATES=12
+PLAYFRAME_POV_VISION_TIMEOUT_SECONDS=60
+PLAYFRAME_POV_VISION_MAX_TOKENS=1024
 
-The worker's private `PLAYFRAME_POV_VISION_MODEL` setting overrides the code default. The configured model for the current SAM-LAPTOP deployment is `openbmb/minicpm-v4.7:1b`. Verify the exact installed tag with `ollama list`.
-
-## Local GLM-OCR
-
-GLM-OCR remains a separate local enrichment step in both Stage 3 provider modes. It reads the peak-near frame for candidates already discovered by Tesseract/audio. It does not create candidates, classify combat, attribute kills or qualify a candidate.
-
-Private worker runtime configuration:
-
-```dotenv
 PLAYFRAME_OCR_VISION_URL=http://host.docker.internal:11434/api/generate
 PLAYFRAME_OCR_VISION_MODEL=glm-ocr:q8_0
 PLAYFRAME_OCR_VISION_MAX_CANDIDATES=12
 PLAYFRAME_OCR_VISION_TIMEOUT_SECONDS=60
-```
+~~~
 
-Tesseract remains the broad low-cost discovery pass across sampled frames. GLM-OCR supplements it; it does not replace Tesseract or scan every frame.
+The tracked worker Compose file provides these defaults and passes them to the container. Actual values in `worker/.env` override them. Do not place an OpenRouter API key in the worker environment.
 
-## Stage 3 local POV responsibilities
+### Local POV limits
 
-MiniCPM-V 4.7 1B reviews chronological sampled frames and returns the structured POV classification, score evidence, visible contribution and kill/assist attribution fields. Its output is passed through the same deterministic server/worker qualification rules used for Cloud mode.
+- `PLAYFRAME_POV_MAX_CANDIDATES`: local evaluation limit, default 12, clamped to 1–30.
+- `PLAYFRAME_POV_VISION_TIMEOUT_SECONDS`: local request timeout, default 120 seconds in code; clamped to 10–240 seconds. The example Compose configuration sets 60 seconds.
+- `PLAYFRAME_POV_VISION_MAX_TOKENS`: default 1024; clamped to 256–4096.
+- Up to five chronological sampled frames are sent to the local POV model per candidate.
 
-The model is not a calibrated probability. It must not infer player participation from a global kill banner, kill feed, minimap or teammate-only event. Ambiguous evidence remains unverified.
+### OCR enrichment limits
 
-## Scheduling and GPU memory
+- `PLAYFRAME_OCR_VISION_MAX_CANDIDATES`: default 12, clamped to 1–30.
+- `PLAYFRAME_OCR_VISION_TIMEOUT_SECONDS`: default 60 seconds, clamped to 10–240 seconds.
+- One peak-near frame is sent to GLM-OCR per selected candidate.
+- If the OCR endpoint or model is not configured or fails, Tesseract discovery results are retained. GLM-OCR does not create candidates and does not qualify them.
 
-The worker runs GLM-OCR enrichment first and POV vision second. They are sequential, not concurrent, to reduce simultaneous model pressure on the RTX 2050 4 GB GPU.
+## Privacy and provider selection
 
-Ollama manages model residency and may unload or offload model layers based on available VRAM and system memory. Confirm the actual placement and memory usage during a real run:
+When Stage 3 is set to **Local**, sampled images used for game detection and POV evaluation are sent only to the configured local Ollama endpoint. They do not go through the Playframe server's OpenRouter proxy.
 
-```bash
-ollama list
-ollama ps
-/usr/lib/wsl/lib/nvidia-smi
-```
+When Stage 3 is set to **Cloud**, GLM-OCR still runs locally, but selected POV/game-detection JPEG frames are sent from the worker to the authenticated `POST /api/worker/vision` endpoint. The Studio server uses its private `OPENROUTER_API_KEY` to call the configured `OPENROUTER_VISION_MODEL`. The key is never sent to the worker. The entire source recording is not uploaded.
 
-Historical tests on 2026-12-30 showed GLM-OCR Q8 and MiniCPM-V 4.7 1B resident together at 100% GPU, with their runtime allocations below their on-disk sizes. GPU placement can vary with available VRAM, context size and other resident models; verify it during a real run.
+Stage 5 Creative Direction is always OpenRouter-only, regardless of the Stage 3 provider. It receives compact candidate metadata and assessment summaries, not frames or source media.
 
-## Cloud mode and data flow
-
-Cloud Stage 3 does not send the source MP4 to OpenRouter. The worker still performs FFmpeg/FFprobe, Tesseract, local GLM-OCR, scene/audio discovery, candidate generation and JPEG frame extraction. It sends only shortlisted JPEGs to the server's worker-authenticated vision endpoint. UTIL-PVE uses its private `OPENROUTER_API_KEY` and the `OPENROUTER_VISION_MODEL` setting (default `deepseek/deepseek-v4.1-flash-1214`) to call OpenRouter.
-
-POV evaluation is batched into one request for at most four candidates and up to three frames per candidate. If OCR cannot identify the game and automatic detection needs visual fallback, Cloud mode may make one additional game-detection request. Token usage is recorded in the analysis report and server logs. Successful structured results are cached for 30 days (up to 2,000 entries) by model, operation, prompt and sampled-frame content; the cache stores no screenshots and avoids repeat OpenRouter charges for identical reprocessing. The key is never sent to SAM-LAPTOP, and frames are not stored in the server data volume.
-
-See [Stage 3 vision providers](stage3-vision-providers.md) for provider selection, security checks, API limits and full data flow.
-
-## Stage 5 remains OpenRouter-only
-
-Creative Direction still runs on UTIL-PVE using `OPENROUTER_MODEL`. It receives qualified candidate metadata and evidence, not gameplay frames. This provider-selection feature does not add a Local option to Stage 5.
+See [Stage 3 vision providers](stage3-vision-providers.md) and [POV intelligence](pov-intelligence.md) for full data flow and qualification behavior.

@@ -1,94 +1,76 @@
-# Development roadmap
+# Product status and remaining work
 
-> **Current deployment status (2026-12-29):** Playframe Studio remains a packaged self-hosted service, but the current homelab plan assigns it no active guest target. The earlier util-pve/CT110 deployment target was retired. Do not interpret the completed historical Compose milestone below as an active deployment. The laptop worker and shared raw/output workflow remain separate; a new server target requires an explicit placement and deployment decision.
+This page records the current capability boundary, not a dated project schedule. The source code, tests and release history are authoritative for exact implementation details.
 
-## Milestone 1 — Control plane and ingestion foundation
+## Implemented
 
-- [x] Initialize independent Playframe repository.
-- [x] Define shared storage, worker and AI boundaries.
-- [x] FastAPI control plane and SQLite job/worker registry.
-- [x] Web dashboard for queue, worker health and settings.
-- [x] Ryzen worker stable-file scanner and FFprobe validation.
-- [x] Idempotent job registration.
-- [x] Historical Docker Compose deployment was created for util-pve (retired target; not the current Studio placement).
+### Intake, staging and control plane
+- Separate Studio server and laptop worker Compose deployments.
+- Authenticated dashboard, SQLite job registry, worker heartbeat and expiring claims.
+- Stable-file scanning and idempotent source registration.
+- Local SSD staging with source-identity, byte-count and SHA-256 verification.
+- Worker-owned staged-file recovery after an expired analysis lease.
+- Explicit failed-job deletion with path and source-identity verification.
 
-## Milestone 2 — Worker execution and scratch lifecycle
+### Analysis and game profiles
+- FFprobe media inspection, bounded sparse frame sampling and Tesseract OCR.
+- FFmpeg scene-change detection and one-second audio-activity analysis.
+- Candidate windows built from OCR/audio anchors; nearby scene changes enrich windows but do not create candidates alone.
+- Modular profiles for MLBB, CODM, World War Z, Left 4 Dead 2 and Generic.
+- OCR-based game identity with visual fallback through the selected Stage 3 provider.
+- GLM-OCR candidate enrichment and Local/Cloud POV vision, sharing the same deterministic qualification rules.
+- Separate POV relevance and kill/assist attribution, with kill > assist > other qualified highlight priority.
 
-- [x] Worker job claiming with expiring leases and heartbeat recovery.
-- [x] Local SSD scratch-space checks and temporary-copy cleanup on failure.
-- [x] Copy source to scratch; verify source stability, byte count, and SHA-256.
-- [x] Promote an approved render to shared-pve output using a staged copy and byte-count/SHA-256 verification before completion.
-- [ ] CPU-only real-footage render smoke test and NVENC hardware capability test.
-- [x] Linux-container worker install path.
-- [ ] Windows-native worker install path.
+### Creative direction, review and rendering
+- OpenRouter-only Stage 5 Creative Director with strict schema, evidence and source-window validation.
+- 45- or 60-second target runtime and 4–18-second clip windows.
+- One corrective retry for runtime-invalid creative plans.
+- Assisted draft review with source-cut preview proxies, per-cut acknowledgement and human approval.
+- Optional Autonomous mode with server-side POV, plan, runtime and music validation plus machine-approval records.
+- Separate server-side render safety gate.
+- Single 9:16 H.264 master export, HUD-safe fit background, approved visual effects/transitions, captions, original audio and eligible music.
+- Staged shared-output copy, SHA-256 verification and final export manifest.
 
-## Milestone 3 — Analysis and highlight candidates
+### Operations and publishing
+- Optional Jarvis notifications using a durable SQLite outbox.
+- Rights-declared music catalog and preview system, with autonomous mood-based selection and render-time revalidation.
+- YouTube channel OAuth, encrypted refresh/session data, resumable worker upload, processing polling, manual Archive upload and optional automatic upload after verified export.
+- Public marketing website deployed as independent static files through the Pages/Caddy setup.
+- CI tests, Compose validation and separate server/worker Docker image builds.
 
-- [x] Sparse frame sampling with a bounded sample count.
-- [x] FFmpeg scene-change timestamp extraction.
-- [x] One-second audio activity analysis and peak detection.
-- [x] Profile-aware Tesseract OCR for MLBB, CODM, World War Z, Left 4 Dead 2 and Generic gameplay cues.
-- [x] Heuristic candidate windows with evidence and confidence scores.
-- [x] Structured candidate timeline stored in SQLite and surfaced in the dashboard.
-- [ ] Optional speech transcription and scoreboard-specific OCR.
-- [x] Extend the shared analyzer with modular CODM, WWZ, L4D2 and Generic game profiles.
-- [ ] Validate detection quality against a labelled gameplay test set.
+## Current defaults and operating constraints
 
-## Milestone 4 — AI Creative Director
+Source defaults are:
+- Stage 3 provider: Local
+- Production mode: Assisted
+- Game profile: Auto
+- Target duration: 60 seconds
+- Render quality: 1080 × 1920
+- Music enabled
+- YouTube auto-upload disabled
+- YouTube visibility: Private
+- Server render gate: disabled
 
-- [x] OpenRouter Chat Completions adapter using the configured model.
-- [x] Send compact candidate evidence, timestamps and game profile only; never send footage, frames or audio.
-- [x] Strict JSON Schema response and server-side validation.
-- [x] Reject unknown candidate IDs, duplicate candidates, and source cut points outside detected candidate windows.
-- [x] Persist draft plans and provider model/token/cost usage in SQLite.
-- [x] Configurable 45- or 60-second target runtime; validate complete plan runtime at 80–100% of target.
-- [x] Constrain each selected source cut to 4–18 seconds and prompt for concise 8–14 second edits.
-- [x] Generate low-resolution source-cut preview proxies locally on the laptop worker; upload only the short proxy to the authenticated control plane.
-- [x] Require every proposed cut to have a ready preview and explicit per-cut human acknowledgement before approval.
-- [x] Persist approved/rejected review state; regenerating a plan resets approval and invalidates stale previews.
-- [ ] Add bounded retry/fallback behavior and configurable spend limits.
-- [x] Keep rendering and publishing disabled; approval does not queue or start a render.
+An installation's Studio database and private environment files can override these defaults.
 
-## Milestone 5 — Automated editing and rendering
+## Known limitations
 
-- [x] Server-side rendering feature gate, disabled by default; only a current approved plan can enter the render queue.
-- [x] Worker verifies the staged source checksum again before rendering.
-- [x] Initial FFmpeg 9:16 H.264 master export with HUD-safe fit over a blurred background and original game audio.
-- [x] Validate export codec, dimensions and duration; verify shared-output copy checksum before promotion and completion.
-- [ ] Real-footage CPU render smoke test and NVENC hardware test on SAM-LAPTOP.
-- [x] Per-clip clean/punch/cinematic grading and HUD-safe sharpening.
-- [x] Plan-driven caption overlays, Playframe label, opening title and closing-card overlay.
-- [x] Whitelisted cut, crossfade, flash, wipe and dip-to-black transitions.
-- [x] Normalize/fade original gameplay audio and crossfade audio at transitions.
-- [x] Worker-local, user-supplied music library with rights metadata and platform eligibility checks.
-- [ ] Separate platform-specific TikTok and YouTube Shorts encodes.
-- [ ] Thumbnail generation and visual export review.
+- Candidate discovery is still anchored by OCR events and audio peaks. Interesting actions with no visible OCR/audio trigger may never become candidates.
+- Sparse sampling (normally about three seconds between frames) can miss brief gameplay events.
+- Local and Cloud POV have different candidate limits: Local defaults to 12; Cloud defaults to four. Candidates outside those limits remain unverified.
+- Vision confidence is not a calibrated probability. Human inspection and real-footage calibration remain important, especially for unfamiliar games and modes.
+- Automatic game identification may fall back to Generic when OCR/visual evidence is weak or the title is unsupported.
+- The renderer creates one master MP4. Separate platform-specific transcodes and thumbnail generation are not implemented.
+- TikTok draft delivery is not implemented. YouTube Shorts is the active publishing integration.
+- Operational observability, broader retention controls and labeled game-detection/POV test corpora remain areas for improvement.
 
-## Milestone 6 — Notifications and operations
+## Acceptance criteria for changes
 
-- [x] Durable webhook outbox with event IDs, retries and signatures.
-- [x] Jarvis completion/failure notifications.
-- [ ] Storage, queue, worker and render telemetry.
-- [ ] Batch processing, retention settings and recovery tests.
-
-## Milestone 7 — Platform publishing
-
-- [x] Separate publish-request lifecycle from verified render completion.
-- [x] YouTube OAuth connection with encrypted refresh-token storage.
-- [x] Resumable YouTube Shorts upload from the worker's shared-output mount.
-- [x] Persist upload sessions and recover interrupted transfers.
-- [x] Poll YouTube processing status and expose upload state in Archive.
-- [x] Manual upload from Archive and optional automatic upload after verified export.
-- [x] Private-by-default YouTube visibility, with explicit unlisted/public choices.
-- [ ] TikTok Content Posting API app eligibility, review and video.upload authorization.
-- [ ] TikTok watermark-free export variant and draft upload to creator inbox.
-- [ ] Platform-specific titles, descriptions, thumbnail generation and upload analytics.
-
-## Acceptance criteria for first real-footage test
-
-- A recording copied into the raw SMB folder is discovered only after it is stable.
-- A repeated scan does not create duplicate jobs.
-- Worker offline/restart does not lose source footage or job records.
-- Laptop scratch is local and is not the permanent source of truth.
-- A verified export remains in Archive independently of publishing; a YouTube request is marked complete only after YouTube processing succeeds.
-- Jarvis outage does not block video production.
+A change to the production pipeline should be validated against real or representative recordings and must:
+- Preserve the original footage during normal processing.
+- Avoid attributing teammate/global events to the recorded player.
+- Keep uncertain POV candidates unverified rather than forcing qualification.
+- Keep all edit cuts inside detected source windows and duration/runtime limits.
+- Keep music eligibility tied to operator-verified rights and the selected platforms.
+- Verify the rendered shared-storage copy before marking an export completed.
+- Keep publishing state independent from verified export state.

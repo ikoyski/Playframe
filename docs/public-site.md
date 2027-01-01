@@ -1,25 +1,42 @@
-# Public website
+# Public website deployment
 
-The Playframe marketing website is a standalone static site in `website/`. It is served by the `playframe-site` image and Compose service. It does not share the Studio authentication cookie, API routes, SQLite database, media mounts, or archive.
+The Playframe public website is a static site in `website/`. Its HTML, CSS, JavaScript and local assets are served from the homelab Pages directory by Caddy. It is independent of Studio and the worker.
 
-## Service routing
+## Separation
 
-- Public marketing website: host loopback `127.0.0.1:8101`.
-- Private Studio/API: host loopback `127.0.0.1:8100`.
+The website:
+- Has no Dockerfile, Compose service or published Docker image.
+- Does not share Studio's authenticated session, API, SQLite database, raw/media mounts or Archive.
+- Contains project information and links to the repository, privacy policy and terms.
+- Is deployed separately from the Studio server and laptop worker.
 
-Configure Caddy with two distinct hostnames. Example:
+The Studio API is a private, authenticated application behind its own HTTPS route. Do not make the Studio hostname the public marketing site's content root.
 
-```caddyfile
-playframe.ikoyski.top {
-    reverse_proxy 127.0.0.1:8101
-}
+## Source and deployment
 
-# Keep the existing private Studio host and route unchanged for this release:
-# util.pve.ikoyski.top:9449 {
-#     reverse_proxy 127.0.0.1:8100
-# }
-```
+Website source lives in `website/`:
+- `index.html`
+- `privacy.html`
+- `terms.html`
+- `robots.txt`
+- `assets/`
 
-The Studio call-to-action on the public site currently points to the existing authenticated Studio URL. Update that link when a dedicated Studio hostname is ready.
+The website-only deployment process copies the contents of `website/` into the selected Pages directory on the homelab Pages host. Deploy only the website contents; preserve sibling static sites and their files. The Pages directory itself is host-local and is not part of the Playframe Docker volumes.
 
-The website is built into the public-site Docker image by GitHub Actions. After the image is published, `docker compose pull playframe-site` and `docker compose up -d playframe-site` refresh it independently from Studio.
+After deployment, verify the public pages and assets over HTTPS:
+- Home page
+- `privacy.html`
+- `terms.html`
+- `assets/playframe-mark.svg`
+
+Changes under `website/` do not trigger the Docker image publishing workflow. They do not require recreating Studio or the worker.
+
+## Content accuracy
+
+The public site should distinguish:
+- Local Stage 3 (worker-host Ollama) from Cloud Stage 3 (selected JPEG frames sent through the server to OpenRouter).
+- Stage 5 Creative Direction (OpenRouter-only; candidate metadata only).
+- Verified local exports from optional YouTube publishing.
+- Static marketing pages from authenticated Studio.
+
+Keep private host paths, credentials, share names and deployment-only details out of public website content.

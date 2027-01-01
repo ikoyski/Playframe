@@ -62,7 +62,7 @@
     <div class="eyebrow">Privacy and data handling</div>
     <h1>Privacy Policy</h1>
     <p class="lead">This policy explains what information may be processed by the Playframe public project website and by a self-hosted Playframe installation, how gameplay media and related information move through the workflow, and which controls belong to the installation operator.</p>
-    <p class="meta">Effective date: 22 December 2026 · Last updated: 22 December 2026</p>
+    <p class="meta">Effective date: 1 January 2027 · Last updated: 1 January 2027</p>
 
     <div class="notice">
       <strong>Playframe is self-hosted software, not a central video-hosting service.</strong>
@@ -115,21 +115,23 @@
 
     <section id="media">
       <h2>4. Gameplay media and local processing</h2>
-      <p>Playframe is designed to keep original recordings on storage selected by the operator. The Worker reads the configured raw folder, copies a recording to its own local scratch storage and verifies the staged copy using file size and SHA-256 checks. The standard workflow does not modify or delete the original recording.</p>
-      <h3>Analysis and creative planning</h3>
-      <p>Frame sampling, OCR, scene-change analysis and audio-activity measurement run on the Worker machine. Structured candidate and analysis information is sent to Studio and stored for the editing workflow. When the operator requests an AI-assisted creative plan, Playframe sends compact candidate metadata to the configured OpenRouter service. That request is designed to exclude the raw recording, sampled frames, images and audio; it may include candidate identifiers, timestamps, confidence values, short evidence labels and other structured planning context.</p>
+      <p>Playframe is designed to keep original recordings on storage selected by the operator. The Worker reads the configured raw folder, copies a recording to its own local scratch storage and verifies the staged copy using file size and SHA-256 checks. Normal intake, analysis, preview and rendering do not modify or delete the original recording. Studio also provides an explicit Delete action for eligible failed jobs: when an operator confirms that action, the worker checks the source path, file size and modification time against the registered identity before deleting that exact original source and its job-owned temporary files. If the identity no longer matches, deletion is refused.</p>
+      <h3>Analysis and Stage 3 vision</h3>
+      <p>Frame sampling, OCR, scene-change analysis and audio-activity measurement run on the Worker machine. Structured candidate and analysis information is sent to Studio and stored for the editing workflow. Stage 3 POV vision can be configured as Local or Cloud. In Local mode, selected sampled frames are sent from the worker to the operator's local Ollama service. In Cloud mode, selected compressed JPEG frames are sent from the worker to the authenticated Studio server, which calls OpenRouter using a server-side API key. The complete source recording is not uploaded in either mode; Cloud mode does send the selected images to OpenRouter for visual assessment.</p>
+      <h3>Stage 5 creative planning</h3>
+      <p>When the operator requests an AI-assisted creative plan, Playframe sends compact candidate metadata to the configured OpenRouter service. That request excludes the raw recording, sampled frames, images and audio; it may include candidate identifiers, timestamps, confidence values, short evidence labels, game-profile guidance and structured POV assessment summaries. Stage 5 remains OpenRouter-only regardless of the Stage 3 provider setting.</p>
       <h3>Review previews</h3>
       <p>For source-cut review, the Worker creates low-resolution video proxies from the local staged copy and uploads those proxies to Studio. Studio serves them only to authenticated dashboard sessions. After a final export has been successfully verified and promoted to the configured output storage, the corresponding temporary gameplay preview files are removed from Studio storage. Preview metadata may remain as a stale history record. If a job is incomplete or export verification fails, review files may remain available for retry or cleanup.</p>
       <h3>Music and final exports</h3>
       <p>The Worker reads the configured music library and its sidecar metadata from the operator's storage. It may create short audio previews in local scratch and upload those preview files to Studio for authenticated playback. The full music source files are not uploaded by the standard catalog workflow. Music preview files are a separate library cache and may remain in Studio storage until the operator removes them.</p>
-      <p>When rendering is enabled and explicitly requested, the Worker creates a final video and copies it to the configured output storage. The final export is retained there until the operator or storage administrator removes it. A completed export is not automatically published to YouTube, TikTok or another platform by the current standard workflow.</p>
+      <p>When rendering is enabled and an approved plan is queued, the Worker creates a final video and copies it to the configured output storage. The final export is retained there until the operator or storage administrator removes it. YouTube publishing is a separate, optional feature: an operator can upload manually from Archive or enable automatic upload after verified export completion. New YouTube uploads default to Private. TikTok draft upload is not implemented in the current release.</p>
     </section>
 
     <section id="providers">
       <h2>5. AI and connected services</h2>
       <p>A self-hosted installation may communicate with external services when the operator configures them and a user or operator invokes the relevant feature:</p>
       <ul>
-        <li><strong>OpenRouter:</strong> receives the structured candidate metadata described above when AI-assisted creative planning is requested. The raw video, sampled frames and audio are not part of the standard creative-plan request. OpenRouter and the selected model provider may process request data under their own terms, privacy notices and retention settings.</li>
+        <li><strong>OpenRouter:</strong> receives compact candidate metadata for Stage 5 creative planning. If Cloud is selected for Stage 3, it also receives selected compressed JPEG frames for visual game/POV assessment through the Studio server. The source MP4 and source audio are not included in those OpenRouter requests. OpenRouter and the selected model provider may process request data under their own terms, privacy notices and retention settings.</li>
         <li><strong>Jarvis Command (optional):</strong> if the operator configures a Jarvis webhook, Playframe may send a completion notification event containing workflow or export status information. The webhook is an optional notification path, not a media-hosting path; the video file itself is not sent as the notification payload.</li>
         <li><strong>Hosting and infrastructure:</strong> the operator's server, reverse proxy, DNS, storage, monitoring, backup and network providers may process technical information as part of delivering and maintaining the installation.</li>
       </ul>
@@ -139,7 +141,7 @@
     <section id="storage">
       <h2>6. Storage and retention</h2>
       <ul>
-        <li><strong>Original recordings and full music:</strong> remain in the operator's configured source storage. The operator controls that storage and its backups.</li>
+        <li><strong>Original recordings and full music:</strong> remain in the operator's configured source storage during normal processing. An operator-confirmed Delete action on an eligible failed job can remove the exact original recording after the worker verifies that its file identity still matches the registered source. The operator controls source storage and backups.</li>
         <li><strong>Worker scratch:</strong> staged working copies and intermediate files are held on the Worker machine. The Worker cleans temporary files as part of successful processing; interrupted or failed work may require operator cleanup.</li>
         <li><strong>Studio database:</strong> job records, source metadata, analysis, candidate timelines, plans, captions, review state, settings, worker registry, render records and notification status are stored in the configured application database until the operator deletes or resets them.</li>
         <li><strong>Gameplay review previews:</strong> temporary preview video files are removed after verified export completion. Their database history may remain. Stale or orphaned gameplay previews are also subject to startup cleanup.</li>
