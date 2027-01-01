@@ -17,10 +17,10 @@ The worker runs on the Ryzen laptop, initiates outbound requests to the Playfram
 - Reads sampled UI text across the recording with Tesseract for broad event discovery, then applies the selected modular game profile's event vocabulary and creative context. An optional local GLM-OCR second pass enriches already-detected candidate peak frames with more detailed text recognition; it does not independently create candidates.
 - Auto-identifies MLBB, CODM, World War Z or Left 4 Dead 2 only when explicit game branding/title signatures are visible; otherwise it uses Generic unless Studio's default game profile is explicitly set for new recordings.
 - Measures one-second audio activity windows and combines independent signals into timestamped highlight candidates.
-- Runs local GLM-OCR and MiniCPM-V candidate analysis concurrently through the existing Ollama service: GLM-OCR reads the peak-near frame for each selected candidate, while MiniCPM-V checks up to five chronological frames and judges the main gameplay POV separately from global kill banners, kill-feed text, minimap activity and announcer audio.
+- Runs local GLM-OCR enrichment first, then Stage 3 POV vision sequentially. The POV provider is selected in Studio Settings: Local uses Qwen3-VL 4B through laptop Ollama; Cloud sends only shortlisted JPEG frames to the server's authenticated OpenRouter proxy. The worker still performs source-local video analysis and frame extraction in both modes.
 - Records GLM-OCR text evidence separately from the POV classification, verdict, score, confidence, rationale and visible evidence. OCR text never overrides a POV verdict; unclear or unevaluated candidates remain unverified rather than being treated as good footage.
 - Across all game profiles, separately attributes enemy/hostile-entity eliminations to the camera-following player. Confirmed player-caused eliminations receive first priority, confirmed assists second, and other qualified POV highlights remain eligible as supporting footage. This applies to opposing players and hostile NPCs; teammate-only kills and unrelated global announcements are never credited to the recorded player.
-- Keeps sampled frames on the worker and sends them only to the configured local vision endpoint; OpenRouter receives compact candidate metadata, never frames or source media.
+- Keeps full recordings on the worker. Local Stage 3 keeps sampled frames on the laptop; Cloud Stage 3 sends only shortlisted compressed JPEG frames through the authenticated server endpoint to OpenRouter. Stage 5 receives compact candidate metadata only, never frames or source media.
 - Saves the structured candidate timeline in the control-plane SQLite database.
 - Polls for preview requests for its own staged jobs after analysis.
 - Revalidates the job-scoped scratch path and source file size, then uses FFmpeg to create a 4–18-second review proxy with its longest edge capped at 640 pixels, preserving portrait or landscape orientation.
@@ -104,7 +104,7 @@ For a worker container that can resolve the Ollama host as host.docker.internal,
 
 ```dotenv
 PLAYFRAME_POV_VISION_URL=http://host.docker.internal:11434/api/generate
-PLAYFRAME_POV_VISION_MODEL=openbmb/minicpm-v4.7:1b
+PLAYFRAME_POV_VISION_MODEL=qwen3-vl:4b
 PLAYFRAME_POV_MAX_CANDIDATES=12
 PLAYFRAME_POV_VISION_TIMEOUT_SECONDS=60
 PLAYFRAME_OCR_VISION_URL=http://host.docker.internal:11434/api/generate
@@ -115,4 +115,4 @@ PLAYFRAME_OCR_VISION_TIMEOUT_SECONDS=60
 
 Use the exact installed Ollama model tag and an endpoint reachable from inside the worker container. On plain Linux Docker Engine, the existing Compose service may need `extra_hosts: ["host.docker.internal:host-gateway"]`; verify connectivity from the worker container rather than assuming the hostname resolves. Do not publish Ollama's port to the internet. If the endpoint or model is unavailable, analysis completes with unverified POV assessments. Assisted mode can still send candidates to human source review, but autonomous planning will not use unverified candidates.
 
-Keep the existing Ollama service and model configuration unchanged; Playframe only calls the configured local generate API. The currently tested laptop tags are `glm-ocr:q8_0` for OCR and `openbmb/minicpm-v4.7:1b` for POV vision. Both were observed resident at 100% GPU together on the RTX 2050 4 GB, and concurrent CLI requests completed successfully. This is a local CLI validation, not yet a Docker-worker deployment or sustained-throughput test. See [Laptop inference models](../docs/local-models.md) for the model inventory, validation details and limits. GPU passthrough and NVENC encoding are not required for analysis.
+Local mode requires `qwen3-vl:4b` installed in laptop Ollama and the private `PLAYFRAME_POV_VISION_MODEL` value set to that exact tag; this overrides the code default when present. GLM-OCR and Stage 3 POV inference now run sequentially to reduce contention on the RTX 2050 4 GB. Cloud mode uses the server-held OpenRouter key and sends only shortlisted JPEG frames through the authenticated server proxy. See [Stage 3 vision providers](../docs/stage3-vision-providers.md) and [Laptop inference models](../docs/local-models.md) for the provider flow, model requirements and limits. GPU passthrough and NVENC encoding are not required for analysis.
