@@ -27,8 +27,12 @@ class OpenRouterVisionTests(unittest.TestCase):
             captured["timeout"] = timeout
             return FakeResponse({
                 "model": "qwen/qwen3.7-flash",
-                "choices": [{"message": {"content": json.dumps({"assessments": []})}}],
-                "usage": {"prompt_tokens": 100, "completion_tokens": 20},
+                "status": "completed",
+                "output": [{
+                    "type": "message",
+                    "content": [{"type": "output_text", "text": json.dumps({"assessments": []})}],
+                }],
+                "usage": {"input_tokens": 100, "output_tokens": 20, "total_tokens": 120},
             })
 
         result = evaluate_openrouter_vision(
@@ -40,12 +44,15 @@ class OpenRouterVisionTests(unittest.TestCase):
         )
         sent = json.loads(captured["request"].data.decode("utf-8"))
         self.assertEqual(sent["model"], "qwen/qwen3.7-flash")
+        self.assertEqual(sent["input"][0]["content"][1]["type"], "input_image")
         self.assertEqual(
-            sent["messages"][0]["content"][1]["image_url"]["url"],
+            sent["input"][0]["content"][1]["image_url"],
             "data:image/jpeg;base64,/9j/4AAQSkZJRg==",
         )
+        self.assertEqual(sent["text"]["format"]["type"], "json_object")
         self.assertEqual(result["result"], {"assessments": []})
         self.assertEqual(result["usage"]["prompt_tokens"], 100)
+        self.assertEqual(result["usage"]["completion_tokens"], 20)
 
     def test_rejects_empty_configuration(self):
         with self.assertRaises(OpenRouterVisionError):
