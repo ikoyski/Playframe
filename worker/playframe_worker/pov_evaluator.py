@@ -553,6 +553,10 @@ def _evaluate_candidate_pov_cloud(
         "provider": "openrouter",
         "status": "complete" if unverified == 0 else ("partial" if evaluated else "unavailable"),
         "model": model,
+        "error": (
+            f"{type(request_error).__name__}: {str(request_error).strip()[:240]}"
+            if request_error else None
+        ),
         "request_count": 1 if grouped and not cache_hit else 0,
         "cache_hit": cache_hit,
         "cached_original_usage": response_meta.get("cached_original_usage", {}) if isinstance(response_meta, dict) else {},

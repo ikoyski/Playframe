@@ -7,7 +7,9 @@ Stage 3 is the gameplay-analysis vision stage. Its provider is selected independ
 | Setting | Execution | Model |
 |---|---|---|
 | Local (default) | Laptop worker calls its local Ollama service | `qwen3-vl:4b` |
-| Cloud | Laptop worker sends selected JPEG frames to the authenticated server proxy; the server calls OpenRouter | `OPENROUTER_VISION_MODEL`, default `qwen/qwen3.7-flash` |
+| Cloud | Laptop worker sends selected JPEG frames to the authenticated server proxy; the server calls OpenRouter | `OPENROUTER_VISION_MODEL`, default `deepseek/deepseek-v4.1-flash-1214` |
+
+The default Cloud model is selected for multi-provider availability: OpenRouter currently lists 43 providers for DeepSeek V4.1 Flash 1214 with automatic failover. The prior Qwen3.7 Flash default is currently listed with one provider, so it has no alternate provider to route to when that host returns a gateway error.
 
 The persisted setting is `stage3_vision_provider`, with values `local` or `openrouter`. Existing databases receive the default `local` setting during initialization.
 

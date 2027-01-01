@@ -1,12 +1,28 @@
 from __future__ import annotations
 
 import json
+import logging
+import time
 from typing import Any, Callable
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 
+LOG = logging.getLogger(__name__)
 OPENROUTER_RESPONSES_URL = "https://openrouter.ai/api/v1/responses"
+MAX_ATTEMPTS = 3
+RETRYABLE_HTTP_STATUS = {408, 425, 429, 500, 502, 503, 504}
+
+
+def _retry_delay(exc: HTTPError, attempt: int) -> float:
+    """Use Retry-After when supplied, otherwise a short bounded backoff."""
+    retry_after = exc.headers.get("Retry-After") if exc.headers else None
+    if retry_after:
+        try:
+            return min(8.0, max(0.0, float(retry_after)))
+        except (TypeError, ValueError):
+            pass
+    return min(4.0, 1.0 * (2 ** (attempt - 1)))
 
 
 class OpenRouterVisionError(RuntimeError):
@@ -62,18 +78,46 @@ def evaluate_openrouter_vision(
         method="POST",
     )
     send = opener or urlopen
-    try:
-        with send(request, timeout=timeout) as response:
-            response_payload = json.loads(response.read().decode("utf-8"))
-    except HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace").strip()
-        raise OpenRouterVisionError(
-            f"HTTP {exc.code}: {detail[:500] or 'provider rejected the request'}"
-        ) from exc
-    except (URLError, TimeoutError, OSError) as exc:
-        raise OpenRouterVisionError(f"request failed: {type(exc).__name__}: {exc}") from exc
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise OpenRouterVisionError("provider returned an unreadable response") from exc
+    response_payload: Any = None
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        try:
+            with send(request, timeout=timeout) as response:
+                response_payload = json.loads(response.read().decode("utf-8"))
+            break
+        except HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace").strip()
+            if exc.code in RETRYABLE_HTTP_STATUS and attempt < MAX_ATTEMPTS:
+                delay = _retry_delay(exc, attempt)
+                LOG.warning(
+                    "OpenRouter Stage 3 returned HTTP %s (attempt %s/%s); retrying in %.1fs",
+                    exc.code,
+                    attempt,
+                    MAX_ATTEMPTS,
+                    delay,
+                )
+                time.sleep(delay)
+                continue
+            raise OpenRouterVisionError(
+                f"HTTP {exc.code} after {attempt} attempt(s): "
+                f"{detail[:500] or 'provider rejected the request'}"
+            ) from exc
+        except (URLError, TimeoutError, OSError) as exc:
+            if attempt < MAX_ATTEMPTS:
+                delay = min(4.0, 1.0 * (2 ** (attempt - 1)))
+                LOG.warning(
+                    "OpenRouter Stage 3 request failed (%s, attempt %s/%s); retrying in %.1fs",
+                    type(exc).__name__,
+                    attempt,
+                    MAX_ATTEMPTS,
+                    delay,
+                )
+                time.sleep(delay)
+                continue
+            raise OpenRouterVisionError(
+                f"request failed after {attempt} attempts: {type(exc).__name__}: {exc}"
+            ) from exc
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise OpenRouterVisionError("provider returned an unreadable response") from exc
 
     if not isinstance(response_payload, dict):
         raise OpenRouterVisionError("provider returned an invalid response object")
