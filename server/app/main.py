@@ -3999,7 +3999,7 @@ def worker_stage3_vision(payload: WorkerVisionRequest) -> dict[str, Any]:
     cache_digest = hashlib.sha256()
     for value in (payload.operation, OPENROUTER_VISION_MODEL, payload.prompt, *payload.images):
         cache_digest.update(value.encode("utf-8"))
-        cache_digest.update(b"\\0")
+        cache_digest.update(b"\0")
     cache_key = cache_digest.hexdigest()
     cache_expiry = (
         datetime.now(timezone.utc) - timedelta(days=STAGE3_VISION_CACHE_TTL_DAYS)
