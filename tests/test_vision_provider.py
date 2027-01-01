@@ -1,5 +1,8 @@
+import io
 import json
 import unittest
+from urllib.error import HTTPError
+from unittest.mock import patch
 
 from app.vision_provider import OpenRouterVisionError, evaluate_openrouter_vision
 
@@ -53,6 +56,70 @@ class OpenRouterVisionTests(unittest.TestCase):
         self.assertEqual(result["result"], {"assessments": []})
         self.assertEqual(result["usage"]["prompt_tokens"], 100)
         self.assertEqual(result["usage"]["completion_tokens"], 20)
+
+    def test_retries_transient_502_then_succeeds(self):
+        attempts = []
+
+        def opener(request, timeout):
+            attempts.append((request, timeout))
+            if len(attempts) < 3:
+                raise HTTPError(
+                    request.full_url,
+                    502,
+                    "Bad Gateway",
+                    {},
+                    io.BytesIO(b"upstream temporarily unavailable"),
+                )
+            return FakeResponse({
+                "model": "qwen/qwen3.7-flash",
+                "status": "completed",
+                "output": [{
+                    "type": "message",
+                    "content": [{
+                        "type": "output_text",
+                        "text": json.dumps({"assessments": []}),
+                    }],
+                }],
+            })
+
+        with patch("app.vision_provider.time.sleep") as sleep:
+            result = evaluate_openrouter_vision(
+                api_key="test-key",
+                model="qwen/qwen3.7-flash",
+                prompt="Assess the frames",
+                images=["/9j/4AAQSkZJRg=="],
+                opener=opener,
+            )
+
+        self.assertEqual(len(attempts), 3)
+        self.assertEqual(sleep.call_count, 2)
+        self.assertEqual(result["result"], {"assessments": []})
+
+    def test_does_not_retry_non_transient_provider_errors(self):
+        attempts = []
+
+        def opener(request, timeout):
+            attempts.append(request)
+            raise HTTPError(
+                request.full_url,
+                401,
+                "Unauthorized",
+                {},
+                io.BytesIO(b"invalid API key"),
+            )
+
+        with patch("app.vision_provider.time.sleep") as sleep:
+            with self.assertRaisesRegex(OpenRouterVisionError, "HTTP 401 after 1 attempt"):
+                evaluate_openrouter_vision(
+                    api_key="test-key",
+                    model="qwen/qwen3.7-flash",
+                    prompt="Assess the frames",
+                    images=["/9j/4AAQSkZJRg=="],
+                    opener=opener,
+                )
+
+        self.assertEqual(len(attempts), 1)
+        sleep.assert_not_called()
 
     def test_rejects_empty_configuration(self):
         with self.assertRaises(OpenRouterVisionError):
