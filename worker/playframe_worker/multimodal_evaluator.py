@@ -32,9 +32,12 @@ def evaluate_candidate_intelligence(
 
     if stage3_vision_provider == "openrouter":
         if vision_request is None:
+            def missing_cloud_request(_operation: str, _prompt: str, _images: list[str]) -> dict[str, Any]:
+                raise RuntimeError("OpenRouter Stage 3 vision proxy is unavailable")
             pov_summary = evaluate_candidate_pov(
                 pov_candidates, frames, interval_seconds, progress,
                 game_profile=game_profile,
+                vision_request=missing_cloud_request,
             )
         else:
             pov_summary = evaluate_candidate_pov(
