@@ -159,7 +159,7 @@ class PovEvaluatorTests(unittest.TestCase):
     def test_openrouter_uses_one_batched_request_for_four_candidates(self):
         with tempfile.TemporaryDirectory() as temporary:
             frames = []
-            for index in range(24):
+            for index in range(80):
                 frame = Path(temporary) / f"frame-{index:05d}.jpg"
                 frame.write_bytes(f"jpeg-frame-{index}".encode("ascii"))
                 frames.append(frame)
