@@ -574,7 +574,7 @@ class CreativeDirectorValidationTests(unittest.TestCase):
         correction = captured_messages[1][-1]["content"]
         self.assertIn("combined clip runtime failed validation", correction)
         self.assertIn("between 48 and 60 seconds", correction)
-        self.assertIn("lengthen each selected cut", correction)
+        self.assertIn("lengthening selected cuts", correction)
         self.assertEqual(result["plan"]["total_edit_duration_seconds"], 48.0)
 
     def test_openrouter_retries_once_and_shortens_overlong_runtime(self):
