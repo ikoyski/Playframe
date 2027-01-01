@@ -554,7 +554,7 @@ def _evaluate_candidate_pov_cloud(
         "provider": "openrouter",
         "status": "complete" if unverified == 0 else ("partial" if evaluated else "unavailable"),
         "model": model,
-        "request_count": 1 if grouped and request_error is None else (1 if grouped else 0),
+        "request_count": 1 if grouped else 0,
         "usage": usage if isinstance(usage, dict) else {},
         "evaluated_count": evaluated,
         "qualified_count": qualified,
