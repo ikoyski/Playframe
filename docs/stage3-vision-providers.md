@@ -6,7 +6,7 @@ Stage 3 is the gameplay-analysis vision stage. Its provider is selected independ
 
 | Setting | Execution | Model |
 |---|---|---|
-| Local (default) | Laptop worker calls its local Ollama service | `qwen3-vl:4b` |
+| Local (default) | Laptop worker calls its local Ollama service | `openbmb/minicpm-v4.7:1b` |
 | Cloud | Laptop worker sends selected JPEG frames to the authenticated server proxy; the server calls OpenRouter | `OPENROUTER_VISION_MODEL`, default `deepseek/deepseek-v4.1-flash-1214` |
 
 The default Cloud model is selected for multi-provider availability: OpenRouter currently lists 43 providers for DeepSeek V4.1 Flash 1214 with automatic failover. The prior Qwen3.7 Flash default is currently listed with one provider, so it has no alternate provider to route to when that host returns a gateway error.
@@ -29,10 +29,10 @@ The complete source recording is never uploaded for Stage 3 vision.
 Install the model on SAM-LAPTOP through the existing Ollama service:
 
 ```bash
-ollama pull qwen3-vl:4b
+ollama pull openbmb/minicpm-v4.7:1b
 ```
 
-Set `PLAYFRAME_POV_VISION_MODEL=qwen3-vl:4b` in the private worker runtime environment. This setting overrides the code default, so an old `qwen3-vl:2b-instruct` value must be changed or removed before choosing Local in Studio.
+Set `PLAYFRAME_POV_VISION_MODEL=openbmb/minicpm-v4.7:1b` in the private worker runtime environment. This setting overrides the code default. The current SAM-LAPTOP deployment uses this exact model tag.
 
 Keep `PLAYFRAME_POV_VISION_URL` pointed at the Ollama `/api/generate` endpoint reachable from the worker container. Do not expose Ollama publicly. The worker does not need GPU passthrough: Ollama runs on the laptop host.
 
@@ -66,7 +66,7 @@ The current cloud path can use up to two requests for one recording: one optiona
 
 The worker runs GLM-OCR enrichment first and Stage 3 POV vision second. The two model stages are sequential to avoid launching concurrent vision-model requests against the laptop's 4 GB RTX 2050.
 
-Ollama manages model residency. A 4B model may still require CPU offload depending on the laptop's available VRAM, context and other resident models. Confirm behavior with `ollama ps` and the WSL-provided `/usr/lib/wsl/lib/nvidia-smi` utility during a real analysis run.
+Ollama manages model residency and may unload or offload layers depending on available VRAM, context and other resident models. Confirm behavior with `ollama ps` and the WSL-provided `/usr/lib/wsl/lib/nvidia-smi` utility during a real analysis run.
 
 ## Stage 5 is unchanged
 

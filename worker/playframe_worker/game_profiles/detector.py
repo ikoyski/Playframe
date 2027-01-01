@@ -101,7 +101,7 @@ def detect_game_profile_from_frames(
 ) -> dict[str, Any]:
     """Use the selected Stage 3 provider as a conservative fallback for OCR detection."""
     endpoint = os.getenv("PLAYFRAME_POV_VISION_URL", "").strip()
-    model = os.getenv("PLAYFRAME_POV_VISION_MODEL", "qwen3-vl:4b").strip()
+    model = os.getenv("PLAYFRAME_POV_VISION_MODEL", "openbmb/minicpm-v4.7:1b").strip()
     if vision_request is None and (not endpoint or not model):
         return _generic_detection(
             "Local visual game detection is not configured; generic analysis was selected.",
