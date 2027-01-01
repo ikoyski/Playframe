@@ -1,45 +1,44 @@
 # Jarvis production notifications
 
-Playframe can send a notification to Jarvis when a render completes or fails, or when autonomous preparation stops safely. The integration is optional and does not affect production completion.
+Playframe can send optional status events to Jarvis Command after an autonomous preparation failure or a render completion/failure. Notifications are a separate delivery path; they do not control job state or block export completion.
 
 ## Configure the connection
 
 Generate a dedicated shared secret:
 
-```sh
+~~~bash
 openssl rand -hex 32
-```
+~~~
 
-Configure the same secret in Jarvis and Playframe:
+Configure the matching values in both applications:
 
 - Jarvis: `PLAYFRAME_WEBHOOK_SECRET`
-- Playframe: `JARVIS_WEBHOOK_SECRET`
+- Playframe server: `JARVIS_WEBHOOK_SECRET`
+- Playframe server: `JARVIS_WEBHOOK_URL` ending in `/api/playframe/events`
 
-On the Playframe server, set `JARVIS_WEBHOOK_URL` to the Jarvis browser-facing URL ending in `/api/playframe/events`. Do not use Jarvis's Grafana endpoint or reuse `SENTINEL_WEBHOOK_SECRET`.
+Use the Jarvis browser/API endpoint, not a Grafana endpoint. Do not reuse another integration's secret. Keep both settings in private runtime configuration.
 
-Recreate both applications after changing environment variables. Studio reports Jarvis as configured only when both the URL and shared secret are present.
+Recreate the affected services after changing environment variables. Studio reports the integration configured only when both the URL and secret are present.
 
-## Delivery behavior
+## Delivery and data
 
-Playframe stores outbound events in a SQLite outbox before delivery. A background dispatcher retries failures with exponential backoff, capped at 15 minutes, for up to 12 attempts. Events that reach the retry limit remain marked failed in the outbox and do not affect render completion status.
+Playframe writes notifications to a SQLite outbox before attempting delivery. Failed deliveries are retried with exponential backoff, capped at 15 minutes, for up to 12 attempts. A notification that exhausts retries remains failed in the outbox and does not undo a render or change a verified export's status.
 
-Every event uses a stable ID, for example:
-
+Example event IDs:
 - `playframe:<job-id>:<render-id>:completed`
 - `playframe:<job-id>:<render-id>:failed`
 - `playframe:<job-id>:autonomous-failed:<attempt>`
 
-Jarvis authenticates requests with the dedicated Bearer secret and deduplicates event IDs in memory for 24 hours. Jarvis then publishes a production event to its existing Console event channel.
+The event payload contains status and brief text, job/render identifiers and optional relative output metadata. It does not include raw recordings, source audio, music files or rendered video contents.
 
-Playframe sends only event metadata (status, short text, job/render IDs, and an optional relative output path). It does not send raw gameplay recordings, source audio, music files, or rendered video contents.
+Jarvis authenticates the request with the dedicated bearer secret and deduplicates event IDs for a bounded period in its event receiver. Actual audio playback also depends on Jarvis notification/audio settings.
 
-## Manual verification
+## Verification
 
-1. Confirm Studio shows **Jarvis notifications — Configured**.
-2. Enable and unlock Audio Alerts in the Jarvis browser.
-3. Complete a controlled render. Jarvis should announce that a Playframe export is ready.
-4. Cause a controlled render failure in a test environment. Jarvis should announce that the export could not be completed.
-5. Temporarily stop Jarvis or block the route, produce an event, then restore Jarvis. Confirm the outbox retries and marks the event delivered.
-6. Confirm duplicate retries do not produce repeated notifications while Jarvis remains running.
+1. Confirm Studio Settings reports Jarvis notifications as configured.
+2. Confirm the Jarvis event receiver is reachable from Studio.
+3. Complete a controlled render and verify that the completion event appears in Jarvis.
+4. Test a failure path only in a safe test environment.
+5. Temporarily make the receiver unavailable, generate a test event, restore it and verify the outbox retries.
 
-Keep `PLAYFRAME_RENDERING_ENABLED=false` until the autonomous workflow has passed its dry-run checks and a controlled render is approved.
+The final render gate is controlled separately by `PLAYFRAME_RENDERING_ENABLED`.
