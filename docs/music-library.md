@@ -1,21 +1,38 @@
 # Music library
 
-Playframe reads music from the laptop worker's mounted shared folder. The host folder is the shared-storage `gameplay-channel/music` directory. Its actual host mount path is deployment-specific and belongs in private runtime settings, not this public guide.
+Playframe uses a worker-mounted music folder. The worker reads source audio and rights sidecars from shared storage, creates short previews in local scratch and sends the catalog plus preview audio to Studio. The full music files remain in the shared folder.
 
-Inside the worker container, mount it read-only at `/media/music` and set `PLAYFRAME_MUSIC_DIR=/media/music`. The control-plane setting stores the host-side path; the worker reads the container mount. Keep the server-side setting aligned with the worker's mount. Do not copy private SMB hostnames, share paths or laptop mountpoints into public docs. The server does not need the SMB share mounted.
+## Mounts and settings
 
-## Track files and sidecars
+Mount the host music folder read-only at `/media/music` in the worker container. Set Studio's **Music library folder** setting to the corresponding path as configured for the installation; that is an informational/control-plane setting used to describe the library location. The server does not need the SMB share mounted.
 
-Supported audio extensions: AAC, FLAC, M4A, MP3, OGG, OPUS and WAV.
+The worker's `PLAYFRAME_MUSIC_DIR` is fixed by Compose to `/media/music`. Keep the source folder read-only. Do not place private share paths or host mountpoints in public configuration examples.
 
-Every track should have a UTF-8 JSON sidecar placed next to the audio file. The sidecar filename is the complete audio filename plus `.json`:
+## Supported audio files
 
-- `battle-theme.mp3`
-- `battle-theme.mp3.json`
+The catalog recognizes:
+- AAC
+- FLAC
+- M4A
+- MP3
+- OGG
+- OPUS
+- WAV
+
+The scan is capped at 500 tracks. Symlinks and zero-byte files are skipped.
+
+## Rights sidecar
+
+Each audio file should have a UTF-8 JSON sidecar whose filename is the complete audio filename plus `.json`:
+
+~~~text
+battle-theme.mp3
+battle-theme.mp3.json
+~~~
 
 Example:
 
-```json
+~~~json
 {
   "schema_version": 1,
   "title": "Battle Theme",
@@ -33,20 +50,43 @@ Example:
     "commercial_use": true
   }
 }
-```
+~~~
 
-The `rights.verified` field is an explicit operator declaration that the rights have been checked. Playframe does not independently validate a license URL or determine whether a license is legally sufficient. Only tracks with all of the following are marked eligible:
+A track is eligible only when all required rights declarations are present:
+- `rights.verified` is exactly `true`.
+- `rights.license_name` is non-empty.
+- `rights.rights_holder` is non-empty.
+- `rights.attribution` is non-empty. Use `No attribution required` where that is genuinely what the licence requires.
+- `rights.allowed_platforms` includes at least one supported value: `tiktok` and/or `youtube_shorts`.
+- `rights.commercial_use` is exactly `true`.
 
-- `verified: true`
-- A non-empty `license_name` and `rights_holder`
-- An explicit `attribution` value (use `No attribution required` when appropriate)
-- At least one supported `allowed_platforms` entry
-- `commercial_use: true`
+The `license_url` is catalog metadata; a URL by itself does not prove that rights have been verified. Playframe does not validate the licence's legal sufficiency or independently confirm the sidecar declarations. The operator is responsible for checking the actual rights.
 
-A track may be discovered and previewed while remaining ineligible. Missing or invalid sidecars do not stop the scan, but those tracks cannot be used by the editor. The worker only reads the audio and sidecar files; it never changes them.
+Missing or invalid sidecars do not stop discovery. Such tracks can appear in the catalog but are marked ineligible and must not be selected for a render.
 
 ## Catalog and previews
 
-The laptop worker sends a catalog snapshot over its existing outbound, bearer-authenticated connection. It creates a 20-second MP3 preview in local scratch and uploads that preview to the control plane, which serves it to authenticated dashboard sessions. Full music source files remain on the shared folder and are not uploaded.
+The worker:
+1. Scans the mounted folder.
+2. Reads each sidecar and checks the file identity.
+3. Creates a 20-second MP3 preview in `/scratch/music-previews`.
+4. Calculates a SHA-256 digest for the preview.
+5. Uploads the preview to Studio using the worker-authenticated API.
 
-The worker skips catalog synchronization when the configured music mount is absent, rather than marking the existing catalog empty. The catalog is capped at 500 tracks per scan. The music feature in this milestone is cataloguing and review only; track selection, section placement and audio mixing are separate steps.
+The preview upload is limited to 8 MiB and must match the submitted SHA-256. Studio exposes catalog metadata and preview audio only through authenticated dashboard sessions. The full source track stays on shared storage and is read-only to the worker.
+
+If the music mount is missing, the worker skips synchronization rather than replacing the existing catalog with an empty one. Catalog synchronization occurs during the worker's normal loop.
+
+## Autonomous music selection and rendering
+
+When music is enabled in **Autonomous** production mode, Studio selects up to three active, eligible, preview-ready tracks that cover every selected output platform. It ranks tracks by overlap between declared mood terms and the generated creative-plan text, with a deterministic per-job tie-break. Selected tracks are split across the planned runtime in consecutive equal-duration sections.
+
+The render plan stores each selected track's path, file size, modification time, rights metadata, source offset and segment times. Immediately before rendering, the worker:
+- Resolves the path beneath the configured music library root.
+- Checks the file size and modification time against the catalog.
+- Re-reads the sidecar and verifies that the required rights fields have not changed.
+- Confirms the licence covers every output platform selected for the render.
+
+The renderer mixes the selected segments with the original gameplay audio and ducks game audio beneath music. If music is enabled in autonomous mode but no rights-eligible track with a ready preview covers every selected platform, autonomous preparation stops safely rather than silently using an unverified track.
+
+Music rights are operator-supplied declarations; an eligible status is not legal advice or a guarantee of platform acceptance.
