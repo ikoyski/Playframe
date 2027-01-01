@@ -78,6 +78,16 @@ class GameProfileTests(unittest.TestCase):
         self.assertIn("TRIPLE KILL", labels)
         self.assertTrue(all(event["game_profile"] == "codm" for event in events))
 
+    def test_codm_medal_and_assist_text_creates_highlight_events(self):
+        events = extract_profile_events(
+            [{"timestamp_seconds": 20.0, "text": "ONE SHOT ONE KILL! SAVIOR! MINOR ASSIST! NORMAL KILL!"}],
+            get_game_profile("codm"),
+        )
+        labels = {event["label"] for event in events}
+        self.assertTrue({
+            "ONE SHOT ONE KILL", "SAVIOR", "MINOR ASSIST", "NORMAL KILL"
+        }.issubset(labels))
+
     def test_world_war_z_and_left_4_dead_have_separate_event_vocabularies(self):
         wwz = extract_profile_events(
             [{"timestamp_seconds": 5, "text": "SWARM INCOMING! EXTRACTION"}],
