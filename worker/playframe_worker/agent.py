@@ -398,6 +398,19 @@ class Worker:
             vision_request=vision_request,
         )
         candidate_count = int(report.get("candidate_count", 0))
+        pov_intelligence = report.get("pov_intelligence", {})
+        if (
+            stage3_provider == "openrouter"
+            and candidate_count > 0
+            and isinstance(pov_intelligence, dict)
+            and pov_intelligence.get("status") == "unavailable"
+            and int(pov_intelligence.get("evaluated_count") or 0) == 0
+        ):
+            detail = str(pov_intelligence.get("error") or "No candidate was successfully evaluated.")
+            raise RuntimeError(
+                "OpenRouter Stage 3 vision could not evaluate any candidates; "
+                f"analysis was not marked complete. {detail[:240]}"
+            )
         self.report_job_progress(
             job_id,
             100,
