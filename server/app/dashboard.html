@@ -474,6 +474,10 @@
               <option value="left_4_dead_2">Left 4 Dead 2</option>
               <option value="generic">Generic gameplay</option>
             </select><p class="field-note">Auto-detect uses visible game branding when OCR can identify it; otherwise Playframe uses Generic. Choose a specific title when all new recordings from this intake folder are from that game.</p></div>
+            <div class="field"><label for="stage3-vision-provider">Stage 3 · Gameplay vision provider</label><select id="stage3-vision-provider">
+              <option value="local">Local · Qwen3-VL 4B on SAM-LAPTOP</option>
+              <option value="openrouter">Cloud · OpenRouter on the server</option>
+            </select><p class="field-note">Local keeps gameplay frames on SAM-LAPTOP and uses Ollama. Cloud sends only shortlisted, compressed JPEG frames to the server, which forwards them to OpenRouter. The complete recording is never uploaded. Stage 5 Creative Direction remains OpenRouter-only.</p></div>
             <div class="field"><label>Publish targets</label><div class="profile-options">
               <label class="profile-option"><input type="checkbox" id="profile-tiktok" value="tiktok"> TikTok</label>
               <label class="profile-option"><input type="checkbox" id="profile-youtube" value="youtube_shorts"> YouTube Shorts</label>
@@ -1312,6 +1316,7 @@
           $("raw-folder").value = settings.raw_folder || "";
           $("output-folder").value = settings.output_folder || "";
           $("default-game-profile").value = settings.default_game_profile || "auto";
+          $("stage3-vision-provider").value = settings.stage3_vision_provider || "local";
           $("quality").value = settings.render_quality || "1080x1920";
           $("duration").value = settings.target_duration || "60";
           $("production-mode").value = settings.production_mode || "assisted";
@@ -1353,6 +1358,7 @@
           method:"PUT",
           headers:{"Content-Type":"application/json"},
           body:JSON.stringify({
+            stage3_vision_provider:$("stage3-vision-provider").value,
             raw_folder:$("raw-folder").value,
             output_folder:$("output-folder").value,
             default_game_profile:$("default-game-profile").value,
