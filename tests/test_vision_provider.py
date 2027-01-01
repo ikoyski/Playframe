@@ -53,9 +53,33 @@ class OpenRouterVisionTests(unittest.TestCase):
             "data:image/jpeg;base64,/9j/4AAQSkZJRg==",
         )
         self.assertEqual(sent["text"]["format"]["type"], "json_object")
+        self.assertEqual(sent["reasoning"], {"enabled": False})
+        self.assertEqual(sent["max_output_tokens"], 4096)
         self.assertEqual(result["result"], {"assessments": []})
         self.assertEqual(result["usage"]["prompt_tokens"], 100)
         self.assertEqual(result["usage"]["completion_tokens"], 20)
+
+    def test_incomplete_response_reports_output_limit_reason(self):
+        def opener(request, timeout):
+            return FakeResponse({
+                "model": "deepseek/deepseek-v4.1-flash-1214",
+                "status": "incomplete",
+                "incomplete_details": {"reason": "max_output_tokens"},
+                "output": [],
+                "usage": {"input_tokens": 500, "output_tokens": 1800},
+            })
+
+        with self.assertRaisesRegex(
+            OpenRouterVisionError,
+            r"status=incomplete, reason=max_output_tokens",
+        ):
+            evaluate_openrouter_vision(
+                api_key="test-key",
+                model="deepseek/deepseek-v4.1-flash-1214",
+                prompt="Assess the frames",
+                images=["/9j/4AAQSkZJRg=="],
+                opener=opener,
+            )
 
     def test_retries_transient_502_then_succeeds(self):
         attempts = []
