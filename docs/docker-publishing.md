@@ -28,7 +28,7 @@ Triggers:
 - Pull request targeting `main` when those paths change.
 - Manual workflow dispatch.
 
-Pull requests build both images but do not publish. A push to `main` builds and publishes both images. Website-only and documentation-only changes do not trigger this image workflow, though normal CI still runs for pull requests and pushes to main.
+Pull requests build both images but do not publish. A push to `main` builds and publishes both images. Changes confined to the root README, `docs/` or `website/` do not trigger this image workflow. The path filters are directory-based: a documentation change inside `server/**` or `worker/**` (for example `worker/README.md`) does trigger both image build checks. Pull-request builds validate both images but do not publish them. Normal CI still runs for pull requests and pushes to main.
 
 The workflow targets `linux/amd64` and uses separate build contexts for the server and worker.
 
