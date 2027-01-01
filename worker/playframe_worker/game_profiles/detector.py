@@ -189,6 +189,8 @@ def detect_game_profile_from_frames(
                 vision_provider="openrouter" if vision_request is not None else "local_ollama",
                 vision_model=provider_meta.get("model") if provider_meta else model,
                 vision_usage=provider_meta.get("usage", {}) if provider_meta else {},
+                vision_cache_hit=bool(provider_meta.get("cached")) if provider_meta else False,
+                vision_request_count=0 if provider_meta.get("cached") else 1,
             )
         evidence = decoded.get("visual_evidence", [])
         if not isinstance(evidence, list):
@@ -217,6 +219,8 @@ def detect_game_profile_from_frames(
             "vision_provider": "openrouter" if vision_request is not None else "local_ollama",
             "vision_model": provider_meta.get("model") if provider_meta else model,
             "vision_usage": provider_meta.get("usage", {}) if provider_meta else {},
+            "vision_cache_hit": bool(provider_meta.get("cached")) if provider_meta else False,
+            "vision_request_count": 0 if provider_meta.get("cached") else 1,
             "reason": "The selected vision model identified the supported game from multiple visible HUD and gameplay cues.",
         }
     except Exception as exc:
