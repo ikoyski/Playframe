@@ -49,7 +49,7 @@ class Stage3VisionCacheTests(unittest.TestCase):
                     1,
                 ),
             )
-        self.image = base64.b64encode(b"\\xff\\xd8\\xfffake-jpeg-frame").decode("ascii")
+        self.image = base64.b64encode(b"\xff\xd8\xfffake-jpeg-frame").decode("ascii")
         self.payload = main.WorkerVisionRequest(
             job_id="0123456789abcdef01234567",
             worker_id="worker-test",
