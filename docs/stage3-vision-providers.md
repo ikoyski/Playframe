@@ -54,7 +54,8 @@ The server uses its private `OPENROUTER_API_KEY` and `OPENROUTER_VISION_MODEL`. 
 - POV assessment selects at most four candidates, using up to three chronological JPEG frames per candidate.
 - The selected POV candidates are sent in one batched request, not one request per candidate.
 - Candidates outside the limit remain unverified and are not automatically promoted.
-- Token usage, model and request count are recorded in the analysis report; the server logs token counts without logging frames.
+- Token usage, model and actual provider request count are recorded in the analysis report; the server logs token counts without logging frames.
+- The server caches successful structured vision results by model, operation, prompt and exact sampled-frame content for 30 days, capped at 2,000 entries. The cache stores model output and usage metadata only; it never stores screenshots. An exact reprocess cache hit makes no additional OpenRouter call.
 - Provider failures do not silently fall back to Local. Unassessed candidates remain unverified.
 
 The current cloud path can use up to two requests for one recording: one optional visual game-detection request and one POV batch request. If OCR identifies the game, the detection request is skipped.
