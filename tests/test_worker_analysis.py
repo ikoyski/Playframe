@@ -56,6 +56,30 @@ class WorkerAnalysisTests(unittest.TestCase):
         self.assertEqual(final_kwargs["status"], "analyzed")
         self.assertEqual(final_kwargs["analysis_report"], report)
 
+    def test_cloud_vision_failure_does_not_mark_analysis_complete(self):
+        job = self.make_job()
+        job["stage3_vision_provider"] = "openrouter"
+        report = {
+            "schema_version": 1,
+            "candidate_count": 8,
+            "pov_intelligence": {
+                "status": "unavailable",
+                "evaluated_count": 0,
+                "error": "HTTPError: 502 Bad Gateway",
+            },
+            "candidates": [],
+        }
+        with patch.object(agent, "analyze_video", return_value=report):
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "OpenRouter Stage 3 vision could not evaluate any candidates",
+            ):
+                self.worker.analyze_staged_job(job)
+
+        self.assertFalse(
+            any(kwargs.get("status") == "analyzed" for _args, kwargs in self.worker.progress_updates)
+        )
+
     def test_analysis_rejects_changed_local_staged_file(self):
         job = self.make_job()
         self.media.write_bytes(b"tampered")
