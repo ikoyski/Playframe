@@ -134,6 +134,8 @@ Treat this action as destructive: it can delete the original raw recording. Norm
 | `POST /api/workers/heartbeat` | Worker presence and capabilities |
 | `POST /api/jobs` | Idempotent stable-source registration |
 | `POST /api/jobs/claim` | Claim staging or same-worker analysis work |
+| `POST /api/deletions/claim` | Claim an explicit failed-job cleanup request |
+| `POST /api/deletions/{deletion_id}/complete` / `fail` | Report verified cleanup completion or refusal/failure |
 | `POST /api/jobs/{job_id}/progress` | Stage, report analysis and renew lease |
 | `POST /api/worker/vision` | Cloud Stage 3 proxy; worker-authenticated |
 | `POST /api/autonomous/advance` | Ask Studio to advance Autonomous planning |
