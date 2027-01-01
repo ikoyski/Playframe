@@ -515,7 +515,11 @@ def analyze_video(
         "notes": [
             "Candidates are heuristic suggestions, not automatically approved edits.",
             "OCR labels can be missed or misread; inspect source footage before rendering.",
-            "POV evaluation, when configured, sends selected sampled frames only to the configured local Ollama vision endpoint; frames are not sent to OpenRouter.",
+            (
+                "Stage 3 vision uses local Ollama; sampled frames remain on the worker."
+                if selected_vision_provider == "local"
+                else "Stage 3 Cloud vision sends only selected compressed JPEG frames from the worker to the Playframe server and then OpenRouter; the complete source recording is never uploaded."
+            ),
             "Global HUD and audio events are triggers, not proof that the recorded player participated.",
             "No raw source media is uploaded to an AI provider.",
         ],
