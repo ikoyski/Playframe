@@ -183,7 +183,7 @@ def detect_game_profile_from_frames(
         profile_id = resolve_profile_id(str(decoded.get("game_profile", "")))
         if profile_id not in SUPPORTED_VISUAL_PROFILES:
             return _generic_detection(
-                "The local vision model did not confidently identify one of the four supported games.",
+                "The selected vision model did not confidently identify one of the four supported games.",
                 method="visual",
                 visual_confidence=round(confidence, 3),
                 vision_provider="openrouter" if vision_request is not None else "local_ollama",
