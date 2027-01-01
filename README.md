@@ -41,6 +41,8 @@ YouTube Shorts publishing is implemented as a distinct pipeline: connect a chann
 
 ## Deployment
 
+Deployment configuration is maintained separately for the Studio server and laptop worker. Each has its own tracked `docker-compose.yaml` and `.env.example`, plus a private untracked `.env`. See [Deployment configuration](docs/deployment.md) for setup, validation and service-specific commands.
+
 The application produces two Docker images, but image publication does not establish a running homelab deployment.
 
 - **Studio server:** available as `ikoyski/playframe-server`. Its current private homelab LXC target is unassigned after the former CT110 plan was retired. Do not describe it as deployed on util-pve and do not place it in CT102 `ai-pve` by assumption.

@@ -120,3 +120,15 @@ PLAYFRAME_OCR_VISION_TIMEOUT_SECONDS=60
 Use the exact installed Ollama model tag and an endpoint reachable from inside the worker container. On plain Linux Docker Engine, the existing Compose service may need `extra_hosts: ["host.docker.internal:host-gateway"]`; verify connectivity from the worker container rather than assuming the hostname resolves. Do not publish Ollama's port to the internet. If the endpoint or model is unavailable, analysis completes with unverified POV assessments. Assisted mode can still send candidates to human source review, but autonomous planning will not use unverified candidates.
 
 Local mode uses the private `PLAYFRAME_POV_VISION_MODEL` value. The current SAM-LAPTOP deployment uses `openbmb/minicpm-v4.7:1b`; verify the exact installed tag with `ollama list`. GLM-OCR and Stage 3 POV inference now run sequentially to reduce contention on the RTX 2050 4 GB. Cloud mode uses the server-held OpenRouter key and sends only shortlisted JPEG frames through the authenticated server proxy. See [Stage 3 vision providers](../docs/stage3-vision-providers.md) and [Laptop inference models](../docs/local-models.md) for the provider flow, model requirements and limits. GPU passthrough and NVENC encoding are not required for analysis.
+
+## Docker Compose deployment
+
+For the container deployment, use the tracked [`docker-compose.yaml`](docker-compose.yaml) and create a private `.env` from [`.env.example`](.env.example). Run Compose from the repository root with explicit paths:
+
+```bash
+docker compose --env-file worker/.env -f worker/docker-compose.yaml config -q
+docker compose --env-file worker/.env -f worker/docker-compose.yaml pull
+docker compose --env-file worker/.env -f worker/docker-compose.yaml up -d
+```
+
+See [Deployment configuration](../docs/deployment.md) for required host mounts, environment variables, and the matching server configuration.

@@ -24,11 +24,11 @@ The default-branch tags are `latest`, `main`, and `sha-<short-commit>`. Images t
 
 ## Services and ports
 
-The root Compose file runs only:
+The deployment manifests are separate: `server/docker-compose.yaml` runs only:
 
 - `playframe-server`: authenticated Studio/API on `127.0.0.1:8100`.
 
-The worker is deployed separately on the laptop. The public website is served from the Pages directory by Caddy and has no Compose service or container port.
+The worker is deployed separately on the laptop using `worker/docker-compose.yaml`. Each service has its own `.env.example` and private, untracked `.env`. See [deployment configuration](deployment.md) for the exact commands and environment-file handling. The public website is served from the Pages directory by Caddy and has no Compose service or container port.
 
 ## Deployment
 

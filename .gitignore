@@ -12,3 +12,6 @@ scratch/
 media/
 .DS_Store
 Thumbs.db
+
+# Private deployment environment files (server and worker)
+**/.env

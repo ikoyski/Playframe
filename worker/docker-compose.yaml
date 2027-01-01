@@ -1,0 +1,37 @@
+name: playframe-worker
+
+services:
+  playframe-worker:
+    image: "ikoyski/playframe-worker:${PLAYFRAME_IMAGE_TAG:-latest}"
+    container_name: playframe-worker
+    restart: unless-stopped
+    init: true
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      PLAYFRAME_API_URL: ${PLAYFRAME_API_URL:?Set PLAYFRAME_API_URL in worker/.env}
+      PLAYFRAME_WORKER_TOKEN: ${PLAYFRAME_WORKER_TOKEN:?Set PLAYFRAME_WORKER_TOKEN in worker/.env}
+      PLAYFRAME_WORKER_NAME: ${PLAYFRAME_WORKER_NAME:-playframe-worker}
+      PLAYFRAME_RAW_DIR: /media/raw
+      PLAYFRAME_RAW_DELETE_DIR: /media/raw-delete
+      PLAYFRAME_SCRATCH_DIR: /scratch
+      PLAYFRAME_OUTPUT_DIR: /media/output
+      PLAYFRAME_MUSIC_DIR: /media/music
+      PLAYFRAME_SCAN_INTERVAL: ${PLAYFRAME_SCAN_INTERVAL:-30}
+      PLAYFRAME_STABILITY_SECONDS: ${PLAYFRAME_STABILITY_SECONDS:-45}
+      PLAYFRAME_MIN_FREE_BYTES: ${PLAYFRAME_MIN_FREE_BYTES:-536870912}
+      PLAYFRAME_POV_VISION_URL: ${PLAYFRAME_POV_VISION_URL:-http://host.docker.internal:11434/api/generate}
+      PLAYFRAME_POV_VISION_MODEL: ${PLAYFRAME_POV_VISION_MODEL:-openbmb/minicpm-v4.7:1b}
+      PLAYFRAME_POV_MAX_CANDIDATES: ${PLAYFRAME_POV_MAX_CANDIDATES:-12}
+      PLAYFRAME_POV_VISION_TIMEOUT_SECONDS: ${PLAYFRAME_POV_VISION_TIMEOUT_SECONDS:-60}
+      PLAYFRAME_OCR_VISION_URL: ${PLAYFRAME_OCR_VISION_URL:-http://host.docker.internal:11434/api/generate}
+      PLAYFRAME_OCR_VISION_MODEL: ${PLAYFRAME_OCR_VISION_MODEL:-glm-ocr:q8_0}
+      PLAYFRAME_OCR_VISION_MAX_CANDIDATES: ${PLAYFRAME_OCR_VISION_MAX_CANDIDATES:-12}
+      PLAYFRAME_OCR_VISION_TIMEOUT_SECONDS: ${PLAYFRAME_OCR_VISION_TIMEOUT_SECONDS:-60}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      - "${PLAYFRAME_RAW_HOST_DIR:?Set PLAYFRAME_RAW_HOST_DIR in worker/.env}:/media/raw:ro"
+      - "${PLAYFRAME_RAW_HOST_DIR:?Set PLAYFRAME_RAW_HOST_DIR in worker/.env}:/media/raw-delete:rw"
+      - "${PLAYFRAME_MUSIC_HOST_DIR:?Set PLAYFRAME_MUSIC_HOST_DIR in worker/.env}:/media/music:ro"
+      - "${PLAYFRAME_SCRATCH_HOST_DIR:?Set PLAYFRAME_SCRATCH_HOST_DIR in worker/.env}:/scratch"
+      - "${PLAYFRAME_OUTPUT_HOST_DIR:?Set PLAYFRAME_OUTPUT_HOST_DIR in worker/.env}:/media/output"
