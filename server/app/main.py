@@ -50,7 +50,7 @@ OUTPUT_FOLDER = os.getenv(
     r"\\shared-pve.local\shared\gameplay-channel\output",
 )
 OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "openrouter/auto")
-OPENROUTER_VISION_MODEL = os.getenv("OPENROUTER_VISION_MODEL", "qwen/qwen3.7-flash")
+OPENROUTER_VISION_MODEL = os.getenv("OPENROUTER_VISION_MODEL", "deepseek/deepseek-v4.1-flash-1214")
 STAGE3_VISION_CACHE_TTL_DAYS = 30
 STAGE3_VISION_CACHE_MAX_ENTRIES = 2000
 JOB_LEASE_SECONDS = max(60, min(int(os.getenv("PLAYFRAME_JOB_LEASE_SECONDS", "900")), 3600))
