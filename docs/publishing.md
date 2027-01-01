@@ -1,71 +1,62 @@
 # Publishing integrations
 
-Playframe keeps platform delivery separate from the verified production export. A YouTube upload failure does not change a completed render or remove its Archive entry.
+Publishing is separate from production rendering. A completed render is a verified master export; a YouTube upload has its own queued, transferring, processing and completed/failed state. A publishing failure does not invalidate or remove the verified export.
 
 ## YouTube Shorts
 
-Playframe uploads the verified MP4 through the YouTube Data API resumable upload flow. There is no separate Shorts upload endpoint; YouTube classifies eligible square or vertical videos up to three minutes as Shorts. Playframe currently creates vertical 45- or 60-second exports.
+Playframe supports one connected YouTube channel through the YouTube Data API resumable upload flow. YouTube determines whether an uploaded square/vertical video qualifies as a Short; Playframe creates a vertical 45- or 60-second master.
 
-Official references: [YouTube video uploads](https://developers.google.com/youtube/v3/guides/uploading_a_video) · [TikTok Content Posting API](https://developers.tiktok.com/doc/content-posting-api-get-started/) · [TikTok Content Sharing Guidelines](https://developers.tiktok.com/doc/content-sharing-guidelines/).
+Implemented behavior:
+- Connect one channel through Studio Settings using Google OAuth.
+- Store the refresh token encrypted in the Studio database using the server's Fernet encryption key.
+- Claim uploads on the laptop worker; the server provides a short-lived access token for the claimed task.
+- Read the verified MP4 from the worker's shared output mount.
+- Verify the file size and SHA-256 against the completed render manifest before upload.
+- Persist resumable upload session information so interrupted transfers can resume.
+- Poll YouTube processing status and show the result in Archive.
+- Upload manually from Archive or enable optional automatic upload after final export verification.
 
-The YouTube integration supports:
-- OAuth connection to one YouTube channel.
-- Encrypted refresh-token storage on the Playframe server.
-- Short-lived access tokens delivered only to the authenticated laptop worker when it claims an upload.
-- Resumable upload sessions, persisted encrypted so interrupted uploads can resume.
-- Upload processing checks after the video is transferred.
-- Manual upload from Archive or optional automatic upload after final export verification.
-- Private, unlisted, or public visibility. New installations default to private.
+New installations default to Private visibility. Studio also supports Unlisted and Public. Automatic upload is disabled by default.
 
-### Google Cloud setup
+## Google Cloud and OAuth setup
 
-1. Create or select a Google Cloud project and enable **YouTube Data API v3**.
-2. Configure the OAuth consent screen. For initial testing, add your Google account as a test user.
-3. Create an OAuth client of type **Web application**.
-
-**Important for reliable operation:** Google documents that authorizations for an External OAuth app in **Testing** status expire after seven days, including refresh tokens issued for offline access. Testing is suitable for a short smoke test only. Before relying on automatic uploads, move the consent app to **Production** and complete any verification Google requires for the requested YouTube scopes. See [Google's app audience and publishing status guidance](https://support.google.com/cloud/answer/15549945).
-4. Set the authorized redirect URI using the public HTTPS base URL selected for your Playframe Studio deployment:
-
+1. Create or select a Google Cloud project and enable YouTube Data API v3.
+2. Configure the OAuth consent screen and add test users when using Testing status.
+3. Create a Web application OAuth client.
+4. Register the exact redirect URL for the Studio deployment:
    `https://<studio-public-host>/api/integrations/youtube/callback`
-
-   Replace `<studio-public-host>` with the actual Studio hostname. The URI registered in Google Cloud must exactly match `PLAYFRAME_YOUTUBE_REDIRECT_URI` below.
-
-5. Add the following variables to the private environment/configuration used by the selected Playframe Studio server deployment. Do not commit them to Git. The Studio deployment target is not fixed by this repository; do not assume a particular homelab LXC or host:
-
+5. Configure these variables in the private server environment:
    - `PLAYFRAME_YOUTUBE_CLIENT_ID`
    - `PLAYFRAME_YOUTUBE_CLIENT_SECRET`
-   - `PLAYFRAME_YOUTUBE_REDIRECT_URI` — must exactly match the authorized redirect URI above.
-   - `PLAYFRAME_OAUTH_ENCRYPTION_KEY` — a Fernet key used to encrypt refresh tokens and resumable session URLs at rest.
+   - `PLAYFRAME_YOUTUBE_REDIRECT_URI` — must match the registered redirect URL exactly.
+   - `PLAYFRAME_OAUTH_ENCRYPTION_KEY` — Fernet key used to encrypt refresh tokens and resumable session URLs.
 
-Generate an encryption key once on a trusted machine with the server's Python cryptography package:
+Generate a Fernet key on a trusted machine with the server's Python dependency:
 
-```bash
+~~~bash
 python3 -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'
-```
+~~~
 
-Store that value securely in the private server environment file. Keep the same key across container recreation and database restores. If the key is lost or changed, stored publishing credentials and session URLs cannot be decrypted; reconnect the channel. Never put the key in the repository, dashboard, or worker environment.
+Keep the key stable across container updates and database restores. Back it up securely with the Studio database. Do not put it in the worker environment or repository.
 
-After deploying the server with these variables, open Studio → Settings → **Connect YouTube** and authorize the channel. You can then upload an existing completed export from Archive. To automate future uploads, enable **Automatically upload verified exports to YouTube Shorts** and save the settings.
+Google OAuth Testing-mode expiry and verification requirements can change. Check Google's current audience/publishing guidance before using a Testing consent screen for long-running uploads.
 
-The default visibility is **Private**. Change it to Unlisted or Public only when that matches your publishing intent. Automatic uploads are not enabled by default.
+After deploying the server variables, use Studio Settings → **Connect YouTube** to authorize the channel. Verify the account appears connected before queuing an upload.
 
-### Upload lifecycle
+## Upload lifecycle
 
-Each export has an independent YouTube publish request:
-- **Queued** — waiting for the laptop worker.
-- **Uploading** — the worker is transferring the verified MP4.
-- **Processing** — YouTube has received the file and is processing it.
-- **Completed** — YouTube reports processing succeeded; the video link is shown in Archive.
-- **Failed** — the platform rejected or could not process the upload. The export remains in Archive and can be retried.
+| State | Meaning |
+|---|---|
+| Queued | Waiting for the worker |
+| Uploading | Worker is transferring the verified MP4 |
+| Processing | YouTube received the upload and is processing it |
+| Completed | YouTube reports successful processing; Archive shows the link |
+| Failed | Transfer or platform processing failed; the export remains available for retry |
 
-The worker verifies the output file size and SHA-256 against the final render manifest before uploading. The server holds the OAuth refresh token; the worker receives only a short-lived access token when it claims a task. The worker reads the MP4 from its existing shared output mount, so the server does not need a second copy of the large media file.
+The worker reads the master from the shared output mount. The server does not need a second copy of the large MP4. If the connected channel is disconnected, active queued/transferring/processing requests are marked failed and must be reconnected/retried as appropriate.
 
 ## TikTok
 
-The intended integration is **Upload as Draft**: Playframe sends the finished file to the creator's TikTok inbox, and the user completes editing and posting in TikTok. It is not an automatic public post.
+TikTok draft upload is not implemented in the current application. Do not treat the `tiktok` output target or music-platform eligibility value as proof that Playframe can upload to TikTok. The current renderer creates one master MP4; platform-specific transcodes and a dedicated watermark-free TikTok export variant are not implemented.
 
-This integration is not enabled in the current YouTube publishing milestone. TikTok requires the Content Posting API product and approval for the `video.upload` scope. Its current App Review Guidelines say apps must not be for private or personal use, and its Content Sharing Guidelines explicitly reject a utility whose purpose is to upload to accounts managed by the developer or team. Because the current Playframe installation is self-hosted, eligibility is a real blocker until TikTok confirms that a broader, genuine creator-facing distribution model qualifies. App approval and account authorization must be confirmed before enabling the connector.
-
-TikTok's content-sharing guidelines also prohibit adding a brand name, logo, watermark, link, or promotional branding to the content shared through its APIs. Playframe's current master export contains a PLAYFRAME watermark. A separate watermark-free TikTok export variant is therefore required before TikTok draft delivery can be activated.
-
-The five-pending-drafts-per-user limit and TikTok's upload chunk constraints must also be respected by the future worker uploader. Until the app and clean export path are approved, use TikTok's own upload flow manually from the final export in Archive.
+A future TikTok integration would require a supported app/API configuration, the appropriate app review and scope, a creator-facing authorization flow, platform-specific compliance and an output variant that satisfies the platform's content rules. Until that is implemented, creators can upload the verified export manually using TikTok's own workflow.
