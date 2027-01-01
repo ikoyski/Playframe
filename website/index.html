@@ -347,11 +347,11 @@
       <div>
         <span class="section-index">05 / LOCAL-FIRST BY DESIGN</span>
         <h2>Your footage stays <em>yours.</em></h2>
-        <p class="privacy-copy">Playframe separates the control plane from the machine that handles your media. Original recordings stay on your own storage. The worker copies them to local scratch for analysis and rendering; the creative-planning service receives compact candidate metadata, not raw video or audio.</p>
+        <p class="privacy-copy">Playframe separates the control plane from the machine that handles your media. Original recordings remain in your configured source storage during normal processing. The worker performs media sampling, OCR and rendering locally; Stage 3 can use local Ollama or optionally send selected compressed JPEG frames through Studio to OpenRouter. Stage 5 creative planning receives compact candidate metadata, not raw video, frames or audio.</p>
         <ul class="privacy-list">
           <li>Normal intake reads original recordings from read-only storage; an operator-confirmed failed-job Delete action can remove the exact source after identity verification.</li>
-          <li>Analysis and FFmpeg rendering run on your worker machine.</li>
-          <li>Creative planning receives structured evidence, not the source media.</li>
+          <li>Media sampling, OCR and FFmpeg rendering run on your worker; Cloud Stage 3 sends only selected JPEG frames to OpenRouter through Studio.</li>
+          <li>Stage 5 creative planning receives structured candidate evidence, not source video, frames or audio.</li>
           <li>Verified exports are stored separately from the raw recordings.</li>
         </ul>
       </div>
