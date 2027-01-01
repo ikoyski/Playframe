@@ -3959,6 +3959,13 @@ def worker_stage3_vision(payload: WorkerVisionRequest) -> dict[str, Any]:
     ):
         raise HTTPException(status_code=409, detail="Worker does not hold an active analysis lease for this job")
 
+    maximum_images = 5 if payload.operation == "game_detection" else 12
+    if len(payload.images) > maximum_images:
+        raise HTTPException(
+            status_code=413,
+            detail=f"{payload.operation} accepts at most {maximum_images} sampled frames",
+        )
+
     total_bytes = 0
     for image in payload.images:
         if len(image) > 2_000_000:
