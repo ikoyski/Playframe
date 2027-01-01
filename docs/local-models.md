@@ -8,13 +8,13 @@ Stage 3 Gameplay Vision & POV Evaluation is independently selectable in Studio S
 
 | Provider | Model | Where inference runs | Frame privacy |
 |---|---|---|---|
-| Local (default) | `qwen3-vl:4b` | SAM-LAPTOP Ollama | Frames stay on the laptop |
+| Local (default) | `openbmb/minicpm-v4.7:1b` | SAM-LAPTOP Ollama | Frames stay on the laptop |
 | Cloud | `deepseek/deepseek-v4.1-flash-1214` by default | OpenRouter, called by UTIL-PVE server | Only selected JPEG frames are sent to the server and OpenRouter |
 
 The Local model tag is the target for the new provider option. It must be installed and configured before selecting Local:
 
 ```bash
-ollama pull qwen3-vl:4b
+ollama pull openbmb/minicpm-v4.7:1b
 ```
 
 Set this in the private worker runtime environment:
@@ -43,7 +43,7 @@ Tesseract remains the broad low-cost discovery pass across sampled frames. GLM-O
 
 ## Stage 3 local POV responsibilities
 
-Qwen3-VL 4B reviews chronological sampled frames and returns the structured POV classification, score evidence, visible contribution and kill/assist attribution fields. Its output is passed through the same deterministic server/worker qualification rules used for Cloud mode.
+MiniCPM-V 4.7 1B reviews chronological sampled frames and returns the structured POV classification, score evidence, visible contribution and kill/assist attribution fields. Its output is passed through the same deterministic server/worker qualification rules used for Cloud mode.
 
 The model is not a calibrated probability. It must not infer player participation from a global kill banner, kill feed, minimap or teammate-only event. Ambiguous evidence remains unverified.
 
@@ -51,7 +51,7 @@ The model is not a calibrated probability. It must not infer player participatio
 
 The worker runs GLM-OCR enrichment first and POV vision second. They are sequential, not concurrent, to reduce simultaneous model pressure on the RTX 2050 4 GB GPU.
 
-Ollama manages model residency and may unload or offload model layers based on available VRAM and system memory. A 4B model can require CPU offload on this GPU. Confirm the actual placement and memory usage during a real run:
+Ollama manages model residency and may unload or offload model layers based on available VRAM and system memory. Confirm the actual placement and memory usage during a real run:
 
 ```bash
 ollama list
@@ -59,7 +59,7 @@ ollama ps
 /usr/lib/wsl/lib/nvidia-smi
 ```
 
-Historical tests on 2026-12-30 showed GLM-OCR Q8 and MiniCPM-V 4.7 1B resident together at 100% GPU, with their runtime allocations below their on-disk sizes. That test does not establish that Qwen3-VL 4B will fit entirely in VRAM or that concurrent operation is desirable.
+Historical tests on 2026-12-30 showed GLM-OCR Q8 and MiniCPM-V 4.7 1B resident together at 100% GPU, with their runtime allocations below their on-disk sizes. GPU placement can vary with available VRAM, context size and other resident models; verify it during a real run.
 
 ## Cloud mode and data flow
 
