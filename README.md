@@ -1,71 +1,91 @@
 # Playframe
 
-Playframe turns raw gameplay recordings into considered, vertical-ready highlight edits. It combines local media analysis, AI-assisted creative direction, source-cut review, approval-gated rendering, and verified exports.
+Playframe turns gameplay recordings into short-form vertical video exports. A self-hosted Studio control plane coordinates a separate media worker. The worker stages footage on local SSD, discovers candidate moments, evaluates the recorded player's point of view, prepares and validates an edit, renders a master MP4, and verifies the export on shared storage.
 
-The control plane is a self-hosted service, while a separate worker machine performs media analysis and rendering from a local SSD scratch directory. In the current private homelab deployment plan, the Studio server has no assigned LXC target; do not infer that it is running on util-pve or move it to another guest without an explicit placement decision. Original source files remain untouched.
+## Current system
 
-## Product surfaces
+Playframe has three independent surfaces:
 
-- **Public website (`website/`)** — static marketing pages deployed directly to the homelab Pages directory and served by Caddy, independently from Studio and Docker.
-- **Playframe Studio (`server/`)** — authenticated dashboard, control plane, job orchestration, settings, and archive.
-- **Playframe Worker (`worker/playframe_worker/`)** — laptop-side ingestion, local analysis, preview, and rendering.
-- **Shared storage** — original recordings, music assets, and verified exports.
+| Component | Location | Responsibility |
+|---|---|---|
+| Studio server | Self-hosted Linux host | Authenticated dashboard, SQLite control plane, settings, job orchestration, creative planning, approval, render and publishing queues |
+| Worker | Separate Windows/WSL2 or Linux machine | Raw-folder scan, local staging, analysis, previews, FFmpeg render, shared-output promotion and YouTube transfer |
+| Public website | Static files served by the homelab Pages/Caddy setup | Project information, privacy policy and terms; separate from Studio |
 
-## Pipelines
+The active homelab pattern uses a Compose server on a homelab host and a separate Compose worker on the WSL2 laptop. The worker initiates outbound HTTPS requests; the server does not connect to the laptop.
 
-**Production Pipeline** tracks a recording from raw intake through staging, local analysis, creative direction, rendering, and a verified master export.
+## Production pipeline
 
-**Publishing Pipeline** tracks platform delivery independently from export completion. YouTube Shorts supports OAuth channel connection, resumable upload, processing status, Archive retry, and optional automatic uploads after verified export. TikTok draft delivery remains planned until app eligibility is confirmed and a watermark-free export variant is available.
+1. **Intake:** the worker discovers supported video files in the raw folder, waits for a stable size/mtime window and registers each source idempotently.
+2. **Staging:** the worker copies the source to local SSD scratch and verifies file size and SHA-256. The normal raw intake mount is read-only.
+3. **Analysis:** Tesseract, FFmpeg scene-change/audio analysis and game profiles create candidate windows. GLM-OCR enriches selected candidate frames; Stage 3 vision independently assesses POV relevance and kill/assist attribution.
+4. **Creative direction:** Stage 5 sends compact candidate evidence to OpenRouter. It does not send the source video, frames or audio.
+5. **Review or autonomous validation:** Assisted mode creates a draft, source-cut previews and human review/approval. Autonomous mode requires every selected clip to pass the strict POV and plan-validation rules and records a separate machine-approval decision.
+6. **Render:** a server-side rendering safety gate controls whether an approved plan can be queued. The worker renders a single 9:16 H.264 master and verifies the shared-output copy by size and SHA-256.
+7. **Publishing:** YouTube Shorts has a separate OAuth/resumable-upload lifecycle. A verified export remains in Archive even if an upload fails. TikTok draft delivery is not implemented.
 
-## Game profiles
+## AI providers and privacy
 
-Playframe now uses a modular profile registry with a shared game-agnostic analysis pipeline. Built-in profiles are:
+- **Stage 3 Local:** MiniCPM-V 4.7 1B runs through the laptop's existing Ollama service. Sampled frames stay on the worker machine.
+- **Stage 3 Cloud:** the worker sends only selected compressed JPEG frames to the authenticated server proxy; the server calls OpenRouter using its private API key. The full source recording is not uploaded.
+- **OCR enrichment:** GLM-OCR runs locally before the POV model in both Stage 3 modes. It enriches candidates already discovered by Tesseract; it does not create candidates or qualify them.
+- **Stage 5 Creative Direction:** OpenRouter-only. It receives compact candidate metadata and evidence, not video, frames or audio.
 
-- **Mobile Legends: Bang Bang (mlbb)** — multi-kills, Maniac/Savage, shutdowns, objectives and match-result OCR cues.
-- **Call of Duty: Mobile (codm)** — headshots, multi-kills, streaks, objective cues, MVP and match-result OCR cues.
-- **World War Z (world_war_z)** — swarm/horde, special-infected, defense, rescue and extraction cues.
-- **Left 4 Dead 2 (left_4_dead_2)** — special-infected, incapacitation, revive, rescue and safe-room cues.
-- **Generic (generic)** — neutral activity and common mission/round cues for other games.
+The Stage 3 provider is selected in Studio Settings. Stage 5 has no Local provider option.
 
-Profiles contribute event vocabularies, highlight priorities, caption guidance and hashtag direction to the same analyzer and Creative Director. The Studio setting **Default game profile for new recordings** supports conservative OCR-based auto-identification or an explicit profile selection. Auto-identification currently requires visible game branding or an unambiguous title abbreviation in sampled OCR; when it cannot identify the title, Playframe safely falls back to Generic. This is not a trained visual game classifier, and OCR-derived events are evidence candidates rather than guaranteed detections.
+## Built-in game profiles
 
-See [docs/game-profiles.md](docs/game-profiles.md) for the profile contract, selection behavior and extension guide. See [docs/local-models.md](docs/local-models.md) for the exact laptop-worker Ollama models, their responsibilities and GPU-only validation.
+- **MLBB** — Mobile Legends: Bang Bang
+- **CODM** — Call of Duty: Mobile
+- **World War Z**
+- **Left 4 Dead 2**
+- **Generic** — unidentified or unsupported games
 
-YouTube Shorts publishing is implemented as a distinct pipeline: connect a channel through OAuth, upload verified exports manually from Archive, or enable optional automatic uploads after export verification. Upload sessions are resumable, processing status is tracked in Archive, and new uploads default to Private. TikTok draft delivery remains unavailable pending app eligibility and a watermark-free export variant. See [docs/publishing.md](docs/publishing.md) for setup and operational details.
-## Local-first media handling
+Auto-identification uses sampled OCR signatures first and the selected Stage 3 visual provider as a fallback when OCR is inconclusive. CODM identification includes corroborated lobby, mode/map, faction and medal cues. If evidence is insufficient, Playframe uses Generic. Game identity is separate from POV qualification: identifying a game does not prove that a candidate is a useful highlight.
 
-- Raw footage remains in the user's source folder and is never modified.
-- The worker copies source files to local SSD scratch and verifies the copy with size and SHA-256 checks.
-- OpenRouter receives candidate metadata for creative planning, not raw recordings, frames, or audio.
-- Final exports are verified before promotion to shared output storage.
+## Important defaults
 
-## Deployment
+Defaults in source code are not a statement of the live values in a particular Studio database or private `.env`.
 
-Deployment configuration is maintained separately for the Studio server and laptop worker. Each has its own tracked `docker-compose.yaml` and `.env.example`, plus a private untracked `.env`. See [Deployment configuration](docs/deployment.md) for setup, validation and service-specific commands.
+| Setting | Code default |
+|---|---|
+| Default game profile | Auto |
+| Stage 3 provider | Local |
+| Production mode | Assisted |
+| Target runtime | 60 seconds |
+| Output resolution | 1080 × 1920 |
+| Music | Enabled |
+| YouTube auto-upload | Disabled |
+| YouTube visibility | Private |
+| Server render gate | Disabled |
 
-The application produces two Docker images, but image publication does not establish a running homelab deployment.
+The render gate is an independent server environment setting: `PLAYFRAME_RENDERING_ENABLED`. Rendering does not start merely because a plan was created or approved.
 
-- **Studio server:** available as `ikoyski/playframe-server`. Its current private homelab LXC target is unassigned after the former CT110 plan was retired. Do not describe it as deployed on util-pve and do not place it in CT102 `ai-pve` by assumption.
-- **Laptop worker:** available as `ikoyski/playframe-worker`; it remains a separate laptop-side deployment that initiates outbound requests to the configured Studio API.
-- **Public website:** static files are deployed independently to the Pages directory on prod-pve and served by Caddy. It is not a Docker container.
-- **Shared data:** raw footage, music and verified exports remain on shared storage. The worker uses local SSD scratch for staging and rendering.
+## Documentation
 
-GitHub Actions builds the server and worker images:
+- [Deployment and operations](docs/deployment.md) — split Compose configuration, setup, update and verification.
+- [Architecture](docs/architecture.md) — component boundaries, lifecycle and data flow.
+- [Worker protocol](docs/worker-protocol.md) — claims, leases, previews, autonomous planning, rendering and publishing.
+- [Stage 3 providers](docs/stage3-vision-providers.md) — Local versus Cloud vision, limits and data flow.
+- [POV intelligence](docs/pov-intelligence.md) — qualification, attribution and limitations.
+- [Game profiles](docs/game-profiles.md) — detection, profile vocabulary and extension.
+- [Local models](docs/local-models.md) — Ollama models and worker configuration.
+- [Music library](docs/music-library.md) — sidecars, eligibility, previews and autonomous mixing.
+- [Publishing](docs/publishing.md) — YouTube setup and TikTok status.
+- [Security](docs/security.md) — browser and worker authentication, data boundaries.
+- [Jarvis notifications](docs/production-notifications.md) — optional completion events.
+- [Docker publishing](docs/docker-publishing.md) — CI and image tags.
+- [Public website](docs/public-site.md) — static Pages deployment.
 
-- `ikoyski/playframe-server`
-- `ikoyski/playframe-worker`
+## Deployment configuration
 
-Changes under `server/` or `worker/` trigger the image workflow. Website-only changes do not build or publish Docker images. Successful pushes to `main` publish default and commit-specific tags; pull requests build without publishing.
+The server and worker each have a tracked `docker-compose.yaml` and `.env.example`, plus a private untracked `.env`. Keep secrets and host paths out of Git.
 
-Required GitHub repository secrets:
+- Server: `server/docker-compose.yaml`, `server/.env.example`, `server/.env`
+- Worker: `worker/docker-compose.yaml`, `worker/.env.example`, `worker/.env`
 
-- `DOCKER_USERNAME`
-- `DOCKER_PASSWORD` (Docker Hub access token)
+See [Deployment](docs/deployment.md) before creating or updating either service. GitHub Actions builds two Linux/amd64 images: `ikoyski/playframe-server` and `ikoyski/playframe-worker`. The static website is not a Docker image.
 
-Studio authentication uses `PLAYFRAME_APP_PASSWORD_HASH` and `PLAYFRAME_SESSION_SECRET`. Worker requests use `PLAYFRAME_WORKER_TOKEN`. Keep runtime values and private storage paths in the selected deployment's protected configuration; never commit them.
+## Scope and limitations
 
-Before deploying Studio, explicitly assign a target guest or host, provision persistent data/backup paths, firewall and ingress, then update the private deployment documentation. Keep `PLAYFRAME_RENDERING_ENABLED=false` until the approval-gated production workflow has passed its own acceptance checks. Read [docs/architecture.md](docs/architecture.md), [docs/security.md](docs/security.md), [docs/docker-publishing.md](docs/docker-publishing.md) and [docs/production-notifications.md](docs/production-notifications.md).
-
-## Game footage
-
-The built-in profiles cover Mobile Legends: Bang Bang, Call of Duty: Mobile, World War Z and Left 4 Dead 2, with Generic analysis for other titles. Profile-specific OCR event cues and creative direction are implemented; automatic identity recognition remains conservative and depends on title branding or a clear abbreviation being visible in sampled OCR. See [Game profiles](docs/game-profiles.md) for the current behavior and limitations. See [POV-aware footage intelligence](docs/pov-intelligence.md) for local vision evaluation, qualification rules and worker configuration.
+Candidate discovery is evidence-led and currently anchored by OCR events and audio activity; scene changes add context but do not create candidates by themselves. Sparse sampling can miss brief events. Vision scores are guardrails, not calibrated probabilities. Autonomous mode deliberately stops when no qualified candidates or rights-eligible music are available. See the POV and music guides before changing qualification or rights rules.
