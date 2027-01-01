@@ -533,9 +533,10 @@ def _evaluate_candidate_pov_cloud(
                         unverified += 1
             candidate["pov_assessment"] = assessment
             if assessment.get("verdict") != "qualified" and assessment.get("verdict") != "reject":
-                if assessment.get("assessment_status") == "failed":
+                if assessment.get("status") == "failed":
                     unverified += 1
-                if assessment.get("kill_verdict") != "confirmed_player_kill" and assessment.get("kill_verdict") != "confirmed_player_assist":
+                    kill_unverified_count += 1
+                elif assessment.get("kill_verdict") not in {"confirmed_player_kill", "confirmed_player_assist"}:
                     kill_unverified_count += 1
         else:
             candidate.setdefault(
