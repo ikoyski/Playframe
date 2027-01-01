@@ -65,7 +65,7 @@ Historical tests on 2026-12-30 showed GLM-OCR Q8 and MiniCPM-V 4.7 1B resident t
 
 Cloud Stage 3 does not send the source MP4 to OpenRouter. The worker still performs FFmpeg/FFprobe, Tesseract, local GLM-OCR, scene/audio discovery, candidate generation and JPEG frame extraction. It sends only shortlisted JPEGs to the server's worker-authenticated vision endpoint. UTIL-PVE uses its private `OPENROUTER_API_KEY` and the `OPENROUTER_VISION_MODEL` setting (default `qwen/qwen3.7-flash`) to call OpenRouter.
 
-POV evaluation is batched into one request for at most four candidates and up to three frames per candidate. If OCR cannot identify the game and automatic detection needs visual fallback, Cloud mode may make one additional game-detection request. Token usage is recorded in the analysis report and server logs. The key is never sent to SAM-LAPTOP, and frames are not stored in the server data volume.
+POV evaluation is batched into one request for at most four candidates and up to three frames per candidate. If OCR cannot identify the game and automatic detection needs visual fallback, Cloud mode may make one additional game-detection request. Token usage is recorded in the analysis report and server logs. Successful structured results are cached for 30 days (up to 2,000 entries) by model, operation, prompt and sampled-frame content; the cache stores no screenshots and avoids repeat OpenRouter charges for identical reprocessing. The key is never sent to SAM-LAPTOP, and frames are not stored in the server data volume.
 
 See [Stage 3 vision providers](stage3-vision-providers.md) for provider selection, security checks, API limits and full data flow.
 
