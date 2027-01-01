@@ -1,54 +1,57 @@
 # Laptop inference models
 
-This document records the local models used by the Playframe worker on SAM-LAPTOP. Models run through the laptop's existing Ollama service inside WSL2. The worker calls that service over HTTP; the Docker worker does not need direct GPU passthrough.
+This document describes the local inference path available to the Playframe worker on SAM-LAPTOP. Ollama runs on the laptop's WSL2 host; the Docker worker calls it over HTTP and does not require GPU device passthrough.
 
-## Active Playframe models
+## Stage 3 provider choices
 
-| Role | Exact Ollama tag | Purpose | Observed runtime allocation | GPU placement |
-|---|---|---|---:|---|
-| UI OCR enrichment | `glm-ocr:q8_0` | Reads HUD text, kill announcements, scoreboard, timers and numeric UI from candidate peak frames | About 1.4 GB | 100% GPU |
-| POV visual assessment | `openbmb/minicpm-v4.7:1b` | Reviews sampled candidate frames for player-controlled-hero activity, targets and local combat | About 682–760 MB | 100% GPU |
+Stage 3 Gameplay Vision & POV Evaluation is independently selectable in Studio Settings:
 
-The Ollama library lists GLM-OCR Q8 at about 1.8 GB on disk. The locally installed MiniCPM-V 4.7 1B tag was listed at about 1.8 GB on disk. Runtime allocations reported by `ollama ps` are lower and are not equivalent to the downloaded model sizes.
+| Provider | Model | Where inference runs | Frame privacy |
+|---|---|---|---|
+| Local (default) | `qwen3-vl:4b` | SAM-LAPTOP Ollama | Frames stay on the laptop |
+| Cloud | `qwen/qwen3.7-flash` by default | OpenRouter, called by UTIL-PVE server | Only selected JPEG frames are sent to the server and OpenRouter |
 
-### Responsibilities and trust boundaries
+The Local model tag is the target for the new provider option. It must be installed and configured before selecting Local:
 
-**GLM-OCR Q8**
+```bash
+ollama pull qwen3-vl:4b
+```
 
-- Performs a focused second-pass text recognition request on the sampled frame nearest each selected candidate's peak timestamp.
-- Its extracted text is stored as `candidate.ocr_intelligence` and shown in the candidate review UI.
-- It does not create candidates, classify combat, attribute kills, or qualify a candidate.
-- It supplements the broad Tesseract pass; it does not currently replace Tesseract or scan every frame in the recording.
+Set this in the private worker runtime environment:
 
-**MiniCPM-V 4.7 1B**
+```dotenv
+PLAYFRAME_POV_VISION_URL=http://host.docker.internal:11434/api/generate
+PLAYFRAME_POV_VISION_MODEL=qwen3-vl:4b
+```
 
-- Performs the existing POV assessment over up to five chronological sampled frames per candidate.
-- Its result is stored as `candidate.pov_assessment`.
-- Its classifications continue to control the existing conservative qualification and autonomous-planning gates.
-- Model output is not a calibrated probability. Ambiguous evidence must remain in review.
+An existing `PLAYFRAME_POV_VISION_MODEL` value such as `qwen3-vl:2b-instruct` overrides the code default. Change that private value to `qwen3-vl:4b` or remove it before using the new local default. Verify the exact installed tag with `ollama list`.
 
-The two requests are launched concurrently. Each evaluator works on its own candidate copies, and the worker merges their results after both complete. OCR output is evidence for human review and is not used to override MiniCPM's verdict or independently approve a highlight.
+## Local GLM-OCR
 
-## Other models tested, not used by Playframe
+GLM-OCR remains a separate local enrichment step in both Stage 3 provider modes. It reads the peak-near frame for candidates already discovered by Tesseract/audio. It does not create candidates, classify combat, attribute kills or qualify a candidate.
 
-| Model | Test result | Decision |
-|---|---|---|
-| `qwen3-vl:2b-instruct` | `ollama ps` reported 20% CPU / 80% GPU on the 4 GB RTX 2050 | Excluded because the laptop worker requires GPU-only inference |
-| `cryptidbleh/gemma4-claude-opus-4.6:latest` | Text-only derivative; no image input | Not used for Playframe visual analysis; retained separately for text-oriented Jarvis use |
+Private worker runtime configuration:
 
-## GPU-only and concurrency validation
+```dotenv
+PLAYFRAME_OCR_VISION_URL=http://host.docker.internal:11434/api/generate
+PLAYFRAME_OCR_VISION_MODEL=glm-ocr:q8_0
+PLAYFRAME_OCR_VISION_MAX_CANDIDATES=12
+PLAYFRAME_OCR_VISION_TIMEOUT_SECONDS=60
+```
 
-The following behavior was observed on SAM-LAPTOP on 2026-12-30:
+Tesseract remains the broad low-cost discovery pass across sampled frames. GLM-OCR supplements it; it does not replace Tesseract or scan every frame.
 
-- GLM-OCR Q8 and MiniCPM-V 4.7 1B appeared together in `ollama ps`.
-- Both reported `100% GPU` when resident at the same time.
-- Two separate `ollama run` requests were launched approximately 10 ms apart and both completed successfully.
-- Their measured request intervals overlapped. During a synchronized run, GPU utilization samples reached 72% and then 83–85% while the requests were in progress.
-- WSL's `/usr/lib/wsl/lib/nvidia-smi` reported 3,283 MiB used out of 4,096 MiB during that test.
+## Stage 3 local POV responsibilities
 
-This verifies simultaneous model residency and overlapping request handling in the tested CLI scenario. It is not a sustained-throughput benchmark and does not establish that both models execute GPU kernels at exactly the same instant in every scheduling interval. Recheck `ollama ps` and GPU memory/utilization after changes to model tags, context sizes, image resolution or Ollama runtime settings.
+Qwen3-VL 4B reviews chronological sampled frames and returns the structured POV classification, score evidence, visible contribution and kill/assist attribution fields. Its output is passed through the same deterministic server/worker qualification rules used for Cloud mode.
 
-Useful WSL commands:
+The model is not a calibrated probability. It must not infer player participation from a global kill banner, kill feed, minimap or teammate-only event. Ambiguous evidence remains unverified.
+
+## Scheduling and GPU memory
+
+The worker runs GLM-OCR enrichment first and POV vision second. They are sequential, not concurrent, to reduce simultaneous model pressure on the RTX 2050 4 GB GPU.
+
+Ollama manages model residency and may unload or offload model layers based on available VRAM and system memory. A 4B model can require CPU offload on this GPU. Confirm the actual placement and memory usage during a real run:
 
 ```bash
 ollama list
@@ -56,35 +59,16 @@ ollama ps
 /usr/lib/wsl/lib/nvidia-smi
 ```
 
-Do not install a Linux NVIDIA driver into WSL just to obtain `nvidia-smi`; use the WSL-provided utility when present.
+Historical tests on 2026-12-30 showed GLM-OCR Q8 and MiniCPM-V 4.7 1B resident together at 100% GPU, with their runtime allocations below their on-disk sizes. That test does not establish that Qwen3-VL 4B will fit entirely in VRAM or that concurrent operation is desirable.
 
-## Worker configuration
+## Cloud mode and data flow
 
-Keep these values in private worker runtime configuration, not in Git:
+Cloud Stage 3 does not send the source MP4 to OpenRouter. The worker still performs FFmpeg/FFprobe, Tesseract, local GLM-OCR, scene/audio discovery, candidate generation and JPEG frame extraction. It sends only shortlisted JPEGs to the server's worker-authenticated vision endpoint. UTIL-PVE uses its private `OPENROUTER_API_KEY` and the `OPENROUTER_VISION_MODEL` setting (default `qwen/qwen3.7-flash`) to call OpenRouter.
 
-```dotenv
-PLAYFRAME_POV_VISION_URL=http://host.docker.internal:11434/api/generate
-PLAYFRAME_POV_VISION_MODEL=openbmb/minicpm-v4.7:1b
-PLAYFRAME_POV_MAX_CANDIDATES=12
-PLAYFRAME_POV_VISION_TIMEOUT_SECONDS=60
+POV evaluation is batched into one request for at most four candidates and up to three frames per candidate. If OCR cannot identify the game and automatic detection needs visual fallback, Cloud mode may make one additional game-detection request. Token usage is recorded in the analysis report and server logs. The key is never sent to SAM-LAPTOP, and frames are not stored in the server data volume.
 
-PLAYFRAME_OCR_VISION_URL=http://host.docker.internal:11434/api/generate
-PLAYFRAME_OCR_VISION_MODEL=glm-ocr:q8_0
-PLAYFRAME_OCR_VISION_MAX_CANDIDATES=12
-PLAYFRAME_OCR_VISION_TIMEOUT_SECONDS=60
-```
+See [Stage 3 vision providers](stage3-vision-providers.md) for provider selection, security checks, API limits and full data flow.
 
-Both URLs can point to the same trusted local Ollama `/api/generate` endpoint. If `PLAYFRAME_OCR_VISION_URL` is omitted, the OCR evaluator falls back to `PLAYFRAME_POV_VISION_URL`. The OCR model remains disabled unless `PLAYFRAME_OCR_VISION_MODEL` is explicitly set.
+## Stage 5 remains OpenRouter-only
 
-The endpoint shown above is an example only. Verify that the actual Docker worker can reach the laptop's Ollama endpoint before enabling these settings. Do not expose Ollama to the public internet. No secrets, private IPs or host-specific paths belong in this document or in the repository.
-
-The worker starts the OCR and POV requests concurrently, but it does not manage, stop, unload or reconfigure Ollama. Ollama's own keep-alive and scheduling behavior controls model residency. The worker uses no CPU inference fallback by design; confirm the model reports `100% GPU` on the laptop before production processing.
-
-## Current limits and calibration status
-
-- The GLM-OCR enrichment pass only runs for candidates already discovered by Tesseract/audio. It cannot recover an event that the initial discovery stage missed.
-- GLM-OCR reads one peak-near frame per candidate in this increment. It does not provide portrait-to-kill attribution or spatial UI layout.
-- MiniCPM has shown weak unaided MLBB interpretation on the current Balmond/Claude/Hanabi screenshot. It must be calibrated against real footage; keep ambiguous results in human review.
-- All game profiles use the same POV outcome priority: confirmed player-caused eliminations first, confirmed player assists second, then other qualified POV highlights. Attribution covers opposing players and hostile NPCs, not only MOBA heroes. Global announcements and teammate-only kills are never credited to the recorded player. Supporting highlights remain eligible when confirmed kills/assists are limited or absent.
-- The current implementation and settings have not been deployed to the laptop worker. The model tags were tested manually through WSL Ollama CLI; Docker-to-WSL endpoint connectivity and sustained multi-minute job throughput remain to be verified.
-- Autonomous production must remain gated by the existing POV qualification checks and should not be enabled based solely on the model-residency test.
+Creative Direction still runs on UTIL-PVE using `OPENROUTER_MODEL`. It receives qualified candidate metadata and evidence, not gameplay frames. This provider-selection feature does not add a Local option to Stage 5.
