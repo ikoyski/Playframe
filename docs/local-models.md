@@ -21,10 +21,10 @@ Set this in the private worker runtime environment:
 
 ```dotenv
 PLAYFRAME_POV_VISION_URL=http://host.docker.internal:11434/api/generate
-PLAYFRAME_POV_VISION_MODEL=qwen3-vl:4b
+PLAYFRAME_POV_VISION_MODEL=openbmb/minicpm-v4.7:1b
 ```
 
-An existing `PLAYFRAME_POV_VISION_MODEL` value such as `qwen3-vl:2b-instruct` overrides the code default. Change that private value to `qwen3-vl:4b` or remove it before using the new local default. Verify the exact installed tag with `ollama list`.
+The worker's private `PLAYFRAME_POV_VISION_MODEL` setting overrides the code default. The configured model for the current SAM-LAPTOP deployment is `openbmb/minicpm-v4.7:1b`. Verify the exact installed tag with `ollama list`.
 
 ## Local GLM-OCR
 
