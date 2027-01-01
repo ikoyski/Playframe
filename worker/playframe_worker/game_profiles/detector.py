@@ -226,7 +226,7 @@ def detect_game_profile_from_frames(
             f"Visual game detection failed ({type(exc).__name__}: {detail}); generic analysis was selected.",
             method="visual_unavailable",
             vision_provider="openrouter" if vision_request is not None else "local_ollama",
-            vision_model=model,
+            vision_model=None if vision_request is not None else model,
         )
 
 
