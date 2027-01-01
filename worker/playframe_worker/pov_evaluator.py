@@ -587,7 +587,7 @@ def evaluate_candidate_pov(
             candidates, frames, interval_seconds, reporter, game_profile, vision_request
         )
     endpoint = os.getenv("PLAYFRAME_POV_VISION_URL", "").strip()
-    model = os.getenv("PLAYFRAME_POV_VISION_MODEL", "qwen3-vl:4b").strip()
+    model = os.getenv("PLAYFRAME_POV_VISION_MODEL", "openbmb/minicpm-v4.7:1b").strip()
     if not endpoint or not model:
         for candidate in candidates:
             candidate["pov_assessment"] = _unverified_assessment(
