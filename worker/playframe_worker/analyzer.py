@@ -445,7 +445,7 @@ def analyze_video(
             "auto", "visual", "visual_unavailable"
         }:
             warnings.append(
-                "OCR and local visual game detection could not confidently identify MLBB, CODM, "
+                "OCR and the selected visual game detector could not confidently identify MLBB, CODM, "
                 "World War Z or Left 4 Dead 2; generic activity analysis was selected."
             )
     
