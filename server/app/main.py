@@ -22,6 +22,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from .auth import AppAuthGate, SESSION_COOKIE_NAME, get_client_key, is_same_origin
 from .creative_director import CreativeDirectorError, PLAN_SCHEMA_VERSION, generate_edit_plan
+from .vision_provider import OpenRouterVisionError, evaluate_openrouter_vision
 from .publishing import (
     PublishingConfigurationError,
     PublishingProviderError,
@@ -49,6 +50,7 @@ OUTPUT_FOLDER = os.getenv(
     r"\\shared-pve.local\shared\gameplay-channel\output",
 )
 OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "openrouter/auto")
+OPENROUTER_VISION_MODEL = os.getenv("OPENROUTER_VISION_MODEL", "qwen/qwen3.7-flash")
 JOB_LEASE_SECONDS = max(60, min(int(os.getenv("PLAYFRAME_JOB_LEASE_SECONDS", "900")), 3600))
 RENDER_LEASE_SECONDS = max(300, min(int(os.getenv("PLAYFRAME_RENDER_LEASE_SECONDS", "1800")), 3600))
 RENDERING_ENABLED = os.getenv("PLAYFRAME_RENDERING_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
@@ -58,6 +60,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "raw_folder": RAW_FOLDER,
     "output_folder": OUTPUT_FOLDER,
     "default_game_profile": "auto",
+    "stage3_vision_provider": "local",
     "target_duration": "60",
     "render_quality": "1080x1920",
     "max_parallel_jobs": 1,
@@ -86,6 +89,7 @@ WORKER_ONLY_ENDPOINTS = {
     ("POST", "/api/workers/heartbeat"),
     ("POST", "/api/jobs"),
     ("POST", "/api/jobs/claim"),
+    ("POST", "/api/worker/vision"),
     ("POST", "/api/previews/claim"),
     ("POST", "/api/renders/claim"),
     ("POST", "/api/music/catalog"),
@@ -740,6 +744,14 @@ class JobClaimRequest(BaseModel):
     worker_id: str = Field(min_length=1, max_length=128)
 
 
+class WorkerVisionRequest(BaseModel):
+    job_id: str = Field(pattern=r"^[0-9a-f]{24}$")
+    worker_id: str = Field(min_length=1, max_length=128)
+    operation: Literal["game_detection", "pov_batch"]
+    prompt: str = Field(min_length=1, max_length=18000)
+    images: list[str] = Field(min_length=1, max_length=16)
+
+
 class JobProgressUpdate(BaseModel):
     worker_id: str = Field(min_length=1, max_length=128)
     status: Literal["staging", "staged", "analyzing", "analyzed", "failed"]
@@ -751,6 +763,7 @@ class JobProgressUpdate(BaseModel):
 
 
 class SettingsUpdate(BaseModel):
+    stage3_vision_provider: Literal["local", "openrouter"] | None = None
     raw_folder: str | None = None
     output_folder: str | None = None
     default_game_profile: Literal["auto", "mlbb", "codm", "world_war_z", "left_4_dead_2", "generic"] | None = None
@@ -1540,6 +1553,8 @@ def read_settings(db: sqlite3.Connection) -> dict[str, Any]:
     result = {row["key"]: json.loads(row["value_json"]) for row in rows}
     result["openrouter_configured"] = bool(os.getenv("OPENROUTER_API_KEY"))
     result["openrouter_model"] = OPENROUTER_MODEL
+    result["openrouter_vision_model"] = OPENROUTER_VISION_MODEL
+    result["openrouter_vision_configured"] = bool(os.getenv("OPENROUTER_API_KEY"))
     result["jarvis_webhook_configured"] = jarvis_webhook_configured()
     result["rendering_enabled"] = RENDERING_ENABLED
     account = db.execute(
@@ -3915,7 +3930,76 @@ def worker_heartbeat(payload: WorkerHeartbeat) -> dict[str, str]:
 
 @app.post("/api/jobs/claim", dependencies=[Depends(require_worker)])
 def claim_job(payload: JobClaimRequest) -> dict[str, Any]:
-    return {"job": claim_next_job(payload.worker_id)}
+    job = claim_next_job(payload.worker_id)
+    if job and job.get("status") == "analyzing":
+        with connect_db() as db:
+            settings = read_settings(db)
+        job["stage3_vision_provider"] = settings.get("stage3_vision_provider", "local")
+    return {"job": job}
+
+
+@app.post("/api/worker/vision", dependencies=[Depends(require_worker)])
+def worker_stage3_vision(payload: WorkerVisionRequest) -> dict[str, Any]:
+    api_key = os.getenv("OPENROUTER_API_KEY", "").strip()
+    if not api_key:
+        raise HTTPException(status_code=503, detail="OpenRouter API key is not configured for Stage 3 vision")
+
+    with connect_db() as db:
+        job = db.execute(
+            "SELECT status, claimed_by, lease_expires_at FROM jobs WHERE id=?",
+            (payload.job_id,),
+        ).fetchone()
+    now = utc_now()
+    if (
+        not job
+        or job["status"] != "analyzing"
+        or job["claimed_by"] != payload.worker_id
+        or not job["lease_expires_at"]
+        or job["lease_expires_at"] <= now
+    ):
+        raise HTTPException(status_code=409, detail="Worker does not hold an active analysis lease for this job")
+
+    total_bytes = 0
+    for image in payload.images:
+        if len(image) > 2_000_000:
+            raise HTTPException(status_code=413, detail="A sampled vision frame exceeds the per-image size limit")
+        try:
+            raw = base64.b64decode(image, validate=True)
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=422, detail="A sampled vision frame is not valid base64") from exc
+        if raw[:2] != bytes((255, 216)):
+            raise HTTPException(status_code=422, detail="Stage 3 vision accepts JPEG frames only")
+        total_bytes += len(raw)
+    if total_bytes > 8 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="The sampled frame batch exceeds the 8 MiB limit")
+
+    try:
+        result = evaluate_openrouter_vision(
+            api_key=api_key,
+            model=OPENROUTER_VISION_MODEL,
+            prompt=payload.prompt,
+            images=payload.images,
+        )
+    except OpenRouterVisionError as exc:
+        LOG.warning(
+            "OpenRouter Stage 3 vision failed for job %s (%s): %s",
+            payload.job_id,
+            payload.operation,
+            str(exc)[:300],
+        )
+        raise HTTPException(status_code=502, detail=f"OpenRouter Stage 3 vision failed: {exc}") from exc
+
+    usage = result.get("usage") or {}
+    LOG.info(
+        "OpenRouter Stage 3 vision completed for job %s operation=%s images=%s model=%s input_tokens=%s output_tokens=%s",
+        payload.job_id,
+        payload.operation,
+        len(payload.images),
+        result.get("model", OPENROUTER_VISION_MODEL),
+        usage.get("prompt_tokens", "unknown"),
+        usage.get("completion_tokens", "unknown"),
+    )
+    return result
 
 
 @app.post("/api/jobs/{job_id}/progress", dependencies=[Depends(require_worker)])
