@@ -66,13 +66,17 @@ Set `PLAYFRAME_API_URL` to the exact browser/API origin of the selected Studio d
 
 The included Dockerfile is a Linux worker image. Mount the host's SMB raw folder into `/media/raw:ro`, a local SSD directory into `/scratch`, and the shared `gameplay-channel/output` directory read-write into `/media/output`. Set `PLAYFRAME_OUTPUT_DIR=/media/output`. The worker refuses to claim final render work unless this output mount is present and writable, so it cannot accidentally save exports into ephemeral container storage. The WSL systemd unit should continue to verify `<SHARED_STORAGE_MOUNT>` is mounted before starting Docker.
 
+For the Studio **Delete** action on failed jobs, also mount the same raw folder a second time at `/media/raw-delete:rw` and set `PLAYFRAME_RAW_DELETE_DIR=/media/raw-delete`. Keep the normal `/media/raw` intake mount read-only. The separate writable mount is used only after an authenticated operator explicitly deletes a failed job; before unlinking, the worker verifies that the raw file is still the exact registered file by size and modification timestamp. It removes only that one file, that job's SSD staging directory, its temporary source previews, and its failed-render staging directories. It never recursively clears the raw folder. If the raw file has changed, the worker refuses deletion and reports the cleanup error rather than removing a newer recording.
+
 Example Compose mounts (retain the existing service name, environment and other mounts):
 
 ```yaml
 environment:
   PLAYFRAME_MUSIC_DIR: /media/music
+  PLAYFRAME_RAW_DELETE_DIR: /media/raw-delete
 volumes:
   - /path/to/shared-storage/gameplay-channel/raw:/media/raw:ro
+  - /path/to/shared-storage/gameplay-channel/raw:/media/raw-delete:rw
   - /path/to/shared-storage/gameplay-channel/music:/media/music:ro
   - <LOCAL_SSD_SCRATCH_DIR>:/scratch
   - /path/to/shared-storage/gameplay-channel/output:/media/output
