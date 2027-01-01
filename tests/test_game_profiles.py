@@ -232,8 +232,8 @@ class GameProfileTests(unittest.TestCase):
                     self.assertEqual(post.call_args.kwargs["json"]["options"]["num_ctx"], 8192)
                     request_payload = post.call_args.kwargs["json"]
                     self.assertEqual(request_payload["options"]["num_predict"], 384)
-                    self.assertIn("GUERRILLA SQUAD", request_payload["prompt"])
-                    self.assertIn("ONE SHOT ONE KILL", request_payload["prompt"])
+                    self.assertIn("Guerrilla Squad", request_payload["prompt"])
+                    self.assertIn("One Shot One Kill", request_payload["prompt"])
         self.assertEqual(profile.profile_id, "codm")
         self.assertEqual(detection["method"], "visual")
         self.assertGreaterEqual(detection["confidence"], 0.90)
