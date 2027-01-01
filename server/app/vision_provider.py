@@ -6,7 +6,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 
-OPENROUTER_CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
+OPENROUTER_RESPONSES_URL = "https://openrouter.ai/api/v1/responses"
 
 
 class OpenRouterVisionError(RuntimeError):
@@ -22,7 +22,7 @@ def evaluate_openrouter_vision(
     opener: Callable[..., Any] | None = None,
     timeout: int = 150,
 ) -> dict[str, Any]:
-    """Send a bounded batch of private JPEG frames to OpenRouter and return JSON.
+    """Send a bounded batch of private JPEG frames to OpenRouter Responses API.
 
     Images are held in memory only. This function does not persist or log frame data.
     """
@@ -33,23 +33,25 @@ def evaluate_openrouter_vision(
     if not prompt.strip() or not images:
         raise OpenRouterVisionError("A prompt and at least one image are required")
 
-    content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+    content: list[dict[str, Any]] = [{"type": "input_text", "text": prompt}]
     content.extend(
         {
-            "type": "image_url",
-            "image_url": {"url": "data:image/jpeg;base64," + image},
+            "type": "input_image",
+            "image_url": "data:image/jpeg;base64," + image,
+            "detail": "auto",
         }
         for image in images
     )
     payload = {
         "model": model,
-        "messages": [{"role": "user", "content": content}],
+        "input": [{"role": "user", "content": content}],
+        "max_output_tokens": 1800,
         "temperature": 0.1,
-        "max_tokens": 1800,
-        "response_format": {"type": "json_object"},
+        "text": {"format": {"type": "json_object"}},
+        "stream": False,
     }
     request = Request(
-        OPENROUTER_CHAT_URL,
+        OPENROUTER_RESPONSES_URL,
         data=json.dumps(payload, separators=(",", ":")).encode("utf-8"),
         headers={
             "Authorization": "Bearer " + api_key,
@@ -73,20 +75,32 @@ def evaluate_openrouter_vision(
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise OpenRouterVisionError("provider returned an unreadable response") from exc
 
-    try:
-        message = response_payload["choices"][0]["message"]
-        raw_content = message.get("content")
-    except (KeyError, IndexError, TypeError) as exc:
-        raise OpenRouterVisionError("provider returned no completion content") from exc
+    if not isinstance(response_payload, dict):
+        raise OpenRouterVisionError("provider returned an invalid response object")
+    if response_payload.get("status") not in {None, "completed"}:
+        raise OpenRouterVisionError(
+            f"provider response did not complete (status={response_payload.get('status')})"
+        )
 
-    if isinstance(raw_content, list):
+    output = response_payload.get("output")
+    if not isinstance(output, list):
+        raise OpenRouterVisionError("provider response contained no output items")
+    raw_content = ""
+    for item in reversed(output):
+        if not isinstance(item, dict) or item.get("type") != "message":
+            continue
+        parts = item.get("content")
+        if not isinstance(parts, list):
+            continue
         raw_content = "".join(
             str(part.get("text", ""))
-            for part in raw_content
-            if isinstance(part, dict) and part.get("type") == "text"
+            for part in parts
+            if isinstance(part, dict) and part.get("type") == "output_text"
         )
-    if not isinstance(raw_content, str) or not raw_content.strip():
-        raise OpenRouterVisionError("provider returned an empty completion")
+        if raw_content:
+            break
+    if not raw_content.strip():
+        raise OpenRouterVisionError("provider returned no output_text content")
     try:
         result = json.loads(raw_content)
     except json.JSONDecodeError as exc:
@@ -96,9 +110,15 @@ def evaluate_openrouter_vision(
     if not isinstance(result, dict):
         raise OpenRouterVisionError("provider JSON response must be an object")
 
-    usage = response_payload.get("usage", {})
+    raw_usage = response_payload.get("usage", {})
+    usage = raw_usage if isinstance(raw_usage, dict) else {}
+    normalized_usage = {
+        **usage,
+        "prompt_tokens": usage.get("input_tokens", usage.get("prompt_tokens", "unknown")),
+        "completion_tokens": usage.get("output_tokens", usage.get("completion_tokens", "unknown")),
+    }
     return {
         "result": result,
         "model": str(response_payload.get("model") or model)[:160],
-        "usage": usage if isinstance(usage, dict) else {},
+        "usage": normalized_usage,
     }
