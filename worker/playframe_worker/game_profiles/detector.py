@@ -24,6 +24,28 @@ def normalize_ocr_text(text: str) -> str:
     return re.sub(r"[^A-Z0-9]+", " ", str(text or "").upper()).strip()
 
 
+def _has_corroborated_codm_ocr_signatures(found: list[str]) -> bool:
+    """Require a recognizable CODM screen/medal combination without explicit branding."""
+    matched = set(found)
+    legacy_hud = {"SCORESTREAK", "OPERATOR SKILL", "KILL CONFIRMED", "LOADOUT", "ARMORY"}
+    faction_screen = {"SPECIAL FORCES", "GUERRILLA SQUAD"}.issubset(matched)
+    medal_sequence = (
+        "ONE SHOT ONE KILL" in matched
+        and bool(matched.intersection({"SAVIOR", "NORMAL KILL", "MINOR ASSIST"}))
+    )
+    multiplayer_lobby = (
+        "SPAWN LOCATION" in matched
+        and bool(matched.intersection({"FRONTLINE", "TEAM DEATHMATCH"}))
+        and bool(matched.intersection({"CROSSFIRE", "CRASH"}))
+    )
+    return (
+        faction_screen
+        or medal_sequence
+        or multiplayer_lobby
+        or len(matched.intersection(legacy_hud)) >= 2
+    )
+
+
 def _generic_detection(reason: str, *, method: str = "auto", **extra: Any) -> dict[str, Any]:
     return {
         "method": method,
@@ -57,6 +79,8 @@ def detect_game_profile(ocr_samples: list[dict[str, Any]]) -> dict[str, Any]:
             for label, _pattern, weight in profile.identification_patterns
         }
         strong = [label for label in found if weights.get(label, 0.0) >= 0.95]
+        if profile.profile_id == "codm" and not strong and not _has_corroborated_codm_ocr_signatures(found):
+            continue
         if strong:
             score = max(weights[label] for label in strong)
         elif len(found) >= 2:
@@ -132,17 +156,21 @@ def detect_game_profile_from_frames(
         )
 
     prompt = (
-        "Identify the exact game shown across these chronological gameplay screenshots. "
-        "Allowed game_profile values are mlbb, codm, world_war_z, left_4_dead_2, or generic. "
-        "MLBB is Mobile Legends: Bang Bang, a top-down mobile MOBA with lanes, hero abilities and MOBA HUD. "
-        "CODM is Call of Duty: Mobile, a mobile first-person shooter with weapon view, crosshair and FPS HUD. "
+        "Classify the exact game shown in these chronological gameplay screenshots. "
+        "Return one game_profile value: mlbb, codm, world_war_z, left_4_dead_2, or generic. "
+        "CODM means Call of Duty: Mobile. Look for its mobile multiplayer HUD and its recognizable menus, "
+        "modes, maps, medals, and faction screens. Useful CODM text cues include Frontline, Team Deathmatch, "
+        "Spawn Location, Crash, Crossfire, One Shot One Kill, Savior, Minor Assist, Special Forces, and "
+        "Guerrilla Squad. A combination of these labels with the mobile FPS HUD is strong CODM evidence; "
+        "the title logo does not need to be visible. Do not choose CODM from a first-person view, weapon, "
+        "crosshair, or touch controls alone because other mobile shooters share those features. "
+        "MLBB is Mobile Legends: Bang Bang, a top-down MOBA with lanes, hero abilities, and MOBA HUD. "
         "World War Z is a third-person cooperative zombie shooter with large swarms and mission HUD. "
         "Left 4 Dead 2 is a first-person cooperative zombie shooter with its distinctive survivor and infected HUD. "
-        "Do not classify from genre alone: distinguish World War Z from Left 4 Dead 2 and do not confuse "
-        "other MOBAs or shooters with these supported titles. Use generic for every unsupported game or when "
-        "the screenshots do not provide clear game-specific visual identity. "
-        "Return confidence from 0 to 1 and at least two concise visual_evidence cues for a supported title. "
-        'Return only JSON with keys "game_profile", "confidence", and "visual_evidence".'
+        "Do not confuse unsupported games or other MOBAs/shooters with these titles; use generic when evidence "
+        "is weak or does not identify one of the supported games. "
+        "Return confidence from 0 to 1 and at least two short, visible visual_evidence cues for a supported title. "
+        'Return JSON only with keys "game_profile", "confidence", and "visual_evidence".'
     )
     try:
         provider_meta: dict[str, Any] = {}
@@ -163,7 +191,7 @@ def detect_game_profile_from_frames(
                     "images": images,
                     "stream": False,
                     "format": "json",
-                    "options": {"temperature": 0.1, "num_predict": 256, "num_ctx": 8192},
+                    "options": {"temperature": 0.1, "num_predict": 384, "num_ctx": 8192},
                 },
                 timeout=timeout,
             )
