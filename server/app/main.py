@@ -51,6 +51,8 @@ OUTPUT_FOLDER = os.getenv(
 )
 OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "openrouter/auto")
 OPENROUTER_VISION_MODEL = os.getenv("OPENROUTER_VISION_MODEL", "qwen/qwen3.7-flash")
+STAGE3_VISION_CACHE_TTL_DAYS = 30
+STAGE3_VISION_CACHE_MAX_ENTRIES = 2000
 JOB_LEASE_SECONDS = max(60, min(int(os.getenv("PLAYFRAME_JOB_LEASE_SECONDS", "900")), 3600))
 RENDER_LEASE_SECONDS = max(300, min(int(os.getenv("PLAYFRAME_RENDER_LEASE_SECONDS", "1800")), 3600))
 RENDERING_ENABLED = os.getenv("PLAYFRAME_RENDERING_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
@@ -265,6 +267,17 @@ def initialize_database() -> None:
                 key TEXT PRIMARY KEY,
                 value_json TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS stage3_vision_cache (
+                cache_key TEXT PRIMARY KEY,
+                result_json TEXT NOT NULL,
+                model TEXT NOT NULL,
+                usage_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_stage3_vision_cache_created
+                ON stage3_vision_cache(created_at);
 
             CREATE TABLE IF NOT EXISTS preview_requests (
                 id TEXT PRIMARY KEY,
@@ -526,6 +539,9 @@ def initialize_database() -> None:
         )
         # Repair empty legacy storage settings from the server's configured paths.
         # Keep any non-empty operator-supplied path unchanged.
+        cache_expiry = (datetime.now(timezone.utc) - timedelta(days=STAGE3_VISION_CACHE_TTL_DAYS)).isoformat()
+        db.execute("DELETE FROM stage3_vision_cache WHERE created_at < ?", (cache_expiry,))
+
         for setting_key, fallback_path in (
             ("raw_folder", RAW_FOLDER),
             ("output_folder", OUTPUT_FOLDER),
@@ -3980,6 +3996,51 @@ def worker_stage3_vision(payload: WorkerVisionRequest) -> dict[str, Any]:
     if total_bytes > 8 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="The sampled frame batch exceeds the 8 MiB limit")
 
+    cache_digest = hashlib.sha256()
+    for value in (payload.operation, OPENROUTER_VISION_MODEL, payload.prompt, *payload.images):
+        cache_digest.update(value.encode("utf-8"))
+        cache_digest.update(b"\\0")
+    cache_key = cache_digest.hexdigest()
+    cache_expiry = (
+        datetime.now(timezone.utc) - timedelta(days=STAGE3_VISION_CACHE_TTL_DAYS)
+    ).isoformat()
+    with connect_db() as db:
+        cached = db.execute(
+            """
+            SELECT result_json, model, usage_json
+              FROM stage3_vision_cache
+             WHERE cache_key=? AND created_at>=?
+            """,
+            (cache_key, cache_expiry),
+        ).fetchone()
+    if cached:
+        try:
+            cached_result = json.loads(cached["result_json"])
+            cached_original_usage = json.loads(cached["usage_json"])
+        except (TypeError, json.JSONDecodeError):
+            cached_result = None
+            cached_original_usage = {}
+        if isinstance(cached_result, dict):
+            LOG.info(
+                "Stage 3 vision cache hit for job %s operation=%s model=%s",
+                payload.job_id,
+                payload.operation,
+                cached["model"],
+            )
+            return {
+                "result": cached_result,
+                "model": cached["model"],
+                "usage": {
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "total_tokens": 0,
+                    "prompt_tokens": 0,
+                    "completion_tokens": 0,
+                },
+                "cached": True,
+                "cached_original_usage": cached_original_usage,
+            }
+
     try:
         result = evaluate_openrouter_vision(
             api_key=api_key,
@@ -3997,8 +4058,44 @@ def worker_stage3_vision(payload: WorkerVisionRequest) -> dict[str, Any]:
         raise HTTPException(status_code=502, detail=f"OpenRouter Stage 3 vision failed: {exc}") from exc
 
     usage = result.get("usage") or {}
+    try:
+        serialized_result = json.dumps(result.get("result"), ensure_ascii=False, separators=(",", ":"))
+        serialized_usage = json.dumps(usage, ensure_ascii=False, separators=(",", ":"))
+        with connect_db() as db:
+            db.execute(
+                """
+                INSERT OR REPLACE INTO stage3_vision_cache(
+                    cache_key, result_json, model, usage_json, created_at
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    cache_key,
+                    serialized_result,
+                    str(result.get("model") or OPENROUTER_VISION_MODEL)[:160],
+                    serialized_usage,
+                    utc_now(),
+                ),
+            )
+            db.execute(
+                "DELETE FROM stage3_vision_cache WHERE created_at < ?",
+                (cache_expiry,),
+            )
+            db.execute(
+                """
+                DELETE FROM stage3_vision_cache
+                 WHERE cache_key IN (
+                     SELECT cache_key FROM stage3_vision_cache
+                      ORDER BY created_at DESC
+                      LIMIT -1 OFFSET ?
+                 )
+                """,
+                (STAGE3_VISION_CACHE_MAX_ENTRIES,),
+            )
+    except (TypeError, ValueError, sqlite3.Error):
+        LOG.warning("Could not persist Stage 3 vision cache entry for job %s", payload.job_id)
+
     LOG.info(
-        "OpenRouter Stage 3 vision completed for job %s operation=%s images=%s model=%s input_tokens=%s output_tokens=%s",
+        "OpenRouter Stage 3 vision completed for job %s operation=%s images=%s model=%s input_tokens=%s output_tokens=%s cache_hit=false",
         payload.job_id,
         payload.operation,
         len(payload.images),
@@ -4006,7 +4103,7 @@ def worker_stage3_vision(payload: WorkerVisionRequest) -> dict[str, Any]:
         usage.get("prompt_tokens", "unknown"),
         usage.get("completion_tokens", "unknown"),
     )
-    return result
+    return {**result, "cached": False}
 
 
 @app.post("/api/jobs/{job_id}/progress", dependencies=[Depends(require_worker)])
