@@ -534,6 +534,85 @@ class CreativeDirectorValidationTests(unittest.TestCase):
         self.assertEqual(result["usage"]["cost_usd"], 0.003)
 
 
+    def test_openrouter_retries_once_when_total_runtime_is_out_of_bounds(self):
+        short_plan = sample_raw_plan()
+        short_plan["clips"][0]["source_start_seconds"] = 106.0
+        short_plan["clips"][0]["source_end_seconds"] = 118.0
+        short_plan["clips"][1]["source_start_seconds"] = 258.0
+        short_plan["clips"][1]["source_end_seconds"] = 270.0
+        short_plan["clips"][2]["source_start_seconds"] = 328.0
+        short_plan["clips"][2]["source_end_seconds"] = 340.0
+
+        payloads = [
+            {
+                "model": "deepseek/example-model",
+                "choices": [{"message": {"content": json.dumps(short_plan)}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 300, "total_tokens": 400, "cost": 0.001},
+            },
+            {
+                "model": "deepseek/example-model",
+                "choices": [{"message": {"content": json.dumps(sample_raw_plan())}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 140, "completion_tokens": 500, "total_tokens": 640, "cost": 0.002},
+            },
+        ]
+        captured_messages = []
+
+        def fake_opener(request, timeout):
+            body = json.loads(request.data.decode("utf-8"))
+            captured_messages.append(body["messages"])
+            return FakeResponse(payloads.pop(0))
+
+        result = generate_edit_plan(
+            api_key="test-secret",
+            model="deepseek/example-model",
+            analysis_report=sample_report(),
+            settings={"output_profiles": ["tiktok"], "target_duration": "60"},
+            opener=fake_opener,
+        )
+
+        self.assertEqual(len(captured_messages), 2)
+        correction = captured_messages[1][-1]["content"]
+        self.assertIn("combined clip runtime failed validation", correction)
+        self.assertIn("between 48 and 60 seconds", correction)
+        self.assertIn("lengthening selected cuts", correction)
+        self.assertEqual(result["plan"]["total_edit_duration_seconds"], 48.0)
+
+    def test_openrouter_retries_once_and_shortens_overlong_runtime(self):
+        long_plan = sample_raw_plan()
+        corrected_plan = sample_raw_plan()
+        corrected_plan["clips"][2]["source_start_seconds"] = 331.0
+
+        payloads = [
+            {
+                "model": "deepseek/example-model",
+                "choices": [{"message": {"content": json.dumps(long_plan)}, "finish_reason": "stop"}],
+            },
+            {
+                "model": "deepseek/example-model",
+                "choices": [{"message": {"content": json.dumps(corrected_plan)}, "finish_reason": "stop"}],
+            },
+        ]
+        captured_messages = []
+
+        def fake_opener(request, timeout):
+            body = json.loads(request.data.decode("utf-8"))
+            captured_messages.append(body["messages"])
+            return FakeResponse(payloads.pop(0))
+
+        result = generate_edit_plan(
+            api_key="test-secret",
+            model="deepseek/example-model",
+            analysis_report=sample_report(),
+            settings={"output_profiles": ["tiktok"], "target_duration": "45"},
+            opener=fake_opener,
+        )
+
+        self.assertEqual(len(captured_messages), 2)
+        correction = captured_messages[1][-1]["content"]
+        self.assertIn("previous total was 48 seconds, which is too long", correction)
+        self.assertIn("shortening selected cuts", correction)
+        self.assertEqual(result["plan"]["total_edit_duration_seconds"], 45.0)
+
     def test_openrouter_retries_once_with_larger_budget_when_response_is_truncated(self):
         payloads = [
             {
