@@ -7,7 +7,7 @@ import math
 import os
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import requests
 
@@ -94,11 +94,15 @@ def detect_game_profile(ocr_samples: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def detect_game_profile_from_frames(frames: list[Path]) -> dict[str, Any]:
-    """Use the configured local vision model as a conservative fallback for OCR detection."""
+def detect_game_profile_from_frames(
+    frames: list[Path],
+    *,
+    vision_request: Callable[[str, str, list[str]], dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Use the selected Stage 3 provider as a conservative fallback for OCR detection."""
     endpoint = os.getenv("PLAYFRAME_POV_VISION_URL", "").strip()
-    model = os.getenv("PLAYFRAME_POV_VISION_MODEL", "").strip()
-    if not endpoint or not model:
+    model = os.getenv("PLAYFRAME_POV_VISION_MODEL", "qwen3-vl:4b").strip()
+    if vision_request is None and (not endpoint or not model):
         return _generic_detection(
             "Local visual game detection is not configured; generic analysis was selected.",
             method="visual_unavailable",
@@ -141,27 +145,32 @@ def detect_game_profile_from_frames(frames: list[Path]) -> dict[str, Any]:
         'Return only JSON with keys "game_profile", "confidence", and "visual_evidence".'
     )
     try:
-        try:
-            timeout = int(os.getenv("PLAYFRAME_GAME_DETECTION_TIMEOUT_SECONDS", "120"))
-        except ValueError:
-            timeout = 120
-        timeout = max(10, min(timeout, 180))
-        response = requests.post(
-            endpoint,
-            json={
-                "model": model,
-                "prompt": prompt,
-                "images": images,
-                "stream": False,
-                "format": "json",
-                "options": {"temperature": 0.1, "num_predict": 256, "num_ctx": 8192},
-            },
-            timeout=timeout,
-        )
-        response.raise_for_status()
-        body = response.json()
-        raw_text = body.get("response", "") if isinstance(body, dict) else ""
-        decoded = json.loads(raw_text) if isinstance(raw_text, str) else {}
+        provider_meta: dict[str, Any] = {}
+        if vision_request is not None:
+            provider_meta = vision_request("game_detection", prompt, images)
+            decoded = provider_meta.get("result", provider_meta)
+        else:
+            try:
+                timeout = int(os.getenv("PLAYFRAME_GAME_DETECTION_TIMEOUT_SECONDS", "120"))
+            except ValueError:
+                timeout = 120
+            timeout = max(10, min(timeout, 180))
+            response = requests.post(
+                endpoint,
+                json={
+                    "model": model,
+                    "prompt": prompt,
+                    "images": images,
+                    "stream": False,
+                    "format": "json",
+                    "options": {"temperature": 0.1, "num_predict": 256, "num_ctx": 8192},
+                },
+                timeout=timeout,
+            )
+            response.raise_for_status()
+            body = response.json()
+            raw_text = body.get("response", "") if isinstance(body, dict) else ""
+            decoded = json.loads(raw_text) if isinstance(raw_text, str) else {}
         if not isinstance(decoded, dict):
             raise ValueError("Visual game detector did not return a JSON object")
         try:
@@ -177,6 +186,9 @@ def detect_game_profile_from_frames(frames: list[Path]) -> dict[str, Any]:
                 "The local vision model did not confidently identify one of the four supported games.",
                 method="visual",
                 visual_confidence=round(confidence, 3),
+                vision_provider="openrouter" if vision_request is not None else "local_ollama",
+                vision_model=provider_meta.get("model") if provider_meta else model,
+                vision_usage=provider_meta.get("usage", {}) if provider_meta else {},
             )
         evidence = decoded.get("visual_evidence", [])
         if not isinstance(evidence, list):
@@ -192,6 +204,9 @@ def detect_game_profile_from_frames(frames: list[Path]) -> dict[str, Any]:
                 method="visual",
                 visual_confidence=round(confidence, 3),
                 visual_evidence=evidence,
+                vision_provider="openrouter" if vision_request is not None else "local_ollama",
+                vision_model=provider_meta.get("model") if provider_meta else model,
+                vision_usage=provider_meta.get("usage", {}) if provider_meta else {},
             )
         return {
             "method": "visual",
@@ -199,14 +214,19 @@ def detect_game_profile_from_frames(frames: list[Path]) -> dict[str, Any]:
             "confidence": round(confidence, 3),
             "matched_signatures": [],
             "visual_evidence": evidence,
-            "reason": "The local vision model identified the supported game from multiple visible HUD and gameplay cues.",
+            "vision_provider": "openrouter" if vision_request is not None else "local_ollama",
+            "vision_model": provider_meta.get("model") if provider_meta else model,
+            "vision_usage": provider_meta.get("usage", {}) if provider_meta else {},
+            "reason": "The selected vision model identified the supported game from multiple visible HUD and gameplay cues.",
         }
-    except (requests.RequestException, ValueError, TypeError, KeyError, OSError) as exc:
+    except Exception as exc:
         detail = str(exc).strip()[:200] or type(exc).__name__
-        logger.warning("Local visual game detection failed: %s: %s", type(exc).__name__, detail)
+        logger.warning("Visual game detection failed: %s: %s", type(exc).__name__, detail)
         return _generic_detection(
-            f"Local visual game detection failed ({type(exc).__name__}: {detail}); generic analysis was selected.",
+            f"Visual game detection failed ({type(exc).__name__}: {detail}); generic analysis was selected.",
             method="visual_unavailable",
+            vision_provider="openrouter" if vision_request is not None else "local_ollama",
+            vision_model=model,
         )
 
 
@@ -215,12 +235,13 @@ def resolve_game_profile(
     ocr_samples: list[dict[str, Any]],
     *,
     frames: list[Path] | None = None,
+    vision_request: Callable[[str, str, list[str]], dict[str, Any]] | None = None,
 ) -> tuple[GameProfile, dict[str, Any]]:
     requested = str(requested_profile or "auto").strip().lower()
     if resolve_profile_id(requested) == "auto":
         detection = detect_game_profile(ocr_samples)
         if detection["resolved_profile"] == "generic" and frames:
-            visual_detection = detect_game_profile_from_frames(frames)
+            visual_detection = detect_game_profile_from_frames(frames, vision_request=vision_request)
             if visual_detection["resolved_profile"] != "generic":
                 detection = visual_detection
             else:
