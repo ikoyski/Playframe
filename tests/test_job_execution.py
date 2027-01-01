@@ -81,6 +81,19 @@ class JobExecutionTests(unittest.TestCase):
         self.assertEqual(raised.exception.status_code, 409)
         self.assertIn("active processing attempt", raised.exception.detail)
 
+    def test_reprocess_is_rejected_while_source_job_is_deleting(self):
+        with main.connect_db() as db:
+            db.execute(
+                "UPDATE jobs SET status='deleting' WHERE id=?",
+                (self.job_id,),
+            )
+
+        with self.assertRaises(HTTPException) as raised:
+            main.reprocess_job(self.job_id)
+
+        self.assertEqual(raised.exception.status_code, 409)
+        self.assertIn("active processing attempt", raised.exception.detail)
+
     def test_initialize_database_migrates_existing_jobs_table(self):
         legacy_path = Path(self.temp_dir.name) / "legacy.db"
         columns = (
