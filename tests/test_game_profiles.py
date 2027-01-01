@@ -157,6 +157,30 @@ class GameProfileTests(unittest.TestCase):
             with self.subTest(expected=expected):
                 self.assertEqual(detect_game_profile(samples)["resolved_profile"], expected)
 
+    def test_codm_auto_detection_recognizes_observed_lobby_faction_and_medal_ocr(self):
+        cases = [
+            [
+                {"text": "TEAM DEATHMATCH CROSSFIRE SPAWN LOCATION"},
+                {"text": "SPECIAL FORCES 40 VS 34 GUERRILLA SQUAD"},
+            ],
+            [
+                {"text": "FRONTLINE CRASH SPAWN LOCATION"},
+                {"text": "ONE SHOT ONE KILL SAVIOR NORMAL KILL MINOR ASSIST"},
+            ],
+        ]
+        for samples in cases:
+            with self.subTest(samples=samples):
+                detection = detect_game_profile(samples)
+                self.assertEqual(detection["resolved_profile"], "codm")
+                self.assertEqual(detection["method"], "auto")
+                self.assertTrue(detection["matched_signatures"])
+
+    def test_codm_auto_detection_does_not_rely_on_generic_fps_or_single_medal_words(self):
+        detection = detect_game_profile([
+            {"text": "FRONTLINE SAVIOR NORMAL KILL"},
+        ])
+        self.assertEqual(detection["resolved_profile"], "generic")
+
     def test_visual_detection_falls_back_to_generic_for_unsupported_or_uncertain_game(self):
         with tempfile.TemporaryDirectory() as temporary:
             frame = Path(temporary) / "frame.jpg"
@@ -206,6 +230,10 @@ class GameProfileTests(unittest.TestCase):
                         "auto", [{"text": "generic gameplay"}], frames=frames
                     )
                     self.assertEqual(post.call_args.kwargs["json"]["options"]["num_ctx"], 8192)
+                    request_payload = post.call_args.kwargs["json"]
+                    self.assertEqual(request_payload["options"]["num_predict"], 384)
+                    self.assertIn("GUERRILLA SQUAD", request_payload["prompt"])
+                    self.assertIn("ONE SHOT ONE KILL", request_payload["prompt"])
         self.assertEqual(profile.profile_id, "codm")
         self.assertEqual(detection["method"], "visual")
         self.assertGreaterEqual(detection["confidence"], 0.90)
