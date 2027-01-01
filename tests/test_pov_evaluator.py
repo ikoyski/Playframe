@@ -222,6 +222,39 @@ class PovEvaluatorTests(unittest.TestCase):
         self.assertEqual(candidates[0]["pov_assessment"]["verdict"], "reject")
         self.assertEqual(candidates[4]["pov_assessment"]["status"], "not_evaluated")
 
+    def test_openrouter_batch_failure_is_reported_as_unavailable_with_detail(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            frames = []
+            for index in range(40):
+                frame = Path(temporary) / f"frame-{index:05d}.jpg"
+                frame.write_bytes(b"jpeg-frame")
+                frames.append(frame)
+
+            candidates = [{
+                "candidate_id": "H001",
+                "title": "Gameplay moment",
+                "confidence": 0.95,
+                "start_seconds": 10.0,
+                "end_seconds": 22.0,
+                "peak_seconds": 16.0,
+            }]
+
+            def vision_request(_operation, _prompt, _images):
+                raise RuntimeError("upstream gateway returned 502")
+
+            summary = evaluate_candidate_pov(
+                candidates,
+                frames,
+                1.0,
+                game_profile="generic",
+                vision_request=vision_request,
+            )
+
+        self.assertEqual(summary["status"], "unavailable")
+        self.assertEqual(summary["evaluated_count"], 0)
+        self.assertIn("upstream gateway returned 502", summary["error"])
+        self.assertEqual(candidates[0]["pov_assessment"]["verdict"], "unverified")
+
     def test_mlbb_support_assist_requires_visible_same_fight_contribution(self):
         common = {
             "classification": "relevant_setup",
