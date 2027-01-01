@@ -61,7 +61,10 @@ def evaluate_openrouter_vision(
     payload = {
         "model": model,
         "input": [{"role": "user", "content": content}],
-        "max_output_tokens": 1800,
+        # This is a structured classification task, not a reasoning task. Disable
+        # reasoning tokens so the response budget is reserved for the required JSON.
+        "reasoning": {"enabled": False},
+        "max_output_tokens": 4096,
         "temperature": 0.1,
         "text": {"format": {"type": "json_object"}},
         "stream": False,
@@ -121,9 +124,28 @@ def evaluate_openrouter_vision(
 
     if not isinstance(response_payload, dict):
         raise OpenRouterVisionError("provider returned an invalid response object")
-    if response_payload.get("status") not in {None, "completed"}:
+    status = response_payload.get("status")
+    if status not in {None, "completed"}:
+        incomplete = response_payload.get("incomplete_details")
+        incomplete_reason = (
+            incomplete.get("reason") if isinstance(incomplete, dict) else None
+        )
+        error = response_payload.get("error")
+        error_message = (
+            error.get("message")[:240]
+            if isinstance(error, dict) and isinstance(error.get("message"), str)
+            else None
+        )
+        error_type = response_payload.get("error_type")
+        details = [f"status={status}"]
+        if incomplete_reason:
+            details.append(f"reason={incomplete_reason}")
+        if error_type:
+            details.append(f"error_type={str(error_type)[:80]}")
+        if error_message:
+            details.append(f"error={error_message}")
         raise OpenRouterVisionError(
-            f"provider response did not complete (status={response_payload.get('status')})"
+            "provider response did not complete (" + ", ".join(details) + ")"
         )
 
     output = response_payload.get("output")
