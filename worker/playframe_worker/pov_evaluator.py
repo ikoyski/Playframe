@@ -498,6 +498,7 @@ def _evaluate_candidate_pov_cloud(
     player_kill_count = player_assist_count = kill_excluded_count = kill_unverified_count = 0
     usage = response_meta.get("usage", {}) if isinstance(response_meta, dict) else {}
     model = response_meta.get("model") if isinstance(response_meta, dict) else None
+    cache_hit = bool(response_meta.get("cached")) if isinstance(response_meta, dict) else False
     for index, candidate in enumerate(candidates, start=1):
         candidate_id = str(candidate.get("candidate_id", ""))
         if candidate_id in selected_ids:
@@ -552,7 +553,9 @@ def _evaluate_candidate_pov_cloud(
         "provider": "openrouter",
         "status": "complete" if unverified == 0 else ("partial" if evaluated else "unavailable"),
         "model": model,
-        "request_count": 1 if grouped else 0,
+        "request_count": 1 if grouped and not cache_hit else 0,
+        "cache_hit": cache_hit,
+        "cached_original_usage": response_meta.get("cached_original_usage", {}) if isinstance(response_meta, dict) else {},
         "usage": usage if isinstance(usage, dict) else {},
         "evaluated_count": evaluated,
         "qualified_count": qualified,
