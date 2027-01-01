@@ -508,6 +508,8 @@ def _evaluate_candidate_pov_cloud(
                     if request_error else "OpenRouter batch response omitted this candidate."
                 )
                 assessment = _unverified_assessment("failed", detail[:280])
+                unverified += 1
+                kill_unverified_count += 1
             else:
                 try:
                     assessment = normalize_pov_assessment(raw, game_profile=game_profile)
@@ -515,6 +517,8 @@ def _evaluate_candidate_pov_cloud(
                     assessment = _unverified_assessment(
                         "failed", f"OpenRouter assessment was invalid ({type(exc).__name__})."
                     )
+                    unverified += 1
+                    kill_unverified_count += 1
                 else:
                     evaluated += 1
                     if assessment["kill_verdict"] == "confirmed_player_kill":
@@ -532,12 +536,6 @@ def _evaluate_candidate_pov_cloud(
                     else:
                         unverified += 1
             candidate["pov_assessment"] = assessment
-            if assessment.get("verdict") != "qualified" and assessment.get("verdict") != "reject":
-                if assessment.get("status") == "failed":
-                    unverified += 1
-                    kill_unverified_count += 1
-                elif assessment.get("kill_verdict") not in {"confirmed_player_kill", "confirmed_player_assist"}:
-                    kill_unverified_count += 1
         else:
             candidate.setdefault(
                 "pov_assessment",
