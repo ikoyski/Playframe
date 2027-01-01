@@ -577,6 +577,42 @@ class CreativeDirectorValidationTests(unittest.TestCase):
         self.assertIn("lengthen each selected cut", correction)
         self.assertEqual(result["plan"]["total_edit_duration_seconds"], 48.0)
 
+    def test_openrouter_retries_once_and_shortens_overlong_runtime(self):
+        long_plan = sample_raw_plan()
+        corrected_plan = sample_raw_plan()
+        corrected_plan["clips"][2]["source_start_seconds"] = 331.0
+
+        payloads = [
+            {
+                "model": "deepseek/example-model",
+                "choices": [{"message": {"content": json.dumps(long_plan)}, "finish_reason": "stop"}],
+            },
+            {
+                "model": "deepseek/example-model",
+                "choices": [{"message": {"content": json.dumps(corrected_plan)}, "finish_reason": "stop"}],
+            },
+        ]
+        captured_messages = []
+
+        def fake_opener(request, timeout):
+            body = json.loads(request.data.decode("utf-8"))
+            captured_messages.append(body["messages"])
+            return FakeResponse(payloads.pop(0))
+
+        result = generate_edit_plan(
+            api_key="test-secret",
+            model="deepseek/example-model",
+            analysis_report=sample_report(),
+            settings={"output_profiles": ["tiktok"], "target_duration": "45"},
+            opener=fake_opener,
+        )
+
+        self.assertEqual(len(captured_messages), 2)
+        correction = captured_messages[1][-1]["content"]
+        self.assertIn("previous total was 48 seconds, which is too long", correction)
+        self.assertIn("shortening selected cuts", correction)
+        self.assertEqual(result["plan"]["total_edit_duration_seconds"], 45.0)
+
     def test_openrouter_retries_once_with_larger_budget_when_response_is_truncated(self):
         payloads = [
             {
