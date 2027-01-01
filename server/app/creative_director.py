@@ -30,6 +30,10 @@ class CreativeDirectorError(RuntimeError):
     """A provider response could not be turned into a safe, grounded edit plan."""
 
 
+class CreativeDirectorRuntimeError(CreativeDirectorError):
+    """The generated clip sequence does not satisfy the requested total runtime."""
+
+
 PLAN_JSON_SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
@@ -427,7 +431,7 @@ def validate_edit_plan(
     total_duration = round(sum(item["duration_seconds"] for item in validated_clips), 2)
     minimum_total = round(target_duration_seconds * 0.8, 2)
     if total_duration < minimum_total or total_duration > target_duration_seconds + 0.5:
-        raise CreativeDirectorError(
+        raise CreativeDirectorRuntimeError(
             f"Planned runtime must be between {minimum_total:g} and {target_duration_seconds:g} seconds"
         )
     return {
@@ -627,6 +631,8 @@ def generate_edit_plan(
 
     minimum_clip_count = min(3, evidence["candidate_count"])
     maximum_clip_count = min(MAX_PLAN_CLIPS, evidence["candidate_count"])
+    minimum_total_runtime = round(target_duration_seconds * 0.8, 2)
+    minimum_average_clip_runtime = round(minimum_total_runtime / minimum_clip_count, 1)
     response_schema = json.loads(json.dumps(PLAN_JSON_SCHEMA))
     response_schema["properties"]["clips"]["minItems"] = minimum_clip_count
     response_schema["properties"]["clips"]["maxItems"] = maximum_clip_count
@@ -674,7 +680,11 @@ def generate_edit_plan(
             "a HUD banner or kill feed as proof of player participation. "
         )
     runtime_guidance = (
-        "The complete sequence must total at least 80 percent of the requested runtime and must never exceed it. "
+        f"The complete sequence MUST total {minimum_total_runtime:g} to {target_duration_seconds:g} seconds. "
+        f"If you select only the minimum {minimum_clip_count} clips, they must average at least "
+        f"{minimum_average_clip_runtime:g} seconds each. Use more eligible candidates when useful, or lengthen "
+        "cuts within their detected source windows (never over 18 seconds), so the total reaches the required "
+        "runtime. The 8–14 second preference is secondary and must never create a runtime shortfall. "
     )
     system_prompt = (
         "You are Playframe, a gameplay short-form creative director. "
@@ -694,7 +704,7 @@ def generate_edit_plan(
         + "each clip must be 4 to 18 seconds. "
         + runtime_guidance
         + f"The requested total runtime is {target_duration_seconds} seconds. "
-        + "Prefer 8 to 14 second cuts, using longer holds only when the supplied window supports a sustained moment. "
+        + "Prefer 8 to 14 second cuts only when the selected clip count still meets the total runtime; otherwise use longer supported cuts up to 18 seconds or select more eligible candidates. "
         + "Arrange selected clips in a compelling sequence, not necessarily source order. "
         + "Write a strong opening hook and readable overlays in a witty, playful gaming-creator voice suited to the selected game profile. Captions should be fresh reactions, not robotic OCR labels. Do not echo OCR labels verbatim as captions unless they are natural in-game terms, and never append words like cue, detected, or event. Use grounded reactions inspired by the supplied evidence without inventing characters, weapons, skills, tactics, dialogue, outcomes, or unseen visuals. Aim for 3–8 words per overlay and vary the framing across clips. Keep each clip rationale to one short sentence, "
         + "pacing and sound-design notes to one short phrase, and avoid repeating information across fields. "
@@ -720,8 +730,10 @@ def generate_edit_plan(
             "Use only supplied candidate IDs and timestamp ranges.",
             f"Return between {minimum_clip_count} and {maximum_clip_count} distinct clips in the clips array.",
             "Use timestamps relative to the original recording.",
-            "Keep the complete sequence within the selected target runtime and at least 80 percent of that runtime. "
+            f"Keep the complete sequence between {minimum_total_runtime:g} and {target_duration_seconds:g} seconds. "
             "Prioritize confirmed POV-player kills, then confirmed assists, then other qualified POV highlights.",
+            "Meet the total runtime by using enough distinct eligible candidates and valid source durations; "
+            "do not let the preferred short cut length create a runtime shortfall.",
             "Keep every individual cut between 4 and 18 seconds; prefer tight 8 to 14 second selections around the evidence peak.",
             "Do not create a clip from scene-change evidence alone if it has no candidate.",
             "Do not state that an OCR label proves an event happened.",
@@ -847,20 +859,32 @@ def generate_edit_plan(
                 not isinstance(clips, list)
                 or not minimum_clip_count <= len(clips) <= maximum_clip_count
             )
-            if attempt != 0 or not count_is_invalid:
+            runtime_is_invalid = isinstance(exc, CreativeDirectorRuntimeError)
+            if attempt != 0 or not (count_is_invalid or runtime_is_invalid):
                 raise
+
+            if runtime_is_invalid:
+                correction = (
+                    "Correct the previous JSON edit plan. Its combined clip runtime failed validation: "
+                    f"{exc}. Return a complete corrected JSON object with a total clip duration between "
+                    f"{minimum_total_runtime:g} and {target_duration_seconds:g} seconds. Use enough distinct "
+                    "eligible candidates to reach that total, and lengthen each selected cut within its "
+                    "candidate's detected source window when needed (each cut must remain between 4 and "
+                    "18 seconds). Do not use the 8–14 second preference when it would leave the sequence "
+                    "below the minimum. Do not invent timestamps or add unsupported gameplay. Preserve the "
+                    "other valid plan details where possible."
+                )
+            else:
+                correction = (
+                    "Correct the previous JSON edit plan. Its clips array violated the required count: "
+                    f"{exc}. Return a complete corrected JSON object with between {minimum_clip_count} "
+                    f"and {maximum_clip_count} distinct clips. Use only the supplied candidate IDs and "
+                    "their source windows. Do not omit the clips array, return an empty array, or exceed "
+                    "the maximum. Preserve the other valid plan details where possible."
+                )
             messages = messages + [
                 {"role": "assistant", "content": content},
-                {
-                    "role": "user",
-                    "content": (
-                        "Correct the previous JSON edit plan. Its clips array violated the required count: "
-                        f"{exc}. Return a complete corrected JSON object with between {minimum_clip_count} "
-                        f"and {maximum_clip_count} distinct clips. Use only the supplied candidate IDs and "
-                        "their source windows. Do not omit the clips array, return an empty array, or exceed "
-                        "the maximum. Preserve the other valid plan details where possible."
-                    ),
-                },
+                {"role": "user", "content": correction},
             ]
 
     if response_payload is None or validated_plan is None:
