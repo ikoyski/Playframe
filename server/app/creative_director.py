@@ -33,6 +33,19 @@ class CreativeDirectorError(RuntimeError):
 class CreativeDirectorRuntimeError(CreativeDirectorError):
     """The generated clip sequence does not satisfy the requested total runtime."""
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        total_duration: float,
+        minimum_total: float,
+        maximum_total: float,
+    ) -> None:
+        super().__init__(message)
+        self.total_duration = total_duration
+        self.minimum_total = minimum_total
+        self.maximum_total = maximum_total
+
 
 PLAN_JSON_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -432,7 +445,10 @@ def validate_edit_plan(
     minimum_total = round(target_duration_seconds * 0.8, 2)
     if total_duration < minimum_total or total_duration > target_duration_seconds + 0.5:
         raise CreativeDirectorRuntimeError(
-            f"Planned runtime must be between {minimum_total:g} and {target_duration_seconds:g} seconds"
+            f"Planned runtime must be between {minimum_total:g} and {target_duration_seconds:g} seconds",
+            total_duration=total_duration,
+            minimum_total=minimum_total,
+            maximum_total=float(target_duration_seconds),
         )
     return {
         "schema_version": PLAN_SCHEMA_VERSION,
@@ -864,15 +880,24 @@ def generate_edit_plan(
                 raise
 
             if runtime_is_invalid:
+                if exc.total_duration < exc.minimum_total:
+                    runtime_adjustment = (
+                        f"The previous total was {exc.total_duration:g} seconds, which is too short. "
+                        "Increase the runtime by lengthening selected cuts within their candidate windows "
+                        "and using additional distinct eligible candidates when available."
+                    )
+                else:
+                    runtime_adjustment = (
+                        f"The previous total was {exc.total_duration:g} seconds, which is too long. "
+                        "Reduce the runtime by shortening selected cuts within their candidate windows."
+                    )
                 correction = (
                     "Correct the previous JSON edit plan. Its combined clip runtime failed validation: "
                     f"{exc}. Return a complete corrected JSON object with a total clip duration between "
-                    f"{minimum_total_runtime:g} and {target_duration_seconds:g} seconds. Use enough distinct "
-                    "eligible candidates to reach that total, and lengthen each selected cut within its "
-                    "candidate's detected source window when needed (each cut must remain between 4 and "
-                    "18 seconds). Do not use the 8–14 second preference when it would leave the sequence "
-                    "below the minimum. Do not invent timestamps or add unsupported gameplay. Preserve the "
-                    "other valid plan details where possible."
+                    f"{minimum_total_runtime:g} and {target_duration_seconds:g} seconds. {runtime_adjustment} "
+                    "Every cut must remain between 4 and 18 seconds. Do not use the 8–14 second preference "
+                    "when it would violate the total runtime. Do not invent timestamps or add unsupported "
+                    "gameplay. Preserve the other valid plan details where possible."
                 )
             else:
                 correction = (
