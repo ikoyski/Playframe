@@ -797,7 +797,10 @@
       $("jobs").innerHTML = jobs.map(job => {
         const status = String(job.status || "queued").toLowerCase();
         const autonomousStatus = String(job.autonomous_status || "").toLowerCase();
-        const pipelineFailed = status === "failed" || autonomousStatus === "failed";
+        const latestRender = Array.isArray(job.renders) ? job.renders[0] : null;
+        const renderFailed = Boolean(latestRender && latestRender.status === "failed");
+        const cleanupFailed = status === "failed" && String(job.message || "").startsWith("Cleanup failed:");
+        const pipelineFailed = status === "failed" || autonomousStatus === "failed" || renderFailed;
         const displayedStatus = pipelineFailed && status !== "failed" ? "failed" : status;
         const report = job.analysis_report || {};
         const candidateTotal = Number(report.candidate_count || (report.candidates || []).length || 0);
@@ -811,15 +814,19 @@
           : status === "analyzed" && autonomousStatus === "failed" ? "planning failed"
           : status === "analyzed" ? "analyzed · " + candidateTotal + " candidates"
           : status;
-        const failureDetail = status === "failed"
-          ? String(job.message || "Processing failed")
-          : autonomousStatus === "failed" ? String(job.autonomous_error || "Autonomous planning failed") : "";
+        const failureDetail = cleanupFailed
+          ? String(job.message || "Cleanup failed")
+          : status === "failed"
+            ? String(job.message || "Processing failed")
+            : autonomousStatus === "failed"
+              ? String(job.autonomous_error || "Autonomous planning failed")
+              : renderFailed ? String(latestRender.error || latestRender.message || "Rendering failed") : "";
         const sourceKey = JSON.stringify([job.source_path, job.source_size, job.source_mtime_ns]);
         const attemptAlreadyActive = pipelineFailed && activeSourceKeys.has(sourceKey);
         const jobActions = pipelineFailed && !attemptAlreadyActive
           ? '<div class="source-actions">' +
-            '<button class="archive-button" type="button" data-reprocess-job="' + esc(job.id) +
-            '" title="Queue a fresh processing attempt from the original recording">Reprocess ↻</button>' +
+            (cleanupFailed ? '' : '<button class="archive-button" type="button" data-reprocess-job="' + esc(job.id) +
+              '" title="Queue a fresh processing attempt from the original recording">Reprocess ↻</button>') +
             '<button class="archive-button delete-job-button" type="button" data-delete-job="' + esc(job.id) +
             '" title="Delete this failed job, its raw source and its temporary files">Delete</button></div>'
           : attemptAlreadyActive ? '<span class="source-sub">A new attempt is queued or running; deletion is disabled to protect it</span>' : "";
