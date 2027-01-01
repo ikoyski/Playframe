@@ -1,117 +1,132 @@
 # Playframe architecture
 
-## Goals
+## System boundaries
 
-Playframe is an autonomous gameplay-to-short-video production system. The user drops original recordings into a shared folder; the system discovers stable files, creates jobs, analyses gameplay, chooses highlights and an editing treatment, renders vertical exports on a dedicated worker, and stores the deliverables back on shared storage.
+Playframe separates orchestration from media execution. The server owns job state and decisions; the worker owns local media processing and the shared output mount.
 
-The system is independent of Jarvis-Command. Jarvis is an optional notification receiver only.
+| Component | Runs on | Owns |
+|---|---|---|
+| Studio server | Self-hosted Linux host | FastAPI app, authenticated dashboard, SQLite database, settings, job/worker registry, autonomous state, render/publish queues, preview cache and notification outbox |
+| Worker | Separate WSL2 laptop or Linux host | Raw-folder scan, local SSD staging, FFmpeg/FFprobe, Tesseract, Ollama calls, source previews, final rendering and YouTube transfer |
+| Shared storage | Operator-managed SMB/NAS | Raw recordings, music library and verified exports |
+| Ollama | Existing worker host service | Local MiniCPM-V POV/game detection and GLM-OCR enrichment |
+| OpenRouter | Remote provider, called from server | Stage 5 Creative Direction; optionally Stage 3 Cloud vision |
+| Jarvis Command | Optional external receiver | Completion/failure notifications |
+| Public website | Static Pages directory and Caddy | Marketing, privacy and terms pages; no Studio API or media access |
 
-## Physical layout
+The worker initiates the network connections to Studio. The server does not SSH into the worker or require an inbound laptop port. The public website is not part of the Studio Docker Compose project.
 
-- **Control plane — placement unassigned:** the FastAPI dashboard/API, SQLite, settings, job queue, worker registry and webhook outbox are packaged as the Studio service. The previous CT110 target has been retired; the current homelab plan does not assign this service to util-pve or CT102. A deployment location must be explicitly selected and documented before the server is started or migrated.
-- **Media repository — shared storage:** an SMB share containing the `gameplay-channel` folders. Its server name, share path and mount point are deployment-specific and belong in private configuration.
-- **Rendering worker — Ryzen laptop:** Watches the mounted SMB raw folder, uses its own SSD for scratch/intermediate media, and performs CPU/GPU media processing.
-- **AI provider — OpenRouter (optional):** Supplies a structured creative plan from compact candidate IDs, timestamps, confidence and evidence labels. Source media, frames and audio remain on the laptop and are not uploaded in the creative-plan workflow.
-- **Notification receiver — Jarvis (optional):** Receives an outbound event after outputs have been validated.
+## Storage boundaries
 
-## Media paths
+The worker sees the shared media folders through host mounts:
 
-The initial folder contract is:
+| Container path | Access | Purpose |
+|---|---|---|
+| `/media/raw` | Read-only | Intake and original recordings |
+| `/media/raw-delete` | Read-write, separate mount | Only the explicit, operator-requested Delete operation for an eligible failed job |
+| `/media/music` | Read-only | Audio source files and rights sidecars |
+| `/scratch` | Read-write, local SSD | Staged recordings, temporary frames, music previews and render intermediates |
+| `/media/output` | Read-write | Staged and verified master exports |
 
-```text
-gameplay-channel/
-  raw/          # Original recordings; Playframe never modifies or deletes these
-  processing/   # Optional shared job manifests / operator visibility
-  output/       # Final TikTok and YouTube Shorts exports
-  thumbnails/   # Final preview images
-  failed/       # Optional copies of failed deliverables; originals remain in raw
-  archive/      # Optional user-managed archive
-```
+The server does not mount the raw, music or output shares. The server's named volume `playframe_data` stores SQLite and application-managed preview/cache data. Preserve it across container updates.
 
-The laptop mounts the share and exposes the raw and output locations to its worker. It copies each source to a local SSD scratch directory before frame extraction or rendering. Scratch files are disposable and are only removed after successful output upload and verification. Keep actual UNC paths, mountpoints and host filesystem paths out of public docs; store them in the selected deployment's private configuration.
+Raw footage is not modified during normal intake, analysis, preview or rendering. An operator may explicitly delete an eligible failed job from Studio. That action queues a worker cleanup; the worker checks the registered source size and modification time before unlinking that exact source and its job-owned temporary files. If the source identity changed, deletion is refused.
 
-## Processing lifecycle
+## End-to-end lifecycle
 
-1. Worker scans raw recursively and ignores partial/unsupported files.
-2. File must keep the same size and modification time for the configured stability window.
-3. Worker verifies media readability using FFprobe.
-4. Worker registers a job with the control plane. Source path is relative to the configured raw root; no arbitrary host path is accepted by the API.
-5. The control plane deduplicates by source path, size and modification timestamp.
-6. A recently heartbeating worker claims the oldest queued job. The control plane assigns an expiring lease and increments the attempt count.
-7. Worker checks local scratch capacity, verifies the raw source still matches the registered size and modification timestamp, then copies it to a job-specific scratch directory.
-8. Worker hashes the source stream and independently hashes the staged copy. It reports `staged` only after byte count and SHA-256 match. Progress updates renew the lease; expired leases return abandoned staging jobs to the queue.
-9. Analysis extracts sparse frames, FFmpeg scene-change timestamps, audio activity peaks and sampled UI text with Tesseract OCR. The modular profile registry conservatively identifies a title from visible branding when possible, otherwise uses Generic or the explicitly selected default profile. The selected profile extracts timestamped event vocabulary and supplies bounded creative guidance. Heuristic candidates combine profile events with audio and nearby scene evidence and are stored as structured JSON in SQLite. The worker then runs two local Ollama tasks concurrently: GLM-OCR enriches the peak-near candidate frame with recognized UI text, while MiniCPM-V inspects up to five chronological frames from the recorded POV and marks unrelated global events or ambiguous results conservatively. GLM-OCR text does not override the POV verdict or qualify a candidate. Autonomous planning is restricted to POV-qualified candidates; assisted mode retains unverified candidates for human source review. See [pov-intelligence.md](pov-intelligence.md) and [local-models.md](local-models.md) for the processing and laptop-model contracts.
+### 1. Intake and source verification
 
-**Highlight regeneration:** An operator may explicitly regenerate highlights for an analyzed recording. The control plane returns the job to the staged queue for the same worker that owns the verified local SSD copy, clears the old candidate analysis and invalidates its draft, previews and approval, then reruns local analysis without recopying or re-uploading the source. Completed exports remain untouched.
+1. The worker recursively scans its configured raw directory for supported video files.
+2. A file must remain unchanged for `PLAYFRAME_STABILITY_SECONDS` (default 45 seconds).
+3. FFprobe verifies that the file contains a readable video stream and valid duration.
+4. The worker registers a relative path, size and modification time with Studio.
+5. Studio derives an idempotent source fingerprint from path, size and modification time. Repeated scans of the same unchanged source do not create duplicate jobs.
 
-10. When an operator explicitly requests a plan from the dashboard, the control plane sends compact candidate metadata to OpenRouter. The request excludes video, sampled frames, images and audio. OpenRouter returns a strict JSON edit-plan draft; the control plane validates candidate IDs and every source cut range against the original analysis before saving the plan and provider usage metadata in SQLite.
-11. The operator chooses a 45- or 60-second target. The Creative Director proposes a sequence with 4–18-second cuts, validates every cut against its source candidate window, and constrains total planned runtime to 80–100% of the selected target.
-12. For each proposed cut, the control plane queues a preview request. The laptop worker claims it using its existing authenticated outbound connection, reads only the verified local SSD staging copy, and uses FFmpeg to create a low-resolution review proxy with its longest edge capped at 640 pixels, preserving source orientation. The proxy is uploaded to the control plane (16 MiB maximum); the raw source and full staged recording are never exposed through a browser endpoint.
-13. The dashboard serves each proxy through the authenticated application session. The operator must review every cut and acknowledge each one. Approval is rejected by the API until all proposed cuts have a ready preview and every candidate ID is explicitly acknowledged. A rejected plan must be regenerated before it can be approved.
-14. Review state is persisted separately from the AI plan. Regenerating a plan resets approval and marks older preview requests stale, preventing approval against previews from a different edit.
-**Caption editing:** Caption overlays are operator-editable per clip. Saving a caption creates a new plan version and resets approval, but preserves ready source previews and source-cut acknowledgements because the reviewed time ranges did not change. An empty caption suppresses that clip's caption overlay.
+### 2. Staging and lease ownership
 
-15. Approval is a human review record only. It does not itself queue a render. Final rendering has a separate server-wide feature gate, `PLAYFRAME_RENDERING_ENABLED`, which defaults to `false`; the API rejects render queue requests and workers cannot claim renders while it is off.
-16. When an operator deliberately enables the server gate and queues a render, the control plane revalidates the exact current approved plan, saved reviewer acknowledgements, ready previews, target runtime, candidate IDs and source timecodes. It snapshots the plan and approval timestamp in a durable render request tied to that plan version.
-17. The same laptop worker that owns the verified staged source claims the render through its outbound bearer-authenticated connection. The worker rechecks the job-scoped scratch path, file size and SHA-256 before invoking FFmpeg. A plan regeneration, rejection, approval timestamp change or expired worker lease prevents a stale render from being finalized.
-18. The renderer creates a single vertical 9:16 H.264 MP4 master using the approved cuts in plan order. The full gameplay frame is fitted over a blurred background rather than cropped, preserving the HUD. A strict enum in each cut selects clean/punch/cinematic grading and cut/crossfade/flash/wipe/dip-to-black transition behavior; the free-form transition note is display-only. Caption text is written to local text files and rendered through a fixed DejaVu font, never interpolated into FFmpeg filter syntax. A short opening title and a sanitized closing-card suggestion are overlaid in portrait-safe regions. CPU x264 is the fallback; NVENC is attempted only when the worker reports support. The output is probed for codec, dimensions, audio stream and duration.
-19. The worker copies the export to a temporary directory on the shared output mount, verifies its byte count and SHA-256, reports its manifest to the authenticated control plane, then atomically promotes it to `output/<job_id>/<render_id>/`. Only after the promotion and final plan/approval checks does the server mark the render complete. The original raw recording is never modified.
-20. The renderer preserves and normalizes original game audio, applies short segment fades, and crossfades audio at video transitions. When music is enabled and eligible assets are available, the Creative Director selects one to three segments from the worker-local music library. The worker revalidates each file and its rights metadata, mixes the selected tracks with gameplay audio, and ducks game audio when configured. No tracks are downloaded from third parties and no synthetic sound effects are generated. Thumbnail generation and platform-specific transcodes remain future work. The output remains one master MP4 with the selected platform targets recorded in its manifest.
-21. The control plane emits a durable completion notification event; Jarvis delivery is optional, independently configured and retryable.
+1. Studio queues the job and makes it claimable by a recently heartbeating worker.
+2. The worker checks the source path is inside the raw root, confirms source identity and checks local scratch capacity.
+3. The worker copies the file to a job-specific scratch path, calculates SHA-256 while copying, then independently hashes the staged copy.
+4. Studio receives `staged` only after path, size and SHA-256 checks pass.
+5. The same worker must own the local staged copy for later analysis, preview and render work. Staging and analysis use expiring leases; an abandoned analysis job returns to `staged` for that same worker.
 
-The current implementation covers steps 1–21, with the final-render server gate off by default. A `staged` job means only that a verified source copy exists on local scratch. An `analyzed` job has a heuristic candidate report. A creative plan remains untrusted until all source previews are ready and an operator approves the exact plan. A completed render means the shared output copy was checksum-verified by the worker and its manifest accepted by the control plane; it does not mean the video was published.
+The default job lease is 900 seconds; the default render lease is 1800 seconds. Both are configurable within server-enforced bounds. Progress updates renew active leases.
+
+### 3. Candidate discovery and Stage 3
+
+The worker probes media, samples frames at a normal interval of about three seconds (bounded by 360 frames), runs Tesseract OCR, detects FFmpeg scene changes and measures one-second audio activity. OCR event cues and audio peaks create candidate anchors; nearby scene-change timestamps add context. Scene changes alone do not create candidates. Candidate windows are heuristic suggestions, not calibrated highlight probabilities.
+
+Game identity is resolved from OCR signatures first, with visual fallback through the selected Stage 3 provider when OCR is inconclusive. The selected profile supplies event patterns and game-specific creative guidance.
+
+The worker then runs these model tasks sequentially:
+
+1. **GLM-OCR enrichment:** reads one peak-near frame for selected candidates already found by Tesseract/audio. It adds supplemental OCR text; it does not create candidates or qualify footage.
+2. **Stage 3 POV vision:** evaluates candidate-frame groups and records classification, deterministic score, verdict, visible evidence and separate kill/assist attribution.
+
+Local and Cloud Stage 3 use the same qualification rules. Local uses the worker's Ollama model; Cloud sends selected JPEG frames through the authenticated server proxy to OpenRouter. Full source MP4s are never uploaded to either vision path.
+
+### 4. Creative direction and production modes
+
+Stage 5 always runs on the server through OpenRouter. It receives compact candidate metadata, timestamps, game-profile context, short OCR labels and POV assessment summaries. It does not receive images, raw video or audio.
+
+The target duration is 45 or 60 seconds. Individual clips must be 4–18 seconds; total edit duration must be at least 80% and no more than 100% plus 0.5 seconds of the target. Plans must use real candidate IDs and source ranges, preserve outcome-priority rules and pass deterministic server validation. A runtime-invalid response receives one corrective retry. A retry cannot weaken POV qualification or invent source timecodes.
+
+**Assisted mode** is the code default:
+- A user requests a creative plan after analysis.
+- The user reviews low-resolution source-cut previews generated by the worker.
+- Each proposed cut must be acknowledged before the user can approve the plan.
+- Approval records review but does not itself queue a render.
+- The user explicitly requests rendering, subject to the server render gate.
+
+**Autonomous mode** is an optional Studio setting:
+- The worker calls the autonomous-advance endpoint after processing.
+- Stage 5 generates a plan; the server requires every selected clip to be POV-qualified and checks the plan, candidate ranges, runtime and music eligibility.
+- A machine-approval decision is recorded separately from human review.
+- If `PLAYFRAME_RENDERING_ENABLED=false`, the approved job waits behind the render safety lock. If the gate is enabled, the approved plan may be queued automatically.
+
+### 5. Render and export verification
+
+The worker claims a render only when `/media/output` is a real, writable mount. It revalidates the staged path, source size and SHA-256, then builds a single 9:16 H.264 master MP4.
+
+The renderer:
+- Fits the complete gameplay frame over a blurred background rather than cropping the HUD.
+- Uses approved clean/punch/cinematic visual presets and whitelisted cut/crossfade/flash/wipe/dip-to-black transitions.
+- Adds opening/title text, clip captions and a sanitized closing card.
+- Normalizes and fades original gameplay audio, with audio crossfades at visual transitions.
+- Mixes approved music selections when present, with optional game-audio ducking.
+- Uses NVENC when available; otherwise it falls back to CPU x264.
+
+The worker first writes to a render-specific temporary directory under the shared output mount. It verifies the final copy's byte count and SHA-256, reports a manifest to Studio and promotes the file to a job/render-specific folder. Studio marks the render complete only after the manifest and current plan/approval checks pass.
+
+A completed render means a verified master export exists. It does not mean a platform upload succeeded.
+
+### 6. Publishing and notifications
+
+Publishing has a separate lifecycle. YouTube Shorts supports OAuth connection, encrypted refresh-token and resumable-session storage, worker-claimed resumable upload, processing-status polling, manual Archive upload and optional automatic upload after verified export. New uploads default to Private. A failed upload does not invalidate the verified export.
+
+TikTok draft delivery is not implemented. Jarvis notifications are optional; Playframe writes notification events to a SQLite outbox and retries delivery independently from rendering.
 
 ## Game profiles
 
-Game profiles are pluggable evidence providers, not separate pipelines. The shared analyzer samples and reads OCR once; the selected profile contributes identity signatures, event vocabulary and creative guidance.
+Built-in profiles are MLBB, CODM, World War Z, Left 4 Dead 2 and Generic. Each profile supplies identification signatures, OCR event vocabulary, highlight priorities, caption guidance and hashtag direction. Profile choice does not alter the shared pipeline.
 
-Built-in profiles and initial priorities:
-- **Mobile Legends: Bang Bang (mlbb):** Maniac/Savage announcements, multi-kills, shutdowns, team fights, objectives and match results.
-- **Call of Duty: Mobile (codm):** headshots, multi-kills, kill streaks, objective cues, clutch plays, MVP and match results.
-- **World War Z (world_war_z):** swarm/horde cues, special-infected references, breaches, defense, rescues and extraction.
-- **Left 4 Dead 2 (left_4_dead_2):** special-infected names, incapacitations, revives, rescues, safe-room pushes and co-op recoveries.
-- **Generic (generic):** common mission/round results and non-game-specific activity evidence for other or unidentified titles.
+Auto-identification uses OCR first and selected-provider visual fallback second. It requires distinctive evidence; unsupported or uncertain titles use Generic unless a specific default profile was selected in Studio for new recordings. The job's saved profile is retained when that recording is reprocessed.
 
-Auto-identification is conservative and currently relies on explicit game branding or title abbreviations visible in sampled OCR. The Studio default-game-profile setting can select a fixed profile for new recordings when the title is not visible. If no supported identity is recognized and no manual default is configured, Generic is selected. A profile's OCR event phrases are timestamped evidence, not proof of a gameplay event. Candidate confidence remains heuristic and source-cut review/validation is unchanged.
+## Trust and data flow
 
-See [game-profiles.md](game-profiles.md) for package layout, selection semantics, profile extension and test requirements.
+| Operation | Data sent outside the worker |
+|---|---|
+| Job registration and progress | Relative source identity, file size/time, hashes, progress and structured analysis report |
+| Local Stage 3 | No sampled frame leaves the worker for vision inference |
+| Cloud Stage 3 | Selected compressed JPEG frames only, through the authenticated server to OpenRouter |
+| Stage 5 | Compact candidate metadata and assessment/evidence summaries only |
+| Source-cut review | Short, low-resolution MP4 proxies uploaded to Studio for authenticated review |
+| Music catalog | Metadata and short MP3 preview files; full music sources stay on shared storage |
+| YouTube publishing | Verified master MP4 sent to YouTube from the worker using the upload task's short-lived access token |
+| Jarvis event | Small event/status metadata; no video contents |
 
-## Publishing lifecycle
+The Stage 3 Cloud vision cache stores structured model output and usage metadata for 30 days, capped at 2,000 entries. It does not store screenshots. See [Stage 3 providers](stage3-vision-providers.md), [POV intelligence](pov-intelligence.md) and [Security](security.md).
 
-Publishing is a separate state machine from rendering. A completed render remains a verified export even if a platform upload is queued, delayed, or failed.
+## Defaults are not live configuration
 
-YouTube Shorts currently supports one connected channel, encrypted refresh-token storage in the server database, worker-claimed resumable uploads, persisted encrypted upload-session URLs, and processing-status polling. The worker checks the shared-output file size and SHA-256 against the verified render manifest before transfer. The server refreshes the OAuth token and gives only a short-lived access token to the worker for the claimed task. Manual Archive uploads and optional automatic uploads after finalization are supported; new uploads default to private visibility.
-
-TikTok draft delivery is not active yet. It requires Content Posting API app approval and the video.upload scope, and the current TikTok sharing guidelines prohibit product branding/watermarks in uploaded content. Because the current master includes a PLAYFRAME watermark, TikTok needs a separate clean export variant before draft upload is enabled. An uploaded TikTok draft is completed and posted by the creator in TikTok; it is not an automatic public post.
-
-See [publishing setup](publishing.md) for the required Google OAuth configuration and TikTok prerequisites.
-
-## Resource policy
-
-- One active render per laptop by default.
-- Playframe does not deploy or manage a local LLM service. When POV assessment is enabled, the worker calls an already-running local Ollama vision model; if it is not configured or unavailable, candidates remain unverified and autonomous planning cannot use them. Do not start, stop, unload or reconfigure the user's existing Ollama service.
-- OpenRouter creative-plan requests contain candidate metadata and short OCR labels only, not entire raw recordings, frames, images or audio. The control plane validates every proposed clip against the saved candidate window and target runtime before persistence.
-- Source-cut previews are rendered on the laptop from its local staged copy, then uploaded as low-resolution proxies. Preview files are served only through the authenticated dashboard; raw footage is never proxied or exposed by the control plane.
-- Preview uploads require the worker bearer token, a live worker lease, the current plan version and an MP4 payload no larger than 16 MiB.
-- Final render queueing is a separate server-side feature flag and is disabled by default. Approval alone never starts work.
-- Only the worker currently owning the verified local staged source can claim the render. Before encoding it rehashes the source; before finalization the server checks the exact plan version and approval timestamp again.
-- The worker requires the shared `gameplay-channel/output` mount to be available and writable at `/media/output`. It will not claim a render if this bind mount is absent, avoiding accidental writes to ephemeral container storage.
-- Render outputs are staged on shared storage, checksum-compared after copying, and promoted into a job/render-specific directory before the server marks completion.
-- Check scratch free space before copying.
-- Prefer NVENC when the installed FFmpeg build and NVIDIA driver expose it; fall back to CPU encoding.
-- Worker reports capabilities (OS, FFmpeg, FFprobe, NVENC availability, free scratch space and output-mount state) to the control plane.
-- If the worker is offline, raw footage remains untouched and queued work waits.
-
-## Security and reliability
-
-- Worker-to-control-plane calls use a bearer token; never log or return it.
-- When a Studio target is selected, bind the control-plane container to host loopback and expose it only through that guest's approved HTTPS reverse proxy. No target guest is currently assigned in the homelab plan. The browser dashboard uses a shared-password session gate; see [Dashboard security](security.md).
-- Keep OpenRouter and Jarvis secrets in environment variables or a secret manager, never in SQLite or browser-visible settings.
-- Worker registration and job submission are idempotent.
-- Job claims are serialized in SQLite; each active staging job is owned by one worker and protected by an expiring lease.
-- Progress updates renew leases and refresh worker presence. Expired staging leases return to the intake queue; expired analysis leases return to staged on the same worker, because scratch files are machine-local.
-- Worker source paths are resolved beneath the configured raw root; symlinks escaping that root are rejected.
-- Browser preview, approval and render-queue APIs use the dashboard's authenticated session; worker preview and render claim/update APIs require the independent worker bearer token.
-- Preview and render workers validate job-scoped scratch paths, cut durations and source file size before invoking FFmpeg. Final renders also require SHA-256 equality with the staged-source record.
-- Output manifests are constrained to the matching job/render directory and validated for size, checksum format, H.264 codec, approved dimensions, duration and selected platform list.
-- Never delete source recordings automatically.
+Code defaults include Local Stage 3, Assisted production, a 60-second target, 1080 × 1920, music enabled, YouTube auto-upload disabled, Private YouTube visibility and a disabled render gate. The database settings and private server/worker environment files determine the live behavior of an installation.
