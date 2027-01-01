@@ -91,6 +91,7 @@ WORKER_ONLY_ENDPOINTS = {
     ("POST", "/api/workers/heartbeat"),
     ("POST", "/api/jobs"),
     ("POST", "/api/jobs/claim"),
+    ("POST", "/api/deletions/claim"),
     ("POST", "/api/worker/vision"),
     ("POST", "/api/previews/claim"),
     ("POST", "/api/renders/claim"),
@@ -147,7 +148,15 @@ async def application_auth_middleware(request: Request, call_next):
         and re.fullmatch(r"[0-9a-f]{32}", path_parts[2]) is not None
         and path_parts[3] in {"progress", "session", "uploaded", "status", "fail"}
     )
-    if (method, path) in WORKER_ONLY_ENDPOINTS or is_worker_progress or is_worker_preview_update or is_worker_render_update or is_worker_music_preview_upload or is_worker_publish_update:
+    is_worker_deletion_update = (
+        method == "POST"
+        and len(path_parts) == 4
+        and path_parts[0] == "api"
+        and path_parts[1] == "deletions"
+        and re.fullmatch(r"[0-9a-f]{32}", path_parts[2]) is not None
+        and path_parts[3] in {"complete", "fail"}
+    )
+    if (method, path) in WORKER_ONLY_ENDPOINTS or is_worker_progress or is_worker_preview_update or is_worker_render_update or is_worker_music_preview_upload or is_worker_publish_update or is_worker_deletion_update:
         return await call_next(request)
     if (method, path) == ("GET", "/api/health"):
         return await call_next(request)
@@ -252,6 +261,25 @@ def initialize_database() -> None:
                 staged_path TEXT,
                 source_sha256 TEXT
             );
+
+            CREATE TABLE IF NOT EXISTS job_deletion_requests (
+                id TEXT PRIMARY KEY,
+                job_id TEXT NOT NULL UNIQUE,
+                source_path TEXT NOT NULL,
+                source_size INTEGER NOT NULL,
+                source_mtime_ns INTEGER NOT NULL,
+                preview_ids_json TEXT NOT NULL DEFAULT '[]',
+                render_ids_json TEXT NOT NULL DEFAULT '[]',
+                status TEXT NOT NULL DEFAULT 'queued',
+                claimed_by TEXT,
+                lease_expires_at TEXT,
+                error TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_job_deletions_queue
+                ON job_deletion_requests(status, lease_expires_at, created_at);
 
             CREATE TABLE IF NOT EXISTS workers (
                 id TEXT PRIMARY KEY,
@@ -760,6 +788,15 @@ class JobClaimRequest(BaseModel):
     worker_id: str = Field(min_length=1, max_length=128)
 
 
+class WorkerDeletionClaimRequest(BaseModel):
+    worker_id: str = Field(min_length=1, max_length=128)
+
+
+class WorkerDeletionUpdate(BaseModel):
+    worker_id: str = Field(min_length=1, max_length=128)
+    error: str | None = Field(default=None, max_length=500)
+
+
 class WorkerVisionRequest(BaseModel):
     job_id: str = Field(pattern=r"^[0-9a-f]{24}$")
     worker_id: str = Field(min_length=1, max_length=128)
@@ -1084,6 +1121,58 @@ def claim_next_job(worker_id: str) -> dict[str, Any] | None:
         )
         claimed = db.execute("SELECT * FROM jobs WHERE id = ?", (staged["id"],)).fetchone()
         return serialize_job(claimed)
+
+
+def claim_next_deletion(worker_id: str) -> dict[str, Any] | None:
+    """Lease one explicitly requested job cleanup to its owning worker."""
+    now_dt = datetime.now(timezone.utc)
+    now = now_dt.isoformat()
+    stale_before = (now_dt - timedelta(seconds=90)).isoformat()
+    lease_expires = (now_dt + timedelta(seconds=JOB_LEASE_SECONDS)).isoformat()
+
+    with connect_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        worker = db.execute(
+            "SELECT status, last_seen FROM workers WHERE id=?", (worker_id,)
+        ).fetchone()
+        if not worker or worker["status"] != "online" or worker["last_seen"] < stale_before:
+            raise HTTPException(status_code=409, detail="Worker must send a recent heartbeat before claiming deletions")
+
+        row = db.execute(
+            """
+            SELECT * FROM job_deletion_requests
+             WHERE status='queued'
+                OR (status='claimed' AND lease_expires_at IS NOT NULL AND lease_expires_at<=?)
+             ORDER BY created_at ASC, id ASC LIMIT 1
+            """,
+            (now,),
+        ).fetchone()
+        if row is None:
+            return None
+
+        changed = db.execute(
+            """
+            UPDATE job_deletion_requests
+               SET status='claimed', claimed_by=?, lease_expires_at=?, error=NULL, updated_at=?
+             WHERE id=? AND (
+                   status='queued'
+                   OR (status='claimed' AND lease_expires_at IS NOT NULL AND lease_expires_at<=?)
+             )
+            """,
+            (worker_id, lease_expires, now, row["id"], now),
+        )
+        if changed.rowcount != 1:
+            return None
+
+        return {
+            "id": row["id"],
+            "job_id": row["job_id"],
+            "source_path": row["source_path"],
+            "source_size": row["source_size"],
+            "source_mtime_ns": row["source_mtime_ns"],
+            "preview_ids": json.loads(row["preview_ids_json"] or "[]"),
+            "render_ids": json.loads(row["render_ids_json"] or "[]"),
+        }
 
 
 def update_job_progress(job_id: str, payload: JobProgressUpdate) -> dict[str, Any]:
@@ -1778,6 +1867,140 @@ def list_jobs(limit: int = 50) -> dict[str, Any]:
         return {"jobs": [serialize_job(row) for row in rows]}
 
 
+@app.delete("/api/jobs/{job_id}")
+def delete_failed_job(job_id: str) -> dict[str, Any]:
+    """Queue complete cleanup of one failed job, including its original raw file.
+
+    The worker validates the raw file identity before unlinking it. Database
+    records are removed only after raw, scratch, preview and failed-render
+    staging cleanup has completed successfully.
+    """
+    if not re.fullmatch(r"[0-9a-f]{24}", job_id):
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    now = utc_now()
+    with connect_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        job = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if not job:
+            raise HTTPException(status_code=404, detail="Job not found")
+        failed_render = db.execute(
+            "SELECT id FROM render_requests WHERE job_id=? AND status='failed' LIMIT 1",
+            (job_id,),
+        ).fetchone()
+        if job["status"] != "deleting" and not (
+            job["status"] == "failed"
+            or job["autonomous_status"] == "failed"
+            or failed_render
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="Only jobs with failed processing, autonomous planning, or rendering can be deleted",
+            )
+
+        active_statuses = ("queued", "staging", "staged", "analyzing", "deleting")
+        placeholders = ",".join("?" for _ in active_statuses)
+        active_attempt = db.execute(
+            f"""
+            SELECT id FROM jobs
+             WHERE id!=? AND source_path=? AND source_size=? AND source_mtime_ns=?
+               AND status IN ({placeholders})
+             LIMIT 1
+            """,
+            (job_id, job["source_path"], job["source_size"], job["source_mtime_ns"], *active_statuses),
+        ).fetchone()
+        if active_attempt:
+            raise HTTPException(
+                status_code=409,
+                detail="Another processing attempt for this recording is active; delete is blocked to protect its source.",
+            )
+
+        active_render = db.execute(
+            "SELECT id FROM render_requests WHERE job_id=? AND status IN ('queued','rendering','publishing') LIMIT 1",
+            (job_id,),
+        ).fetchone()
+        if active_render:
+            raise HTTPException(status_code=409, detail="Wait for the active render to finish before deleting this recording")
+
+        active_publish = db.execute(
+            "SELECT id FROM publish_requests WHERE job_id=? AND status IN ('queued','uploading','processing') LIMIT 1",
+            (job_id,),
+        ).fetchone()
+        if active_publish:
+            raise HTTPException(status_code=409, detail="Wait for the active publishing task to finish before deleting this recording")
+
+        completed_render = db.execute(
+            "SELECT id FROM render_requests WHERE job_id=? AND status='completed' LIMIT 1",
+            (job_id,),
+        ).fetchone()
+        published_video = db.execute(
+            "SELECT id FROM publish_requests WHERE job_id=? AND provider_video_id IS NOT NULL LIMIT 1",
+            (job_id,),
+        ).fetchone()
+        if completed_render or published_video:
+            raise HTTPException(
+                status_code=409,
+                detail="This recording has a verified export or a published video. Delete is blocked to protect completed deliverables.",
+            )
+
+        preview_ids = [
+            row["id"] for row in db.execute(
+                "SELECT id FROM preview_requests WHERE job_id=?", (job_id,)
+            ).fetchall()
+        ]
+        render_ids = [
+            row["id"] for row in db.execute(
+                "SELECT id FROM render_requests WHERE job_id=?", (job_id,)
+            ).fetchall()
+        ]
+
+        existing = db.execute(
+            "SELECT * FROM job_deletion_requests WHERE job_id=?", (job_id,)
+        ).fetchone()
+        if existing and existing["status"] == "claimed" and existing["lease_expires_at"] and existing["lease_expires_at"] > now:
+            raise HTTPException(status_code=409, detail="Cleanup is already running for this recording")
+
+        deletion_id = existing["id"] if existing else uuid.uuid4().hex
+        if existing:
+            db.execute(
+                """
+                UPDATE job_deletion_requests
+                   SET status='queued', claimed_by=NULL, lease_expires_at=NULL,
+                       error=NULL, preview_ids_json=?, render_ids_json=?, updated_at=?
+                 WHERE id=?
+                """,
+                (json.dumps(preview_ids), json.dumps(render_ids), now, deletion_id),
+            )
+        else:
+            db.execute(
+                """
+                INSERT INTO job_deletion_requests(
+                    id, job_id, source_path, source_size, source_mtime_ns,
+                    preview_ids_json, render_ids_json, status, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)
+                """,
+                (
+                    deletion_id, job_id, job["source_path"], job["source_size"],
+                    job["source_mtime_ns"], json.dumps(preview_ids),
+                    json.dumps(render_ids), now, now,
+                ),
+            )
+
+        db.execute(
+            """
+            UPDATE jobs
+               SET status='deleting', progress=0,
+                   message='Cleanup queued; waiting for the worker to remove the raw source and temporary files',
+                   claimed_by=NULL, lease_expires_at=NULL,
+                   autonomous_claimed_by=NULL, autonomous_lease_expires_at=NULL,
+                   updated_at=?
+             WHERE id=?
+            """,
+            (now, job_id),
+        )
+        return {"deletion": {"id": deletion_id, "status": "queued"}, "job_id": job_id}
+
+
 @app.post("/api/jobs/{job_id}/reprocess")
 def reprocess_job(job_id: str) -> dict[str, Any]:
     """Create a fresh processing run while retaining the original job and its exports.
@@ -1795,7 +2018,7 @@ def reprocess_job(job_id: str) -> dict[str, Any]:
             """
             SELECT id FROM jobs
              WHERE source_path=? AND source_size=? AND source_mtime_ns=?
-               AND status IN ('queued','staging','staged','analyzing')
+               AND status IN ('queued','staging','staged','analyzing','deleting')
              LIMIT 1
             """,
             (source["source_path"], source["source_size"], source["source_mtime_ns"]),
@@ -3952,6 +4175,90 @@ def claim_job(payload: JobClaimRequest) -> dict[str, Any]:
             settings = read_settings(db)
         job["stage3_vision_provider"] = settings.get("stage3_vision_provider", "local")
     return {"job": job}
+
+
+@app.post("/api/deletions/claim", dependencies=[Depends(require_worker)])
+def claim_deletion(payload: WorkerDeletionClaimRequest) -> dict[str, Any]:
+    return {"deletion": claim_next_deletion(payload.worker_id)}
+
+
+@app.post("/api/deletions/{deletion_id}/complete", dependencies=[Depends(require_worker)])
+def complete_job_deletion(deletion_id: str, payload: WorkerDeletionUpdate) -> dict[str, Any]:
+    if not re.fullmatch(r"[0-9a-f]{32}", deletion_id):
+        raise HTTPException(status_code=404, detail="Deletion request not found")
+    preview_ids: list[str] = []
+    now = utc_now()
+    with connect_db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        request_row = db.execute(
+            "SELECT * FROM job_deletion_requests WHERE id=?", (deletion_id,)
+        ).fetchone()
+        if (
+            not request_row
+            or request_row["status"] != "claimed"
+            or request_row["claimed_by"] != payload.worker_id
+            or not request_row["lease_expires_at"]
+            or request_row["lease_expires_at"] <= now
+        ):
+            raise HTTPException(status_code=409, detail="Deletion request is no longer leased to this worker")
+
+        job_id = request_row["job_id"]
+        job = db.execute("SELECT id FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if not job:
+            raise HTTPException(status_code=404, detail="Job was already removed")
+
+        preview_ids = [
+            row["id"] for row in db.execute(
+                "SELECT id FROM preview_requests WHERE job_id=?", (job_id,)
+            ).fetchall()
+        ]
+        db.execute("DELETE FROM publish_requests WHERE job_id=?", (job_id,))
+        db.execute("DELETE FROM render_requests WHERE job_id=?", (job_id,))
+        db.execute("DELETE FROM preview_requests WHERE job_id=?", (job_id,))
+        db.execute(
+            "DELETE FROM notification_outbox WHERE event_id LIKE ?",
+            (f"playframe:{job_id}:%",),
+        )
+        db.execute("DELETE FROM jobs WHERE id=?", (job_id,))
+        db.execute("DELETE FROM job_deletion_requests WHERE id=?", (deletion_id,))
+
+    _remove_source_preview_files(preview_ids)
+    return {"status": "deleted", "job_id": job_id}
+
+
+@app.post("/api/deletions/{deletion_id}/fail", dependencies=[Depends(require_worker)])
+def fail_job_deletion(deletion_id: str, payload: WorkerDeletionUpdate) -> dict[str, Any]:
+    if not re.fullmatch(r"[0-9a-f]{32}", deletion_id):
+        raise HTTPException(status_code=404, detail="Deletion request not found")
+    now = utc_now()
+    detail = (payload.error or "Worker cleanup failed")[:500]
+    with connect_db() as db:
+        request_row = db.execute(
+            "SELECT * FROM job_deletion_requests WHERE id=?", (deletion_id,)
+        ).fetchone()
+        if (
+            not request_row
+            or request_row["status"] != "claimed"
+            or request_row["claimed_by"] != payload.worker_id
+        ):
+            raise HTTPException(status_code=409, detail="Deletion request is no longer leased to this worker")
+        db.execute(
+            """
+            UPDATE job_deletion_requests
+               SET status='failed', claimed_by=NULL, lease_expires_at=NULL,
+                   error=?, updated_at=?
+             WHERE id=?
+            """,
+            (detail, now, deletion_id),
+        )
+        db.execute(
+            """
+            UPDATE jobs SET status='failed', progress=0,
+                message=?, updated_at=? WHERE id=?
+            """,
+            (f"Cleanup failed: {detail}"[:500], now, request_row["job_id"]),
+        )
+    return {"status": "failed", "job_id": request_row["job_id"], "error": detail}
 
 
 @app.post("/api/worker/vision", dependencies=[Depends(require_worker)])

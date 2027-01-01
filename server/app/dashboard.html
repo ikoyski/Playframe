@@ -277,6 +277,9 @@
     .archive-button{border:1px solid var(--line);background:transparent;color:var(--text);padding:9px 11px;font-size:10px;font-weight:800}
     .archive-button:hover{border-color:var(--acid);color:var(--acid)}
     .archive-button:disabled{opacity:.55;cursor:wait}
+    .source-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+    .delete-job-button{border-color:rgba(255,112,112,.45);color:#ff9b9b}
+    .delete-job-button:hover{border-color:#ff7070;color:#ff7070}
     .archive-pager{display:flex;align-items:center;justify-content:space-between;margin-top:14px;color:var(--dim);font:10px var(--mono)}
     .archive-empty{padding:38px 16px;border:1px dashed var(--line);color:var(--muted);text-align:center;font-size:12px;line-height:1.6}
     .dedication-dialog{width:min(620px,calc(100% - 28px));max-height:85vh;overflow:auto;padding:0;border:1px solid var(--line);background:#191c17;color:var(--text);box-shadow:0 24px 90px rgba(0,0,0,.65)}
@@ -782,7 +785,7 @@
     }
 
     function renderJobs(jobs) {
-      const activeStatuses = new Set(["queued","staging","staged","analyzing"]);
+      const activeStatuses = new Set(["queued","staging","staged","analyzing","deleting"]);
       const activeSourceKeys = new Set(jobs
         .filter(job => activeStatuses.has(String(job.status || "").toLowerCase()))
         .map(job => JSON.stringify([job.source_path, job.source_size, job.source_mtime_ns])));
@@ -794,7 +797,10 @@
       $("jobs").innerHTML = jobs.map(job => {
         const status = String(job.status || "queued").toLowerCase();
         const autonomousStatus = String(job.autonomous_status || "").toLowerCase();
-        const pipelineFailed = status === "failed" || autonomousStatus === "failed";
+        const latestRender = Array.isArray(job.renders) ? job.renders[0] : null;
+        const renderFailed = Boolean(latestRender && latestRender.status === "failed");
+        const cleanupFailed = status === "failed" && String(job.message || "").startsWith("Cleanup failed:");
+        const pipelineFailed = status === "failed" || autonomousStatus === "failed" || renderFailed;
         const displayedStatus = pipelineFailed && status !== "failed" ? "failed" : status;
         const report = job.analysis_report || {};
         const candidateTotal = Number(report.candidate_count || (report.candidates || []).length || 0);
@@ -808,20 +814,27 @@
           : status === "analyzed" && autonomousStatus === "failed" ? "planning failed"
           : status === "analyzed" ? "analyzed · " + candidateTotal + " candidates"
           : status;
-        const failureDetail = status === "failed"
-          ? String(job.message || "Processing failed")
-          : autonomousStatus === "failed" ? String(job.autonomous_error || "Autonomous planning failed") : "";
+        const failureDetail = cleanupFailed
+          ? String(job.message || "Cleanup failed")
+          : status === "failed"
+            ? String(job.message || "Processing failed")
+            : autonomousStatus === "failed"
+              ? String(job.autonomous_error || "Autonomous planning failed")
+              : renderFailed ? String(latestRender.error || latestRender.message || "Rendering failed") : "";
         const sourceKey = JSON.stringify([job.source_path, job.source_size, job.source_mtime_ns]);
         const attemptAlreadyActive = pipelineFailed && activeSourceKeys.has(sourceKey);
-        const reprocessButton = pipelineFailed && !attemptAlreadyActive
-          ? '<button class="archive-button" type="button" data-reprocess-job="' + esc(job.id) +
-            '" title="Queue a fresh processing attempt from the original recording">Reprocess ↻</button>'
-          : attemptAlreadyActive ? '<span class="source-sub">A new attempt is queued or running</span>' : "";
+        const jobActions = pipelineFailed && !attemptAlreadyActive
+          ? '<div class="source-actions">' +
+            (cleanupFailed ? '' : '<button class="archive-button" type="button" data-reprocess-job="' + esc(job.id) +
+              '" title="Queue a fresh processing attempt from the original recording">Reprocess ↻</button>') +
+            '<button class="archive-button delete-job-button" type="button" data-delete-job="' + esc(job.id) +
+            '" title="Delete this failed job, its raw source and its temporary files">Delete</button></div>'
+          : attemptAlreadyActive ? '<span class="source-sub">A new attempt is queued or running; deletion is disabled to protect it</span>' : "";
         const source = String(job.source_path || "");
         const parts = source.split(/[\\/]/);
         const fileName = parts.pop() || source;
         return '<tr><td><span class="source-name" title="' + esc(source) + '">' + esc(fileName) + '</span><span class="source-sub">' + esc(source) + '</span>' +
-          (failureDetail ? '<span class="source-sub">' + esc(failureDetail) + '</span>' : '') + reprocessButton +
+          (failureDetail ? '<span class="source-sub">' + esc(failureDetail) + '</span>' : '') + jobActions +
           '</td><td><span class="game-tag">' + esc(prettyGame(job.game_profile)) + '</span></td><td><span class="status-tag ' +
           esc(displayedStatus) + activityClass + '">' + esc(statusLabel) + '</span></td><td>' + esc(formatDate(job.created_at)) + '</td></tr>';
       }).join("");
@@ -1604,6 +1617,40 @@
     });
 
     $("jobs").addEventListener("click", async event => {
+      const deleteButton = event.target.closest("button[data-delete-job]");
+      if (deleteButton && !deleteButton.disabled) {
+        const jobId = deleteButton.getAttribute("data-delete-job");
+        const row = deleteButton.closest("tr");
+        const sourceName = row?.querySelector(".source-name")?.textContent || "this recording";
+        if (!window.confirm(
+          "Permanently delete " + sourceName + " from the shared RAW folder, along with this job's local SSD staging, previews, failed-render temporary files and database history? " +
+          "The original recording will be removed and cannot be recovered by Playframe. Completed exports and published videos are protected; an active retry blocks deletion."
+        )) return;
+        deleteButton.disabled = true;
+        deleteButton.textContent = "Cleaning…";
+        try {
+          const response = await fetch("/api/jobs/" + encodeURIComponent(jobId), {
+            method:"DELETE", headers:{"Content-Type":"application/json"}
+          });
+          const data = await response.json();
+          if (response.status === 401) { window.location.replace("/login"); return; }
+          if (!response.ok) throw new Error(data.detail || "Unable to delete failed recording");
+          deleteButton.textContent = "Cleanup queued";
+          await refresh();
+        } catch (error) {
+          deleteButton.disabled = false;
+          deleteButton.textContent = "Retry delete";
+          let detail = row?.querySelector(".delete-error");
+          if (!detail && row) {
+            detail = document.createElement("span");
+            detail.className = "source-sub delete-error";
+            deleteButton.insertAdjacentElement("afterend", detail);
+          }
+          if (detail) detail.textContent = error.message || "Delete request failed";
+        }
+        return;
+      }
+
       const button = event.target.closest("button[data-reprocess-job]");
       if (!button || button.disabled) return;
       const jobId = button.getAttribute("data-reprocess-job");
@@ -1735,7 +1782,7 @@
 
     refresh();
     window.setInterval(() => {
-      const activeStatuses = ["queued","staging","staged","analyzing"];
+      const activeStatuses = ["queued","staging","staged","analyzing","deleting"];
       const renderStatuses = ["queued","rendering","publishing"];
       const jobs = window.dashboardJobs || [];
       const hasActiveJobs = jobs.some(job =>

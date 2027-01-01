@@ -36,6 +36,9 @@ class Worker:
         self.api_url = os.getenv("PLAYFRAME_API_URL", "http://127.0.0.1:8100").rstrip("/")
         self.token = os.getenv("PLAYFRAME_WORKER_TOKEN", "")
         self.raw_dir = Path(os.getenv("PLAYFRAME_RAW_DIR", "./media/raw")).expanduser()
+        # A separate writable bind mount is used only for explicit operator-approved deletion.
+        # The normal raw intake mount remains read-only.
+        self.raw_delete_dir = Path(os.getenv("PLAYFRAME_RAW_DELETE_DIR", "/media/raw-delete")).expanduser()
         self.scratch_dir = Path(os.getenv("PLAYFRAME_SCRATCH_DIR", "./scratch")).expanduser()
         self.output_dir = Path(os.getenv("PLAYFRAME_OUTPUT_DIR", "/media/output")).expanduser()
         self.music_dir = Path(os.getenv("PLAYFRAME_MUSIC_DIR", "/media/music")).expanduser()
@@ -473,6 +476,130 @@ class Worker:
                 self.report_job_progress(job_id, 0, message, status="failed")
             except requests.RequestException:
                 LOG.exception("Could not report staging failure for job %s", job_id)
+
+    def _remove_owned_path(self, path: Path, root: Path) -> None:
+        """Remove one worker-owned path only when it resolves beneath its designated root."""
+        root_resolved = root.resolve(strict=True)
+        if path.is_symlink():
+            resolved = path.resolve(strict=False)
+            try:
+                resolved.relative_to(root_resolved)
+            except ValueError as exc:
+                raise ValueError("Refusing to remove a scratch symlink that resolves outside its root") from exc
+            path.unlink(missing_ok=True)
+            return
+        resolved = path.resolve(strict=False)
+        try:
+            resolved.relative_to(root_resolved)
+        except ValueError as exc:
+            raise ValueError("Refusing to remove a path outside its designated root") from exc
+        if resolved.is_dir():
+            shutil.rmtree(resolved)
+        elif resolved.exists():
+            resolved.unlink()
+
+    def process_one_deletion(self) -> None:
+        response = self.request(
+            "POST",
+            "/api/deletions/claim",
+            json={"worker_id": self.worker_id},
+        ).json()
+        deletion = response.get("deletion")
+        if not deletion:
+            return
+
+        deletion_id = str(deletion.get("id", ""))
+        job_id = str(deletion.get("job_id", ""))
+        try:
+            if not re.fullmatch(r"[0-9a-f]{32}", deletion_id):
+                raise ValueError("Server returned an invalid deletion identifier")
+            if not re.fullmatch(r"[0-9a-f]{24}", job_id):
+                raise ValueError("Server returned an invalid deletion job identifier")
+
+            relative_text = str(deletion.get("source_path", "")).replace("\\", "/")
+            relative = PurePosixPath(relative_text)
+            if (
+                not relative.parts
+                or relative.is_absolute()
+                or any(part in ("", ".", "..") for part in relative.parts)
+                or relative.parts[0].endswith(":")
+            ):
+                raise ValueError("Server returned an unsafe raw source path")
+
+            raw_root = self.raw_delete_dir.resolve(strict=True)
+            if not raw_root.is_dir():
+                raise ValueError("Dedicated writable raw-delete mount is unavailable")
+            raw_source = raw_root.joinpath(*relative.parts)
+            resolved_source = raw_source.resolve(strict=False)
+            try:
+                resolved_source.relative_to(raw_root)
+            except ValueError as exc:
+                raise ValueError("Raw source resolves outside the dedicated raw-delete mount") from exc
+            if raw_source.is_symlink():
+                raise ValueError("Refusing to delete a raw source symlink")
+            if raw_source.exists():
+                if not raw_source.is_file():
+                    raise ValueError("Raw source is not a regular file; refusing deletion")
+                source_stat = raw_source.stat()
+                if (
+                    source_stat.st_size != int(deletion.get("source_size", -1))
+                    or source_stat.st_mtime_ns != int(deletion.get("source_mtime_ns", -1))
+                ):
+                    raise ValueError("Raw source changed since registration; refusing to delete the changed file")
+                raw_source.unlink()
+
+            # Remove only this job's SSD staging directory.
+            self._remove_owned_path(self.scratch_dir / "jobs" / job_id, self.scratch_dir)
+
+            preview_ids = deletion.get("preview_ids") or []
+            if not isinstance(preview_ids, list):
+                raise ValueError("Server returned invalid preview cleanup identifiers")
+            preview_root = self.scratch_dir / "previews"
+            for preview_id in preview_ids:
+                preview_id = str(preview_id)
+                if not re.fullmatch(r"[0-9a-f]{32}", preview_id):
+                    raise ValueError("Server returned an invalid preview cleanup identifier")
+                self._remove_owned_path(preview_root / f"{preview_id}.mp4", self.scratch_dir)
+
+            render_ids = deletion.get("render_ids") or []
+            if not isinstance(render_ids, list):
+                raise ValueError("Server returned invalid render cleanup identifiers")
+            for render_id in render_ids:
+                render_id = str(render_id)
+                if not re.fullmatch(r"[0-9a-f]{32}", render_id):
+                    raise ValueError("Server returned an invalid render cleanup identifier")
+                self._remove_owned_path(self.scratch_dir / "renders" / render_id, self.scratch_dir)
+                staging_root = self.output_dir / ".playframe-staging"
+                self._remove_owned_path(staging_root / render_id, self.output_dir)
+                try:
+                    staging_root.rmdir()
+                except OSError:
+                    # Other render staging directories may still be present.
+                    pass
+
+            self.registered.discard(relative.as_posix())
+            self.observed.pop(relative.as_posix(), None)
+            self.request(
+                "POST",
+                f"/api/deletions/{deletion_id}/complete",
+                json={"worker_id": self.worker_id},
+            )
+            LOG.info(
+                "Deleted failed Playframe job %s, raw source %s and owned temporary files",
+                job_id,
+                relative.as_posix(),
+            )
+        except Exception as exc:
+            message = f"{type(exc).__name__}: {exc}"[:500]
+            LOG.exception("Cleanup failed for Playframe job %s", job_id or "unknown")
+            try:
+                self.request(
+                    "POST",
+                    f"/api/deletions/{deletion_id}/fail",
+                    json={"worker_id": self.worker_id, "error": message},
+                )
+            except requests.RequestException:
+                LOG.exception("Could not report cleanup failure for job %s", job_id or "unknown")
 
     def build_preview_file(self, preview: dict[str, Any]) -> Path:
         preview_id = str(preview.get("id", ""))
@@ -940,8 +1067,9 @@ class Worker:
         LOG.info("Worker %s watching %s", self.worker_name, self.raw_dir)
         while True:
             try:
-                self.scan()
                 self.heartbeat()
+                self.process_one_deletion()
+                self.scan()
                 self.sync_music_library()
                 self.process_one_render()
                 self.process_one_preview()

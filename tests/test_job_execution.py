@@ -16,7 +16,9 @@ class JobExecutionTests(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.original_db_path = main.DB_PATH
+        self.original_preview_root = main.PREVIEW_ROOT
         main.DB_PATH = Path(self.temp_dir.name) / "playframe.db"
+        main.PREVIEW_ROOT = Path(self.temp_dir.name) / "previews"
         main.initialize_database()
 
         self.worker_id = "test-worker-01"
@@ -41,6 +43,7 @@ class JobExecutionTests(unittest.TestCase):
 
     def tearDown(self):
         main.DB_PATH = self.original_db_path
+        main.PREVIEW_ROOT = self.original_preview_root
         self.temp_dir.cleanup()
 
 
@@ -75,6 +78,19 @@ class JobExecutionTests(unittest.TestCase):
     def test_reprocess_is_rejected_while_original_recording_is_active(self):
         with self.assertRaises(HTTPException) as raised:
             main.reprocess_job(self.job_id)
+        self.assertEqual(raised.exception.status_code, 409)
+        self.assertIn("active processing attempt", raised.exception.detail)
+
+    def test_reprocess_is_rejected_while_source_job_is_deleting(self):
+        with main.connect_db() as db:
+            db.execute(
+                "UPDATE jobs SET status='deleting' WHERE id=?",
+                (self.job_id,),
+            )
+
+        with self.assertRaises(HTTPException) as raised:
+            main.reprocess_job(self.job_id)
+
         self.assertEqual(raised.exception.status_code, 409)
         self.assertIn("active processing attempt", raised.exception.detail)
 
@@ -246,6 +262,126 @@ class JobExecutionTests(unittest.TestCase):
             main.update_job_progress(self.job_id, payload)
 
         self.assertEqual(raised.exception.status_code, 422)
+
+
+    def test_delete_failed_job_queues_worker_cleanup_and_removes_job_records(self):
+        preview_id = "b" * 32
+        render_id = "c" * 32
+        preview_root = Path(self.temp_dir.name) / "previews"
+        preview_root.mkdir()
+        main.PREVIEW_ROOT = preview_root
+        (preview_root / f"{preview_id}.mp4").write_bytes(b"preview")
+
+        with main.connect_db() as db:
+            db.execute(
+                "UPDATE jobs SET status='failed', message='Model failed' WHERE id=?",
+                (self.job_id,),
+            )
+            db.execute(
+                """
+                INSERT INTO preview_requests(
+                    id, job_id, candidate_id, source_start_seconds, source_end_seconds,
+                    plan_updated_at, status, created_at, updated_at
+                ) VALUES (?, ?, 'H001', 1, 8, 'plan-v1', 'ready', 'now', 'now')
+                """,
+                (preview_id, self.job_id),
+            )
+            db.execute(
+                """
+                INSERT INTO render_requests(
+                    id, job_id, plan_updated_at, approved_at, plan_json,
+                    status, created_at, updated_at
+                ) VALUES (?, ?, 'plan-v1', 'now', '{}', 'failed', 'now', 'now')
+                """,
+                (render_id, self.job_id),
+            )
+            db.execute(
+                """
+                INSERT INTO notification_outbox(
+                    event_id, payload_json, status, next_attempt_at, created_at, updated_at
+                ) VALUES (?, '{}', 'failed', 'now', 'now', 'now')
+                """,
+                (f"playframe:{self.job_id}:failed",),
+            )
+
+        result = main.delete_failed_job(self.job_id)
+        self.assertEqual(result["deletion"]["status"], "queued")
+        with main.connect_db() as db:
+            row = db.execute("SELECT status FROM jobs WHERE id=?", (self.job_id,)).fetchone()
+            self.assertEqual(row["status"], "deleting")
+
+        deletion = main.claim_next_deletion(self.worker_id)
+        self.assertEqual(deletion["job_id"], self.job_id)
+        self.assertEqual(deletion["preview_ids"], [preview_id])
+        self.assertEqual(deletion["render_ids"], [render_id])
+
+        completed = main.complete_job_deletion(
+            deletion["id"],
+            main.WorkerDeletionUpdate(worker_id=self.worker_id),
+        )
+        self.assertEqual(completed["status"], "deleted")
+        with main.connect_db() as db:
+            for table in ("jobs", "preview_requests", "render_requests", "publish_requests", "job_deletion_requests"):
+                self.assertEqual(db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], 0)
+            self.assertEqual(
+                db.execute(
+                    "SELECT COUNT(*) FROM notification_outbox WHERE event_id LIKE ?",
+                    (f"playframe:{self.job_id}:%",),
+                ).fetchone()[0],
+                0,
+            )
+        self.assertFalse((preview_root / f"{preview_id}.mp4").exists())
+
+    def test_delete_failed_job_is_blocked_when_reprocess_attempt_is_active(self):
+        with main.connect_db() as db:
+            db.execute("UPDATE jobs SET status='failed' WHERE id=?", (self.job_id,))
+        main.reprocess_job(self.job_id)
+
+        with self.assertRaises(HTTPException) as raised:
+            main.delete_failed_job(self.job_id)
+
+        self.assertEqual(raised.exception.status_code, 409)
+        self.assertIn("Another processing attempt", raised.exception.detail)
+
+    def test_delete_failed_job_protects_completed_exports(self):
+        with main.connect_db() as db:
+            db.execute("UPDATE jobs SET status='failed' WHERE id=?", (self.job_id,))
+            db.execute(
+                """
+                INSERT INTO render_requests(
+                    id, job_id, plan_updated_at, approved_at, plan_json,
+                    status, created_at, updated_at
+                ) VALUES (?, ?, 'plan-v1', 'now', '{}', 'completed', 'now', 'now')
+                """,
+                ("d" * 32, self.job_id),
+            )
+
+        with self.assertRaises(HTTPException) as raised:
+            main.delete_failed_job(self.job_id)
+
+        self.assertEqual(raised.exception.status_code, 409)
+        self.assertIn("verified export", raised.exception.detail)
+
+    def test_delete_failed_job_rejects_non_failed_jobs(self):
+        with self.assertRaises(HTTPException) as raised:
+            main.delete_failed_job(self.job_id)
+        self.assertEqual(raised.exception.status_code, 409)
+
+    def test_failed_cleanup_can_be_retried(self):
+        with main.connect_db() as db:
+            db.execute("UPDATE jobs SET status='failed' WHERE id=?", (self.job_id,))
+        first = main.delete_failed_job(self.job_id)
+        first_claim = main.claim_next_deletion(self.worker_id)
+        main.fail_job_deletion(
+            first["deletion"]["id"],
+            main.WorkerDeletionUpdate(worker_id=self.worker_id, error="Raw mount unavailable"),
+        )
+
+        retry = main.delete_failed_job(self.job_id)
+        self.assertEqual(retry["deletion"]["id"], first["deletion"]["id"])
+        self.assertEqual(retry["deletion"]["status"], "queued")
+        retry_claim = main.claim_next_deletion(self.worker_id)
+        self.assertEqual(retry_claim["id"], first_claim["id"])
 
 
 if __name__ == "__main__":
